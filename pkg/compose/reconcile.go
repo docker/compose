@@ -110,7 +110,8 @@ type reconciler struct {
 	// while building the plan. Today its only consumer is reconcileVolumes,
 	// which asks for confirmation before scheduling the recreation of a volume
 	// whose configuration has diverged (an operation that loses the volume's
-	// data). Network recreation is not gated: it is not destructive.
+	// data), unless the volume is declared x-disposable. Network recreation is
+	// not gated: it is not destructive.
 	prompt Prompt
 	plan   *planning.Plan
 
@@ -482,7 +483,8 @@ func (r *reconciler) planRecreateNetworks(keys []string) {
 
 // reconcileVolumes plans the volume lifecycle: creation of missing volumes and,
 // for volumes whose configuration has diverged from the live resource,
-// recreation — gated on user confirmation because it destroys the volume's data.
+// recreation — gated on user confirmation because it destroys the volume's data
+// (unless the volume is x-disposable, see below).
 //
 // Divergence is detected by comparing confighash.VolumeHash(desired) with the config-hash
 // persisted on the live volume (observed.ConfigHash). A volume with no recorded
@@ -492,7 +494,12 @@ func (r *reconciler) planRecreateNetworks(keys []string) {
 //
 // A volume tagged with the experimental x-disposable extension skips the
 // confirmation prompt: the author asserts recreating it never loses data
-// that matters, so the divergence is treated as confirmed.
+// that matters, so the divergence is treated as confirmed. Every guard above
+// the prompt still applies (no recorded hash, rename, volume held outside the
+// selection). The value must be a boolean: a quoted string, or an interpolated
+// ${VAR} (always a string), is malformed and keeps the prompt. The key is read
+// as an extension: if compose-go ever turns it into a real attribute, it is no
+// longer found here and the prompt is kept, which is the safe side.
 func (r *reconciler) reconcileVolumes(ctx context.Context) error {
 	var diverged []string
 	for _, key := range slices.Sorted(maps.Keys(r.project.Volumes)) {
@@ -536,11 +543,14 @@ func (r *reconciler) reconcileVolumes(ctx context.Context) error {
 			continue
 		}
 		var disposable bool
-		if _, err := desired.Extensions.Get("x-disposable", &disposable); err != nil {
-			return err
+		if _, decodeErr := desired.Extensions.Get("x-disposable", &disposable); decodeErr != nil {
+			logrus.Warnf("volume %q: x-disposable must be a boolean, keeping the prompt", desired.Name)
+			disposable = false
 		}
 		confirmed := disposable
-		if !disposable {
+		if disposable {
+			logrus.Infof("volume %q: recreating without confirmation (x-disposable)", desired.Name)
+		} else {
 			confirmed, err = r.prompt(
 				ctx,
 				fmt.Sprintf("Volume %q exists but doesn't match configuration in compose file. Recreate (data will be lost)?", desired.Name),
