@@ -1867,12 +1867,12 @@ func TestAbortReasonOfAnOptionalDependent(t *testing.T) {
 		"db": {Condition: types.ServiceConditionHealthy, Required: false},
 	})
 	webCtr := startTestSummary("web")
-	plan := &Plan{}
-	wait := plan.addNode(Operation{Type: OpWaitCondition, ResourceID: "wait:db:service_healthy", Name: "db", Condition: types.ServiceConditionHealthy}, "")
-	required := plan.addNode(Operation{Type: OpStartContainer, ResourceID: "service:needs_db:1", Service: &requiredSvc, Container: &requiredCtr}, "start:needs_db:1", wait)
-	optional := plan.addNode(Operation{Type: OpStartContainer, ResourceID: "service:optional_db:1", Service: &optionalSvc, Container: &optionalCtr}, "start:optional_db:1", wait)
+	plan := &planning.Plan{}
+	wait := plan.AddNode(planning.Operation{Type: planning.OpWaitCondition, ResourceID: "wait:db:service_healthy", Name: "db", Condition: types.ServiceConditionHealthy}, "")
+	required := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:needs_db:1", Service: &requiredSvc, Container: &requiredCtr}, "start:needs_db:1", wait)
+	optional := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:optional_db:1", Service: &optionalSvc, Container: &optionalCtr}, "start:optional_db:1", wait)
 
-	failed := plan.addNode(Operation{Type: OpStartContainer, ResourceID: "service:web:1", Container: &webCtr}, "start:web:1")
+	failed := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:web:1", Container: &webCtr}, "start:web:1")
 
 	exec := &planExecutor{}
 	rs := &runState{groups: exec.buildGroupTracker(plan), succeeded: func(int) bool { return false }}
@@ -1883,6 +1883,25 @@ func TestAbortReasonOfAnOptionalDependent(t *testing.T) {
 	// reason for the dependent not to be started
 	assert.Equal(t, exec.abortReason(optional, rs, failed), "interrupted by the failure of Container test-web-1")
 	assert.Equal(t, exec.abortReason(required, rs, failed), `condition "service_healthy" of service "db" not reached: interrupted by the failure of Container test-web-1`)
+}
+
+// TestAbortReasonDoesNotWalkThroughAnOptionalWait pins that nothing reachable
+// only through a wait a dependent declared optional is what it was held by: the
+// wait of the dependency's own dependency is not the dependent's prerequisite.
+func TestAbortReasonDoesNotWalkThroughAnOptionalWait(t *testing.T) {
+	apiCtr, dbCtr := startTestSummary("api"), startTestSummary("db")
+	apiSvc := serviceWithDeps("api", types.DependsOnConfig{
+		"db": {Condition: types.ServiceConditionHealthy, Required: false},
+	})
+	plan := &planning.Plan{}
+	waitCache := plan.AddNode(planning.Operation{Type: planning.OpWaitCondition, ResourceID: "wait:cache:service_healthy", Name: "cache", Condition: types.ServiceConditionHealthy}, "")
+	dbStart := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:db:1", Container: &dbCtr}, "start:db:1", waitCache)
+	waitDB := plan.AddNode(planning.Operation{Type: planning.OpWaitCondition, ResourceID: "wait:db:service_healthy", Name: "db", Condition: types.ServiceConditionHealthy}, "", dbStart)
+	apiStart := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:api:1", Service: &apiSvc, Container: &apiCtr}, "start:api:1", waitDB)
+
+	exec := &planExecutor{}
+	rs := &runState{groups: exec.buildGroupTracker(plan), succeeded: func(int) bool { return false }}
+	assert.Equal(t, exec.abortReason(apiStart, rs, waitCache), `interrupted by the unmet condition "service_healthy" of service "cache"`)
 }
 
 // TestWarnOptionalDependencyOncePerService pins that the failure of an optional
@@ -1898,12 +1917,15 @@ func TestWarnOptionalDependencyOncePerService(t *testing.T) {
 	optionalSvc := serviceWithDeps("optional_db", types.DependsOnConfig{
 		"db": {Condition: types.ServiceConditionHealthy, Required: false},
 	})
-	wait := &PlanNode{Operation: Operation{Type: OpWaitCondition, Name: "db", Condition: types.ServiceConditionHealthy}}
+	wait := &planning.PlanNode{Operation: planning.Operation{Type: planning.OpWaitCondition, Name: "db", Condition: types.ServiceConditionHealthy}}
 	exec := &planExecutor{}
+	// a hook of the service is no reason to say the service is not started
+	exec.warnOptionalDependency(&planning.PlanNode{Operation: planning.Operation{Type: planning.OpRunPostStart, Service: &optionalSvc}}, wait)
+
 	for range 2 {
-		exec.warnOptionalDependency(&PlanNode{Operation: Operation{Type: OpStartContainer, Service: &optionalSvc}}, wait)
+		exec.warnOptionalDependency(&planning.PlanNode{Operation: planning.Operation{Type: planning.OpStartContainer, Service: &optionalSvc}}, wait)
 	}
-	exec.warnOptionalDependency(&PlanNode{Operation: Operation{Type: OpStartContainer, Service: &requiredSvc}}, wait)
+	exec.warnOptionalDependency(&planning.PlanNode{Operation: planning.Operation{Type: planning.OpStartContainer, Service: &requiredSvc}}, wait)
 
 	entries := hook.AllEntries()
 	assert.Equal(t, len(entries), 1, "%v", entries)
