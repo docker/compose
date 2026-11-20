@@ -58,7 +58,7 @@ func (s *Service) LoadProject(ctx context.Context, options api.ProjectLoadOption
 		return nil, err
 	}
 
-	// Post-processing: service selection, environment resolution, etc.
+	// Post-processing: the labels every service carries
 	project, err = s.postProcessProject(project, options)
 	if err != nil {
 		return nil, err
@@ -113,6 +113,13 @@ func (s *Service) buildProjectOptions(options api.ProjectLoadOptions, remoteLoad
 		cli.WithName(options.ProjectName),
 	)
 
+	// Narrow the model while it is loaded, not once it is: the services which are not selected don't
+	// get their env_file or label_file read.
+	projectOptionsFns = append(projectOptionsFns, cli.WithSelectedServices(options.Services...))
+	if !options.All {
+		projectOptionsFns = append(projectOptionsFns, cli.WithoutUnnecessaryResources)
+	}
+
 	if options.OnUnsupportedAttribute != nil {
 		projectOptionsFns = append(projectOptionsFns, unsupportedAttributesLoadOption(options.OnUnsupportedAttribute))
 	}
@@ -120,15 +127,11 @@ func (s *Service) buildProjectOptions(options api.ProjectLoadOptions, remoteLoad
 	return cli.NewProjectOptions(options.ConfigPaths, append(options.ProjectOptionsFns, projectOptionsFns...)...)
 }
 
-// postProcessProject applies post-loading transformations to the project
+// postProcessProject sets the custom labels of the services once the project is loaded: the service
+// selection and the pruning of unused resources are done by compose-go, while it loads the model.
 func (s *Service) postProcessProject(project *types.Project, options api.ProjectLoadOptions) (*types.Project, error) {
 	if project.Name == "" {
 		return nil, errors.New("project name can't be empty. Use ProjectName option to set a valid name")
-	}
-
-	project, err := project.WithServicesEnabled(options.Services...)
-	if err != nil {
-		return nil, err
 	}
 
 	// Add custom labels
@@ -145,16 +148,6 @@ func (s *Service) postProcessProject(project *types.Project, options api.Project
 			s.CustomLabels[api.EnvironmentFileLabel] = strings.Join(options.EnvFiles, ",")
 		}
 		project.Services[name] = s
-	}
-
-	project, err = project.WithSelectedServices(options.Services)
-	if err != nil {
-		return nil, err
-	}
-
-	// Remove unnecessary resources if not All
-	if !options.All {
-		project = project.WithoutUnnecessaryResources()
 	}
 
 	return project, nil
