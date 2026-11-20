@@ -56,6 +56,16 @@ func TestUnusedMissingEnvFile(t *testing.T) {
 			ComposeCmd("config", "--hash", "serviceB").MayFail(),
 			ExitCode(1),
 			StderrContains(missing)).
+		Step("config works for a service that does not reference it",
+			ComposeCmd("config", "serviceA")).
+		Step("config --images works for a service that does not reference it",
+			ComposeCmd("config", "--images", "serviceA")).
+		Step("push --dry-run works for a service that does not reference it",
+			ComposeCmd("push", "--dry-run", "serviceA")).
+		Step("config fails for the service with the missing env_file",
+			ComposeCmd("config", "serviceB").MayFail(),
+			ExitCode(1),
+			StderrContains(missing)).
 		Step("config --no-env-resolution skips the env_file resolution",
 			ComposeCmd("config", "--no-env-resolution", "--hash", "serviceB")).
 		Step("config --hash on the wildcard fails, as it includes that service",
