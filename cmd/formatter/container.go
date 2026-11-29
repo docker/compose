@@ -35,6 +35,10 @@ const (
 	defaultContainerTableFormat = "table {{.Name}}\t{{.Image}}\t{{.Command}}\t{{.Service}}\t{{.RunningFor}}\t{{.Status}}\t{{.Ports}}"
 
 	nameHeader       = "NAME"
+	namesHeader      = "NAMES"
+	exitCodeHeader   = "EXIT CODE"
+	healthHeader     = "HEALTH"
+	publishersHeader = "PUBLISHERS"
 	projectHeader    = "PROJECT"
 	serviceHeader    = "SERVICE"
 	commandHeader    = "COMMAND"
@@ -117,20 +121,27 @@ type ContainerContext struct {
 func NewContainerContext() *ContainerContext {
 	containerCtx := ContainerContext{}
 	containerCtx.Header = formatter.SubHeaderContext{
-		"ID":         formatter.ContainerIDHeader,
-		"Name":       nameHeader,
-		"Project":    projectHeader,
-		"Service":    serviceHeader,
-		"Image":      formatter.ImageHeader,
-		"Command":    commandHeader,
-		"CreatedAt":  formatter.CreatedAtHeader,
-		"RunningFor": runningForHeader,
-		"Ports":      formatter.PortsHeader,
-		"State":      formatter.StateHeader,
-		"Status":     formatter.StatusHeader,
-		"Size":       formatter.SizeHeader,
-		"Labels":     formatter.LabelsHeader,
-		"Engine":     engineHeader,
+		"ID":           formatter.ContainerIDHeader,
+		"Name":         nameHeader,
+		"Names":        namesHeader,
+		"Project":      projectHeader,
+		"Service":      serviceHeader,
+		"Image":        formatter.ImageHeader,
+		"Command":      commandHeader,
+		"CreatedAt":    formatter.CreatedAtHeader,
+		"RunningFor":   runningForHeader,
+		"Ports":        formatter.PortsHeader,
+		"State":        formatter.StateHeader,
+		"Status":       formatter.StatusHeader,
+		"ExitCode":     exitCodeHeader,
+		"Health":       healthHeader,
+		"Publishers":   publishersHeader,
+		"Size":         formatter.SizeHeader,
+		"Labels":       formatter.LabelsHeader,
+		"Mounts":       mountsHeader,
+		"LocalVolumes": localVolumes,
+		"Networks":     networksHeader,
+		"Engine":       engineHeader,
 	}
 	return &containerCtx
 }
