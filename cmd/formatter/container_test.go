@@ -42,6 +42,16 @@ func TestContainerContextEngine(t *testing.T) {
 	assert.Equal(t, otherLabel.Engine(), "")
 }
 
+func TestContainerWriteCustomTableHeaders(t *testing.T) {
+	var out bytes.Buffer
+	ctx := formatter.Context{
+		Output: &out,
+		Format: "table {{.Names}}|{{.ExitCode}}|{{.Health}}|{{.Publishers}}|{{.Mounts}}|{{.LocalVolumes}}|{{.Networks}}",
+	}
+	assert.NilError(t, ContainerWrite(ctx, nil))
+	assert.Equal(t, strings.TrimSpace(out.String()), "NAMES|EXIT CODE|HEALTH|PUBLISHERS|MOUNTS|LOCAL VOLUMES|NETWORKS")
+}
+
 func TestContainerWriteEngineColumn(t *testing.T) {
 	containers := []api.ContainerSummary{
 		{
