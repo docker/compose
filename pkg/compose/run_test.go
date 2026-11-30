@@ -112,7 +112,7 @@ func TestPrepareRunPullStaysInsideRunOperation(t *testing.T) {
 			},
 		},
 	}
-	_, err = tested.prepareRun(t.Context(), project, api.RunOptions{Service: "t"})
+	_, err = tested.prepareRun(t.Context(), project, api.RunOptions{ProcessSpec: api.ProcessSpec{Service: "t"}})
 	assert.ErrorIs(t, err, stop)
 
 	pulling := -1

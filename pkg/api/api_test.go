@@ -17,6 +17,7 @@
 package api
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/compose-spec/compose-go/v2/types"
@@ -40,17 +41,31 @@ func TestPortPublisherString(t *testing.T) {
 }
 
 func TestRunOptionsEnvironmentMap(t *testing.T) {
-	opts := RunOptions{
+	opts := RunOptions{ProcessSpec: ProcessSpec{
 		Environment: []string{
 			"FOO=BAR",
 			"ZOT=",
 			"QIX",
 		},
-	}
+	}}
 	env := types.NewMappingWithEquals(opts.Environment)
 	assert.Equal(t, *env["FOO"], "BAR")
 	assert.Equal(t, *env["ZOT"], "")
 	assert.Check(t, env["QIX"] == nil)
+}
+
+// Exec has no options of its own beyond the replica it targets: everything else it
+// reads is the process spec it shares with Run, so no field is accepted and ignored.
+func TestExecOptionsAreTheProcessSpecAndTheReplica(t *testing.T) {
+	var fields []string
+	for f := range reflect.TypeFor[ExecOptions]().Fields() {
+		fields = append(fields, f.Name)
+	}
+	assert.DeepEqual(t, fields, []string{"ProcessSpec", "Index"})
+
+	spec := ProcessSpec{Service: "web", Command: []string{"ls"}, User: "root"}
+	assert.Equal(t, ExecOptions{ProcessSpec: spec}.Service, "web")
+	assert.Equal(t, RunOptions{ProcessSpec: spec}.User, "root")
 }
 
 func TestGetDependentImages(t *testing.T) {

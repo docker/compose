@@ -114,17 +114,19 @@ func runExec(ctx context.Context, dockerCli command.Cli, backendOptions *Backend
 		v, ok := projectOptions.Environment[k]
 		return v, ok
 	}
-	execOpts := api.RunOptions{
-		Service:     opts.service,
-		Command:     opts.command,
-		Environment: compose.ToMobyEnv(types.NewMappingWithEquals(opts.environment).Resolve(lookupFn)),
-		Tty:         !opts.noTty,
-		User:        opts.user,
-		Privileged:  opts.privileged,
-		Index:       opts.index,
-		Detach:      opts.detach,
-		WorkingDir:  opts.workingDir,
-		Interactive: opts.interactive,
+	execOpts := api.ExecOptions{
+		ProcessSpec: api.ProcessSpec{
+			Service:     opts.service,
+			Command:     opts.command,
+			Environment: compose.ToMobyEnv(types.NewMappingWithEquals(opts.environment).Resolve(lookupFn)),
+			Tty:         !opts.noTty,
+			User:        opts.user,
+			Privileged:  opts.privileged,
+			Detach:      opts.detach,
+			WorkingDir:  opts.workingDir,
+			Interactive: opts.interactive,
+		},
+		Index: opts.index,
 	}
 
 	backend, err := compose.NewComposeService(dockerCli, backendOptions.Options...)

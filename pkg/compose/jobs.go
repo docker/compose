@@ -537,7 +537,7 @@ func (s *composeService) RunJob(ctx context.Context, project *types.Project, nam
 	}
 
 	if err := s.startDependencies(ctx, project, api.RunOptions{
-		Service:       name,
+		ProcessSpec:   api.ProcessSpec{Service: name},
 		NoDeps:        options.NoDeps,
 		CreateOptions: options.CreateOptions,
 	}); err != nil {

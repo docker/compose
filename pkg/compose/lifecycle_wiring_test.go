@@ -94,7 +94,7 @@ func TestRunStartsTheDependenciesOfTheOneOff(t *testing.T) {
 	app.DependsOn = types.DependsOnConfig{"web": {Condition: types.ServiceConditionStarted, Required: true}}
 	project.Services["app"] = app
 
-	err := h.svc.startDependencies(t.Context(), project, api.RunOptions{Project: project, Service: "app"})
+	err := h.svc.startDependencies(t.Context(), project, api.RunOptions{Project: project, ProcessSpec: api.ProcessSpec{Service: "app"}})
 
 	assert.NilError(t, err)
 	assertCreatedThenStarted(t, h.daemon)
