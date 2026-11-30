@@ -162,7 +162,8 @@ func TestBuildContainerMountOptions(t *testing.T) {
 	s := composeService{
 		dockerCli: cli,
 	}
-	mock.EXPECT().ImageInspect(gomock.Any(), "myProject-myService").AnyTimes().Return(client.ImageInspectResult{}, nil)
+	// The image is inspected once per call, not once per inherited mount.
+	mock.EXPECT().ImageInspect(gomock.Any(), "myProject-myService").Times(2).Return(client.ImageInspectResult{}, nil)
 
 	mounts, err := s.buildContainerMountOptions(t.Context(), project, project.Services["myService"], inherit)
 	assert.NilError(t, err)

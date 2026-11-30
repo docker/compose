@@ -1199,9 +1199,29 @@ func volumeRequiresMountAPI(vol *types.ServiceVolumeVolume) bool {
 	}
 }
 
+// serviceImageVolumes returns the volumes declared by the service image. The
+// image is inspected only when one of the given mounts can inherit a volume.
+func (s *composeService) serviceImageVolumes(ctx context.Context, p types.Project, service types.ServiceConfig, mounts []container.MountPoint) (map[string]struct{}, error) {
+	if !slices.ContainsFunc(mounts, func(m container.MountPoint) bool { return m.Type != "tmpfs" }) {
+		return nil, nil
+	}
+	img, err := s.apiClient().ImageInspect(ctx, api.GetImageNameOrDefault(service, p.Name))
+	if err != nil {
+		return nil, err
+	}
+	if img.Config == nil {
+		return nil, nil
+	}
+	return img.Config.Volumes, nil
+}
+
 func (s *composeService) buildContainerMountOptions(ctx context.Context, p types.Project, service types.ServiceConfig, inherit *container.Summary) ([]mount.Mount, error) {
 	mounts := map[string]mount.Mount{}
 	if inherit != nil {
+		imageVolumes, err := s.serviceImageVolumes(ctx, p, service, inherit.Mounts)
+		if err != nil {
+			return nil, err
+		}
 		for _, m := range inherit.Mounts {
 			if m.Type == "tmpfs" {
 				continue
@@ -1211,20 +1231,13 @@ func (s *composeService) buildContainerMountOptions(ctx context.Context, p types
 				src = m.Name
 			}
 
-			img, err := s.apiClient().ImageInspect(ctx, api.GetImageNameOrDefault(service, p.Name))
-			if err != nil {
-				return nil, err
-			}
-
-			if img.Config != nil {
-				if _, ok := img.Config.Volumes[m.Destination]; ok {
-					// inherit previous container's anonymous volume
-					mounts[m.Destination] = mount.Mount{
-						Type:     m.Type,
-						Source:   src,
-						Target:   m.Destination,
-						ReadOnly: !m.RW,
-					}
+			if _, ok := imageVolumes[m.Destination]; ok {
+				// inherit previous container's anonymous volume
+				mounts[m.Destination] = mount.Mount{
+					Type:     m.Type,
+					Source:   src,
+					Target:   m.Destination,
+					ReadOnly: !m.RW,
 				}
 			}
 			volumes := []types.ServiceVolumeConfig{}
