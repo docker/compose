@@ -17,6 +17,7 @@
 package compose
 
 import (
+	"encoding/json"
 	"net"
 	"net/netip"
 	"os"
@@ -182,6 +183,62 @@ func TestBuildContainerMountOptions(t *testing.T) {
 	assert.Equal(t, mounts[2].Target, "/var/myvolume3")
 	assert.Equal(t, mounts[2].VolumeOptions.Subpath, "etc")
 	assert.Equal(t, mounts[3].Target, "\\\\.\\pipe\\docker_engine")
+}
+
+func TestBuildContainerMountOptionsImageVolumes(t *testing.T) {
+	tests := []struct {
+		name     string
+		inherit  []container.MountPoint
+		image    string
+		inspects int
+		expected []mountTypes.Mount
+	}{
+		{
+			name: "tmpfs only does not inspect the image",
+			inherit: []container.MountPoint{
+				{Type: mountTypes.TypeTmpfs, Destination: "/run"},
+			},
+			inspects: 0,
+			expected: []mountTypes.Mount{},
+		},
+		{
+			name: "image volume is inherited",
+			inherit: []container.MountPoint{
+				{Type: mountTypes.TypeTmpfs, Destination: "/run"},
+				{Type: mountTypes.TypeVolume, Name: "anonymous", Destination: "/data", RW: true},
+				{Type: mountTypes.TypeBind, Source: "/host", Destination: "/host", RW: true},
+			},
+			image:    `{"Config": {"Volumes": {"/data": {}}}}`,
+			inspects: 1,
+			expected: []mountTypes.Mount{
+				{Type: mountTypes.TypeVolume, Source: "anonymous", Target: "/data"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			project := composetypes.Project{
+				Name: "myProject",
+				Services: composetypes.Services{
+					"myService": {Name: "myService"},
+				},
+			}
+
+			var img client.ImageInspectResult
+			if tt.image != "" {
+				assert.NilError(t, json.Unmarshal([]byte(tt.image), &img.InspectResponse))
+			}
+
+			mockCtrl := gomock.NewController(t)
+			mock, cli := prepareMocks(mockCtrl)
+			s := composeService{dockerCli: cli}
+			mock.EXPECT().ImageInspect(gomock.Any(), "myProject-myService").Times(tt.inspects).Return(img, nil)
+
+			mounts, err := s.buildContainerMountOptions(t.Context(), project, project.Services["myService"], &container.Summary{Mounts: tt.inherit})
+			assert.NilError(t, err)
+			assert.DeepEqual(t, mounts, tt.expected)
+		})
+	}
 }
 
 func TestDefaultNetworkSettings(t *testing.T) {
