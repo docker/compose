@@ -194,7 +194,7 @@ type Runner interface {
 	// caller can fall back to RunOneOffContainer.
 	RunJob(ctx context.Context, project *types.Project, name string, options RunOptions) (int, error)
 	// Exec executes a command in a running service container
-	Exec(ctx context.Context, projectName string, options RunOptions) (int, error)
+	Exec(ctx context.Context, projectName string, options ExecOptions) (int, error)
 	// Attach STDIN,STDOUT,STDERR to a running service container
 	Attach(ctx context.Context, projectName string, options AttachOptions) error
 	// Copy copies a file/folder between a service container and the local filesystem
@@ -567,11 +567,27 @@ type RemoveOptions struct {
 	Services []string
 }
 
-// RunOptions group options of the Run API — and, for historical reasons, of
-// the Exec API, which only honors the exec-relevant subset: Service, Index,
-// Command, Environment, WorkingDir, User, Privileged, Interactive, Tty and
-// Detach.
+// ProcessSpec describes the process a command starts in a container: what it
+// runs, as whom, and how it is attached. It is what the Run and Exec APIs have in
+// common, and it is embedded in RunOptions and in ExecOptions.
+type ProcessSpec struct {
+	// Service is the service to run the command in
+	Service string
+	// Command is the command to run, and its arguments
+	Command []string
+	// Environment holds additional KEY=VALUE variables for the command
+	Environment []string
+	WorkingDir  string
+	User        string
+	Privileged  bool
+	Tty         bool
+	Interactive bool
+	Detach      bool
+}
+
+// RunOptions group options of the Run API
 type RunOptions struct {
+	ProcessSpec
 	// CreateOptions is embedded, but creating the one-off's dependencies
 	// only honors Build, IgnoreOrphans, RemoveOrphans, QuietPull, Recreate
 	// and RecreateDependencies; Inherit is always true, and the other fields
@@ -580,23 +596,19 @@ type RunOptions struct {
 	// Project is the compose project used to define this app. Might be nil if user ran command just with project name
 	Project           *types.Project
 	Name              string
-	Service           string
-	Command           []string
 	Entrypoint        []string
-	Detach            bool
 	AutoRemove        bool
-	Tty               bool
-	Interactive       bool
-	WorkingDir        string
-	User              string
-	Environment       []string
 	CapAdd            []string
 	CapDrop           []string
 	Labels            types.Labels
-	Privileged        bool
 	UseNetworkAliases bool
 	NoDeps            bool
-	// Index selects the replica to target; only used by Exec.
+}
+
+// ExecOptions group options of the Exec API
+type ExecOptions struct {
+	ProcessSpec
+	// Index selects the replica to target, starting at 1; 0 means the first one
 	Index int
 }
 

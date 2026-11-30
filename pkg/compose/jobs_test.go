@@ -606,14 +606,16 @@ func TestScheduledJobOverrides(t *testing.T) {
 	assert.Equal(t, len(scheduledJobOverrides(api.RunOptions{}, declared, job)), 0, "a run with no option is the job as registered")
 
 	got := scheduledJobOverrides(api.RunOptions{
-		Command:     []string{"sh"},
-		Entrypoint:  []string{"/bin/sh"},
-		User:        "root",
-		WorkingDir:  "/tmp",
-		Environment: []string{"X=1"},
-		CapAdd:      []string{"NET_ADMIN"},
-		CapDrop:     []string{"ALL"},
-		Labels:      types.Labels{"a": "b"},
+		ProcessSpec: api.ProcessSpec{
+			Command:     []string{"sh"},
+			User:        "root",
+			WorkingDir:  "/tmp",
+			Environment: []string{"X=1"},
+		},
+		Entrypoint: []string{"/bin/sh"},
+		CapAdd:     []string{"NET_ADMIN"},
+		CapDrop:    []string{"ALL"},
+		Labels:     types.Labels{"a": "b"},
 	}, declared, job)
 	assert.DeepEqual(t, got, []string{"a command", "--entrypoint", "--user", "--workdir", "--env/--env-from-file", "--cap-add", "--cap-drop", "--label"})
 
@@ -629,7 +631,7 @@ func TestRunJobRefusesOverridesOfAScheduledJob(t *testing.T) {
 	fake := &fakeJobsClient{}
 
 	_, err := newJobsTestService(t, apiVersionJobs, fake).RunJob(t.Context(), project, "backup",
-		api.RunOptions{Service: "backup", Environment: []string{"X=1"}, User: "root"})
+		api.RunOptions{ProcessSpec: api.ProcessSpec{Service: "backup", Environment: []string{"X=1"}, User: "root"}})
 
 	assert.ErrorContains(t, err, `scheduled job "backup" runs as registered by up`)
 	assert.ErrorContains(t, err, "--user, --env")
@@ -979,7 +981,7 @@ func TestRunJobWithoutJobsEngine(t *testing.T) {
 	run := func(t *testing.T, version string, listErr error) error {
 		t.Helper()
 		tested := newJobsTestService(t, version, &fakeJobsClient{listErr: listErr})
-		_, err := tested.RunJob(t.Context(), scheduledJobsProject(), "migrate", api.RunOptions{Service: "migrate"})
+		_, err := tested.RunJob(t.Context(), scheduledJobsProject(), "migrate", api.RunOptions{ProcessSpec: api.ProcessSpec{Service: "migrate"}})
 		return err
 	}
 
@@ -1020,7 +1022,7 @@ func captureWarnings(t *testing.T) *bytes.Buffer {
 // A job runs until it is done and its run is not simulated by a dry run: the
 // jobs gRPC dials the real engine, bypassing the dry-run client.
 func TestRunJobDetachAndDryRun(t *testing.T) {
-	options := api.RunOptions{Service: "migrate"}
+	options := api.RunOptions{ProcessSpec: api.ProcessSpec{Service: "migrate"}}
 
 	t.Run("a job cannot be detached", func(t *testing.T) {
 		fake := &fakeJobsClient{}

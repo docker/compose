@@ -140,7 +140,7 @@ func (mr *MockComposeMockRecorder) Events(ctx, projectName, options any) *gomock
 }
 
 // Exec mocks base method.
-func (m *MockCompose) Exec(ctx context.Context, projectName string, options api.RunOptions) (int, error) {
+func (m *MockCompose) Exec(ctx context.Context, projectName string, options api.ExecOptions) (int, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Exec", ctx, projectName, options)
 	ret0, _ := ret[0].(int)
@@ -1037,7 +1037,7 @@ func (mr *MockRunnerMockRecorder) Copy(ctx, projectName, options any) *gomock.Ca
 }
 
 // Exec mocks base method.
-func (m *MockRunner) Exec(ctx context.Context, projectName string, options api.RunOptions) (int, error) {
+func (m *MockRunner) Exec(ctx context.Context, projectName string, options api.ExecOptions) (int, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Exec", ctx, projectName, options)
 	ret0, _ := ret[0].(int)
