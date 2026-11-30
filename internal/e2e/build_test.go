@@ -705,3 +705,43 @@ func TestUpBuildUnchangedContext(t *testing.T) {
 			NotRecreated("app"),
 			LabelUnchanged("app", "com.docker.compose.config-hash"))
 }
+
+// build.x-policy is handed to bake as the policy of the service build: a base
+// image the policy denies must fail the build and leave no image behind, until
+// the policy is disabled from the command line.
+func TestBuildPolicy(t *testing.T) {
+	s := NewScenario(t, "build must refuse a base image denied by the policy declared in build.x-policy, unless --policy disabled=true").
+		Requires(BuildxVersionAtLeast("0.31.0"), BuildKitVersionAtLeast("0.26.0"))
+	image := s.Project() + "-app"
+	s.Defer(DockerCmd("image", "rm", "-f", image).MayFail()).
+		Step("build is refused by the policy and produces no image",
+			ComposeCmd("build").MayFail(),
+			ExitCode(1),
+			OutputContains("not allowed by policy"),
+			ImageAbsent(image)).
+		Step("build succeeds with the policy disabled",
+			ComposeCmd("build", "--policy", "disabled=true"),
+			ImageExists(image))
+}
+
+// A BuildKit older than 0.26 ignores the policies: the build must be refused
+// rather than let through unchecked.
+func TestBuildPolicyOldBuildKit(t *testing.T) {
+	s := NewScenario(t, "build must refuse a policy when the builder runs a BuildKit that cannot evaluate it").
+		Requires(BuildxVersionAtLeast("0.31.0"), BuildKitVersionBelow("0.26.0"))
+	s.Step("build fails before any build starts",
+		ComposeCmd("build").MayFail(),
+		ExitCode(1),
+		OutputContains("build policies require BuildKit 0.26.0 or later"),
+		ImageAbsent(s.Project()+"-app"))
+}
+
+func TestBuildPolicyOutsideContext(t *testing.T) {
+	s := NewScenario(t, "build must refuse a policy file outside the build context, which bake cannot read").
+		Requires(BuildxVersionAtLeast("0.31.0"))
+	s.Step("build fails on the policy path before any build starts",
+		ComposeCmd("build").MayFail(),
+		ExitCode(1),
+		OutputContains("must be inside the build context"),
+		ImageAbsent(s.Project()+"-app"))
+}

@@ -1,0 +1,6 @@
+services:
+  app:
+    build:
+      context: .
+      x-policy:
+        - ../deny.rego
