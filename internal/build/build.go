@@ -20,6 +20,7 @@ package build
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"strings"
 
@@ -125,6 +126,9 @@ func (s *Service) Build(ctx context.Context, project *types.Project, options api
 	}
 	if bake {
 		return s.doBuildBake(ctx, project, serviceToBuild, options)
+	}
+	if usesPolicy(serviceToBuild, options) {
+		return nil, errors.New("the classic builder doesn't support build policies; building with BuildKit requires the buildx Docker CLI plugin, and DOCKER_BUILDKIT must not be set to 0")
 	}
 	return s.doBuildClassic(ctx, project, serviceToBuild, options)
 }

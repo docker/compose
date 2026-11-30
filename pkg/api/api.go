@@ -317,6 +317,8 @@ type BuildOptions struct {
 	Provenance string
 	// SBOM generate a SBOM attestation
 	SBOM string
+	// Policy is the `--policy` values passed untouched to bake: disabled, strict and log-level
+	Policy []string
 	// Out is the stream to write build progress
 	Out io.Writer
 }
