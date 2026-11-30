@@ -32,6 +32,8 @@ import (
 	"github.com/moby/moby/client/pkg/versions"
 	"gotest.tools/v3/icmd"
 	"gotest.tools/v3/poll"
+
+	"github.com/docker/compose/v5/internal/build"
 )
 
 // Scenario is a thin declarative layer over the e2e CLI helpers: a test reads
@@ -763,6 +765,69 @@ func engineAPIVersion(t testing.TB, c *CLI) string {
 		return client.MaxAPIVersion
 	}
 	return v
+}
+
+// BuildxVersionAtLeast requires the buildx plugin to be at least the given
+// version, e.g. "0.31.0".
+func BuildxVersionAtLeast(version string) Requirement {
+	return func(t testing.TB, c *CLI) string {
+		t.Helper()
+		res := c.RunDockerOrExitError(t, "buildx", "version")
+		fields := strings.Fields(res.Stdout())
+		if res.ExitCode != 0 || len(fields) < 2 {
+			return "buildx plugin is not available"
+		}
+		if v := strings.TrimPrefix(fields[1], "v"); versions.LessThan(v, version) {
+			return fmt.Sprintf("buildx version %s < %s", v, version)
+		}
+		return ""
+	}
+}
+
+// BuildKitVersionAtLeast requires the BuildKit of the current builder to be at
+// least the given version, e.g. "0.26.0".
+func BuildKitVersionAtLeast(version string) Requirement {
+	return func(t testing.TB, c *CLI) string {
+		t.Helper()
+		found, reason := builderBuildKitVersions(t, c)
+		if reason != "" {
+			return reason
+		}
+		for _, v := range found {
+			if versions.LessThan(strings.TrimPrefix(v, "v"), version) {
+				return fmt.Sprintf("BuildKit version %s < %s", v, version)
+			}
+		}
+		return ""
+	}
+}
+
+// BuildKitVersionBelow requires the BuildKit of the current builder to be older
+// than the given version, e.g. "0.26.0".
+func BuildKitVersionBelow(version string) Requirement {
+	return func(t testing.TB, c *CLI) string {
+		t.Helper()
+		found, reason := builderBuildKitVersions(t, c)
+		if reason != "" {
+			return reason
+		}
+		for _, v := range found {
+			if versions.LessThan(strings.TrimPrefix(v, "v"), version) {
+				return ""
+			}
+		}
+		return fmt.Sprintf("BuildKit versions %v >= %s", found, version)
+	}
+}
+
+func builderBuildKitVersions(t testing.TB, c *CLI) ([]string, string) {
+	t.Helper()
+	res := c.RunDockerOrExitError(t, "buildx", "inspect", "--bootstrap")
+	found := build.BuildKitVersions(res.Stdout())
+	if res.ExitCode != 0 || len(found) == 0 {
+		return nil, "BuildKit version of the builder is not available"
+	}
+	return found, ""
 }
 
 // EngineVersionAtLeast requires a minimum daemon major version.
