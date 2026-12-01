@@ -491,11 +491,11 @@ func (s *composeService) removeResource(eventID string, op func() error) error {
 	return err
 }
 
-func (s *composeService) stopContainer(ctx context.Context, service *types.ServiceConfig, ctr containerType.Summary, timeout *time.Duration, listener api.ContainerEventListener) error {
+func (s *composeService) stopContainer(ctx context.Context, service *types.ServiceConfig, ctr containerType.Summary, timeout *time.Duration) error {
 	eventName := getContainerProgressName(ctr)
 	s.events.On(progress.New(eventName, api.Working, api.StatusStopping))
 
-	gone, err := s.runPreStopHooks(ctx, ctr, service, listener)
+	gone, err := s.runPreStopHooks(ctx, ctr, service, nil)
 	if err != nil || gone {
 		return err
 	}
@@ -509,19 +509,6 @@ func (s *composeService) stopContainer(ctx context.Context, service *types.Servi
 	}
 	s.events.On(progress.New(eventName, api.Done, api.StatusStopped))
 	return nil
-}
-
-func (s *composeService) stopContainers(
-	ctx context.Context,
-	serv *types.ServiceConfig,
-	containers []containerType.Summary,
-	timeout *time.Duration,
-	listener api.ContainerEventListener,
-	limiter *semaphore.Weighted,
-) error {
-	return concurrency.ForEach(ctx, limiter, containers, func(ctx context.Context, ctr containerType.Summary) error {
-		return s.stopContainer(ctx, serv, ctr, timeout, listener)
-	})
 }
 
 func (s *composeService) removeContainers(
@@ -539,7 +526,7 @@ func (s *composeService) removeContainers(
 
 func (s *composeService) stopAndRemoveContainer(ctx context.Context, ctr containerType.Summary, service *types.ServiceConfig, timeout *time.Duration, volumes bool) error {
 	eventName := getContainerProgressName(ctr)
-	err := s.stopContainer(ctx, service, ctr, timeout, nil)
+	err := s.stopContainer(ctx, service, ctr, timeout)
 	if errdefs.IsNotFound(err) {
 		s.events.On(progress.Removed(eventName))
 		return nil

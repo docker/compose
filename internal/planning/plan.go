@@ -53,6 +53,8 @@ const (
 
 	// Provider operations
 	OpRunProvider OperationType = 30
+	// OpStopProvider runs the stop action of the plugin of a provider service.
+	OpStopProvider OperationType = 31
 
 	// Start-phase operations
 	OpWaitCondition OperationType = 40
@@ -107,6 +109,8 @@ func (o OperationType) String() string {
 		return "RunPreStop"
 	case OpRunProvider:
 		return "RunProvider"
+	case OpStopProvider:
+		return "StopProvider"
 	case OpWaitCondition:
 		return "WaitCondition"
 	case OpRunPreStart:

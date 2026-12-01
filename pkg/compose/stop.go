@@ -18,11 +18,8 @@ package compose
 
 import (
 	"context"
-	"slices"
 	"strings"
 
-	"github.com/docker/compose/v5/internal/concurrency"
-	"github.com/docker/compose/v5/internal/depgraph"
 	"github.com/docker/compose/v5/pkg/api"
 )
 
@@ -32,40 +29,37 @@ func (s *composeService) Stop(ctx context.Context, projectName string, options a
 	}, "stop", s.events)
 }
 
-func (s *composeService) stop(ctx context.Context, projectName string, options api.StopOptions, event api.ContainerEventListener) error {
-	containers, err := s.getContainers(ctx, projectName, oneOffExclude, true)
-	if err != nil {
-		return err
-	}
-
-	project, err := s.projectOrFromResources(ctx, options.Project, containers, projectName)
-	if err != nil {
-		return err
-	}
-
-	if len(options.Services) == 0 {
-		options.Services = project.ServiceNames()
-	}
-
-	// shared across services — see restart.go's concurrency.NewLimiter comment
-	// for why a per-service limiter alone isn't enough.
-	limiter := concurrency.NewLimiter(s.maxConcurrency)
-
-	return depgraph.InReverseDependencyOrder(ctx, project, func(c context.Context, service string) error {
-		if !slices.Contains(options.Services, service) {
-			return nil
-		}
-		serv := project.Services[service]
-		// a provider service may still own a project container — the relay
-		// deployed when it published endpoints — and the plugin's own stop
-		// hook (if any) only concerns the provider's resource, so the
-		// container is stopped the same way as for any other service.
-		if err := s.stopContainers(ctx, &serv, containers.filter(isService(service)).filter(isNotOneOff), options.Timeout, event, limiter); err != nil {
+// stop builds and executes a Stop-only plan: the containers of the targeted
+// services, none of their dependents, in reverse dependency order (see
+// planStopPhase). It never converges anything. The listener, when there is one,
+// receives the logs of the pre_stop hooks.
+func (s *composeService) stop(ctx context.Context, projectName string, options api.StopOptions, listener api.ContainerEventListener) error {
+	project := options.Project
+	if project == nil {
+		containers, err := s.getContainers(ctx, projectName, oneOffExclude, true)
+		if err != nil {
 			return err
 		}
-		if serv.Provider != nil {
-			return s.runPlugin(ctx, project, serv, "stop")
+		project, err = s.getProjectWithResources(ctx, containers, projectName)
+		if err != nil {
+			return err
 		}
-		return nil
-	})
+	}
+
+	observed, err := s.collectObservedState(ctx, project, ScopeStop)
+	if err != nil {
+		return err
+	}
+
+	plan, err := reconcile(ctx, project, observed, ReconcileOptions{
+		Scope:    ScopeStop,
+		Services: options.Services,
+		Timeout:  options.Timeout,
+	}, s.prompt)
+	if err != nil {
+		return err
+	}
+	exec := s.newPlanExecutor(project, observed)
+	exec.listener = listener
+	return exec.run(ctx, plan)
 }
