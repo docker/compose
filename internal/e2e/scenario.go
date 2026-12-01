@@ -337,10 +337,12 @@ func (s *Scenario) Step(name string, action Action, checks ...Check) *Scenario {
 	}
 	begin := time.Now()
 	res := icmd.RunCmd(cmd)
+	// measured before stopping observers: their drain time is not part of the command duration
+	elapsed := time.Since(begin)
 	for _, stop := range stops {
 		stop()
 	}
-	rec := stepRecord{name: name, command: strings.Join(cmd.Command, " "), result: res, duration: time.Since(begin)}
+	rec := stepRecord{name: name, command: strings.Join(cmd.Command, " "), result: res, duration: elapsed}
 	s.steps = append(s.steps, rec)
 
 	if !action.mayFail && res.ExitCode != 0 {
