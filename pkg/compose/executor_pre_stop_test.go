@@ -311,3 +311,33 @@ func TestExecutePlanDoesNotCreateTheReplacementWhenTheHooksOfARecreationFail(t *
 	assert.Assert(t, strings.HasPrefix(events[1], "Container prj-web-1: web hook exited with status 3"), "%v", events)
 	assert.Equal(t, rec.events[1].Status, api.Error)
 }
+
+// TestStopStreamsThePreStopLogsToItsListener verifies that the listener given
+// to stop -- what interactive up passes to print the hook output -- receives
+// the logs of the pre_stop hooks.
+func TestStopStreamsThePreStopLogsToItsListener(t *testing.T) {
+	svc, apiClient, _ := newStartTestService(t)
+	ctr := serviceContainer("web")
+	project := &types.Project{Name: "prj", Services: types.Services{"web": *hookedWeb("quiesce")}}
+
+	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
+		Return(client.ContainerListResult{Items: []container.Summary{ctr}}, nil)
+	serverConn, clientConn := net.Pipe()
+	go func() {
+		assert.Check(t, writeStdcopyFrame(serverConn, 1, "quiesced\n"))
+		serverConn.Close() //nolint:errcheck
+	}()
+	create := apiClient.EXPECT().ExecCreate(gomock.Any(), ctr.ID, gomock.Any()).
+		Return(client.ExecCreateResult{ID: "exec-1"}, nil)
+	attach := apiClient.EXPECT().ExecAttach(gomock.Any(), "exec-1", gomock.Any()).
+		Return(client.ExecAttachResult{HijackedResponse: client.NewHijackedResponse(clientConn, "")}, nil).After(create)
+	inspect := apiClient.EXPECT().ExecInspect(gomock.Any(), "exec-1", gomock.Any()).
+		Return(client.ExecInspectResult{ExitCode: 0}, nil).After(attach)
+	apiClient.EXPECT().ContainerStop(gomock.Any(), ctr.ID, gomock.Any()).
+		Return(client.ContainerStopResult{}, nil).After(inspect)
+
+	var logs hookLogs
+	err := svc.stop(t.Context(), "prj", api.StopOptions{Project: project}, logs.listener)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, logs.got(), []string{"quiesced"})
+}

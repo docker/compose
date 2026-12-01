@@ -40,14 +40,17 @@ func TestStopTimeout(t *testing.T) {
 	tested, err := NewComposeService(cli)
 	assert.NilError(t, err)
 
-	api.EXPECT().ContainerList(gomock.Any(), projectFilterListOpt(false)).Return(
-		client.ContainerListResult{
-			Items: []container.Summary{
-				testContainer("service1", "123", false),
-				testContainer("service1", "456", false),
-				testContainer("service2", "789", false),
-			},
-		}, nil)
+	// the containers are listed to rebuild the project, then to observe the state
+	// the stop plan starts from
+	containers := client.ContainerListResult{
+		Items: []container.Summary{
+			testContainer("service1", "123", false),
+			testContainer("service1", "456", false),
+			testContainer("service2", "789", false),
+		},
+	}
+	api.EXPECT().ContainerList(gomock.Any(), projectFilterListOpt(false)).Return(containers, nil)
+	api.EXPECT().ContainerList(gomock.Any(), projectFilterListOpt(true)).Return(containers, nil)
 	api.EXPECT().VolumeList(
 		gomock.Any(),
 		client.VolumeListOptions{
@@ -70,10 +73,10 @@ func TestStopTimeout(t *testing.T) {
 }
 
 // TestStop_ConcurrencyIsBoundedAcrossServices guards against the same
-// per-service budget leak fixed on restart.go and down.go: InReverseDependencyOrder
-// dispatches independent services concurrently, so a limiter created fresh
-// inside stopContainers for each service visit would let each one spend its
-// own maxConcurrency budget at the same time.
+// per-service budget leak fixed on restart.go and down.go: the plan executor
+// dispatches independent stops concurrently, so a limiter created fresh for
+// each service would let each one spend its own maxConcurrency budget at the
+// same time.
 func TestStop_ConcurrencyIsBoundedAcrossServices(t *testing.T) {
 	svc, apiClient := newTestService(t, WithMaxConcurrency(1))
 
