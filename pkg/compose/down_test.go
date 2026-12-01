@@ -144,7 +144,7 @@ func TestDown(t *testing.T) {
 }
 
 // TestDown_ConcurrencyIsBoundedAcrossServices guards against the same
-// per-service budget leak fixed on restart.go and stop.go:
+// per-service budget leak fixed on restart.go and in the stop plan:
 // InReverseDependencyOrder dispatches independent services concurrently, so
 // a limiter created fresh inside removeContainers for each service visit
 // would let each one spend its own maxConcurrency budget at the same time.
@@ -1692,7 +1692,7 @@ func TestStopContainerSkipsPreStopForRelay(t *testing.T) {
 	apiClient.EXPECT().ContainerStop(gomock.Any(), relay.ID, gomock.Any()).
 		Return(client.ContainerStopResult{}, nil)
 
-	err := svc.stopContainer(t.Context(), &service, relay, nil, nil)
+	err := svc.stopContainer(t.Context(), &service, relay, nil)
 	assert.NilError(t, err)
 }
 
@@ -1712,7 +1712,7 @@ func TestStopContainerSkipsPreStopInDryRun(t *testing.T) {
 	apiClient.EXPECT().ContainerStop(gomock.Any(), ctr.ID, gomock.Any()).
 		Return(client.ContainerStopResult{}, nil)
 
-	err := svc.stopContainer(t.Context(), &service, ctr, nil, nil)
+	err := svc.stopContainer(t.Context(), &service, ctr, nil)
 	assert.NilError(t, err)
 }
 
@@ -1733,7 +1733,7 @@ func TestStopContainerStopsWhenPreStopConflicts(t *testing.T) {
 	apiClient.EXPECT().ContainerStop(gomock.Any(), ctr.ID, gomock.Any()).
 		Return(client.ContainerStopResult{}, nil)
 
-	err := svc.stopContainer(t.Context(), &service, ctr, nil, nil)
+	err := svc.stopContainer(t.Context(), &service, ctr, nil)
 	assert.NilError(t, err)
 }
 
@@ -1752,7 +1752,7 @@ func TestStopContainerSkipsStopWhenPreStopFindsNoContainer(t *testing.T) {
 	apiClient.EXPECT().ExecCreate(gomock.Any(), ctr.ID, gomock.Any()).
 		Return(client.ExecCreateResult{}, errdefs.ErrNotFound.WithMessage("No such container"))
 
-	err := svc.stopContainer(t.Context(), &service, ctr, nil, nil)
+	err := svc.stopContainer(t.Context(), &service, ctr, nil)
 	assert.NilError(t, err)
 }
 

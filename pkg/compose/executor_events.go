@@ -421,6 +421,11 @@ func emitErrorEvent(node *planning.PlanNode, events api.EventProcessor, err erro
 		// confusing duplicate with no matching resource.
 		return
 	}
+	if op.Type == planning.OpStopProvider {
+		// runPlugin already reported this failure on the provider's row: the
+		// plan's ResourceID (provider:<name>) is no row anyone saw.
+		return
+	}
 	events.On(api.Resource{
 		ID:     progressName(op),
 		Status: api.Error,

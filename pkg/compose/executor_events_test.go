@@ -243,3 +243,13 @@ func TestExecutePlanFailedContainerCreationEndsItsRow(t *testing.T) {
 	assert.Equal(t, row[0], "Creating")
 	assert.Assert(t, cmp.Contains(row[1], "Minimum memory limit allowed is 6MB"))
 }
+
+// TestEmitErrorEventLeavesAProviderStopFailureToThePlugin pins that a failing
+// provider stop adds no event of its own: the plugin already reported it on the
+// provider's row, and the plan's ResourceID (provider:db) is no row anyone saw.
+func TestEmitErrorEventLeavesAProviderStopFailureToThePlugin(t *testing.T) {
+	node := &planning.PlanNode{Operation: planning.Operation{Type: planning.OpStopProvider, ResourceID: "provider:db"}}
+	events := &capturingEvents{}
+	emitErrorEvent(node, events, errors.New("boom"))
+	assert.Equal(t, len(events.resources), 0, "%v", events.resources)
+}
