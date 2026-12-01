@@ -98,3 +98,61 @@ func TestRestartWithProfiles(t *testing.T) {
 	fmt.Println(res.Combined())
 	assert.Assert(t, strings.Contains(res.Combined(), "Container e2e-restart-profiles-test-1 Started"), res.Combined())
 }
+
+func TestRestartRestartsTheDependentsThatAskForIt(t *testing.T) {
+	NewScenario(t, "restart of a service must also restart the services that depend on it with restart: true, and only those").
+		Step("up starts the service and its two dependents",
+			ComposeCmd("up", "-d"),
+			ServiceState("db", "running"),
+			ServiceState("web", "running"),
+			ServiceState("batch", "running")).
+		Step("restart db restarts the dependent that asks for it and leaves the other one running",
+			ComposeCmd("restart", "db"),
+			Restarted("db", "web"),
+			NotRestarted("batch"),
+			ServiceState("web", "running"),
+			ServiceState("batch", "running"))
+}
+
+func TestRestartNoDepsRestartsOnlyTheService(t *testing.T) {
+	NewScenario(t, "restart --no-deps must restart the requested service alone, even for dependents that ask for it").
+		Step("up starts the service and its two dependents",
+			ComposeCmd("up", "-d"),
+			ServiceState("db", "running"),
+			ServiceState("web", "running"),
+			ServiceState("batch", "running")).
+		Step("restart --no-deps db leaves every dependent running as it was",
+			ComposeCmd("restart", "--no-deps", "db"),
+			Restarted("db"),
+			NotRestarted("web", "batch"),
+			ServiceState("web", "running"),
+			ServiceState("batch", "running"))
+}
+
+func TestRestartLeavesTheServicesOfAnInactiveProfileAlone(t *testing.T) {
+	NewScenario(t, "restart must only restart the services of the active profiles, whatever containers the project holds").
+		Step("up with the profile starts both services",
+			ComposeCmd("--profile", "debug", "up", "-d"),
+			ServiceState("app", "running"),
+			ServiceState("debug", "running")).
+		Step("restart without the profile restarts the service that has none",
+			ComposeCmd("restart"),
+			Restarted("app"),
+			NotRestarted("debug"),
+			ServiceState("debug", "running")).
+		Step("restart with the profile restarts both",
+			ComposeCmd("--profile", "debug", "restart"),
+			Restarted("app", "debug"))
+}
+
+func TestRestartRestartsADependentAfterItsDependency(t *testing.T) {
+	NewScenario(t, "restart must restart a service before the dependents that ask for it").
+		Step("up starts the service and its dependent",
+			ComposeCmd("up", "-d"),
+			ServiceState("db", "running"),
+			ServiceState("web", "running")).
+		Step("restart db restarts it, then its dependent",
+			ComposeCmd("restart", "db"),
+			Restarted("db", "web"),
+			StoppedInOrder("db", "web"))
+}

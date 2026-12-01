@@ -1,0 +1,10 @@
+services:
+  app:
+    image: alpine
+    init: true
+    command: sleep infinity
+  debug:
+    image: alpine
+    init: true
+    command: sleep infinity
+    profiles: [debug]

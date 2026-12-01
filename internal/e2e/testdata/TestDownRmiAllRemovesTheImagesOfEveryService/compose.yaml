@@ -1,0 +1,14 @@
+services:
+  # built, and named after the project
+  built:
+    build: .
+    command: sleep infinity
+  # built, with a custom tag
+  tagged:
+    build: .
+    image: ${TAGGED_IMAGE}
+    command: sleep infinity
+  # pulled: only --rmi all removes it
+  pulled:
+    image: ${PULLED_IMAGE}
+    command: sleep infinity

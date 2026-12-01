@@ -18,7 +18,10 @@
 
 package e2e
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestStartStop(t *testing.T) {
 	s := NewScenario(t, "stop must halt the project's containers in place, start must bring the same ones back")
@@ -193,4 +196,55 @@ func TestStartStopMultipleFiles(t *testing.T) {
 			ServiceState("another", "exited"),
 			ServiceState("a-different-one", "running"),
 			ServiceState("and-another-one", "running"))
+}
+
+func TestStopLeavesTheDependentsRunning(t *testing.T) {
+	NewScenario(t, "stop of a service must leave the services that depend on it running").
+		Step("up starts the service and the one that depends on it",
+			ComposeCmd("up", "-d"),
+			ServiceState("web", "running"),
+			ServiceState("db", "running")).
+		Step("stop db halts it alone, its dependent keeps running",
+			ComposeCmd("stop", "db"),
+			ServiceState("db", "exited"),
+			ServiceState("web", "running"),
+			NotRestarted("web"))
+}
+
+func TestStopStopsADependentBeforeItsDependencies(t *testing.T) {
+	NewScenario(t, "stop must halt a service before the services it depends on").
+		Step("up starts the chain web, api, db",
+			ComposeCmd("up", "-d"),
+			ServiceState("web", "running"),
+			ServiceState("api", "running"),
+			ServiceState("db", "running")).
+		Step("stop halts web first, then api, then db",
+			ComposeCmd("stop"),
+			ServiceState("web", "exited"),
+			ServiceState("api", "exited"),
+			ServiceState("db", "exited"),
+			StoppedInOrder("web", "api", "db"))
+}
+
+func TestStopGivesAContainerItsGracePeriodThenKillsIt(t *testing.T) {
+	NewScenario(t, "stop must wait for the stop grace period of a container before it kills it").
+		Step("up starts the service, which ignores SIGTERM",
+			ComposeCmd("up", "-d"),
+			ServiceState("short", "running")).
+		// the engine's default is 10s: stopping sooner than that is the grace period at work
+		Step("stop kills it once its grace period of 3s is over, not before",
+			ComposeCmd("stop", "short").Within(9*time.Second),
+			ServiceExitedWith("short", 137),
+			TookAtLeast(3*time.Second))
+}
+
+func TestStopTimeoutReplacesTheGracePeriod(t *testing.T) {
+	NewScenario(t, "stop -t must wait for the timeout it is given, not for the stop grace period, before it kills a container").
+		Step("up starts the service, which ignores SIGTERM and has a grace period of a minute",
+			ComposeCmd("up", "-d"),
+			ServiceState("long", "running")).
+		Step("stop -t 2 kills it after two seconds",
+			ComposeCmd("stop", "-t", "2", "long").Within(20*time.Second),
+			ServiceExitedWith("long", 137),
+			TookAtLeast(2*time.Second))
 }
