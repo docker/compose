@@ -30,7 +30,9 @@ import (
 	"github.com/containerd/errdefs"
 	containerType "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
+	"github.com/moby/moby/client/pkg/stringid"
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
@@ -372,6 +374,22 @@ func (s *composeService) ensureNetworksDown(ctx context.Context, project *types.
 	return ops
 }
 
+// attachedContainerNames lists the containers keeping a network in use, so the
+// "still in use" warning tells the user what to stop or disconnect. Those are
+// typically containers outside the project, which down leaves running.
+func attachedContainerNames(endpoints map[string]network.EndpointResource) string {
+	names := make([]string, 0, len(endpoints))
+	for id, ep := range endpoints {
+		name := ep.Name
+		if name == "" {
+			name = stringid.TruncateID(id)
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return strings.Join(names, ", ")
+}
+
 func (s *composeService) removeNetwork(ctx context.Context, composeNetworkName string, projectName string, name string) error {
 	res, err := s.apiClient().NetworkList(ctx, client.NetworkListOptions{
 		Filters: naming.ProjectFilter(projectName).Add("label", networkFilter(composeNetworkName)),
@@ -403,7 +421,7 @@ func (s *composeService) removeNetwork(ctx context.Context, composeNetworkName s
 		}
 		inspectedNetwork := nwInspect.Network
 		if len(inspectedNetwork.Containers) > 0 {
-			s.events.On(progress.New(eventName, api.Warning, "Resource is still in use"))
+			s.events.On(progress.New(eventName, api.Warning, "Resource is still in use", "by "+attachedContainerNames(inspectedNetwork.Containers)))
 			found++
 			continue
 		}
