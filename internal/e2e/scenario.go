@@ -71,6 +71,7 @@ type containerState struct {
 	ID        string
 	Name      string
 	State     string
+	ExitCode  int
 	StartedAt string
 	OneOff    bool
 	Labels    map[string]string
@@ -329,8 +330,17 @@ func (s *Scenario) Step(name string, action Action, checks ...Check) *Scenario {
 	cmd := s.command(action)
 	t.Logf("step: %s — %s", name, strings.Join(cmd.Command, " "))
 
+	var stops []func()
+	for _, check := range checks {
+		if check.observe != nil {
+			stops = append(stops, check.observe(s))
+		}
+	}
 	begin := time.Now()
 	res := s.run(action, cmd)
+	for _, stop := range stops {
+		stop()
+	}
 	rec := stepRecord{name: name, command: strings.Join(cmd.Command, " "), result: res, duration: time.Since(begin)}
 	s.steps = append(s.steps, rec)
 
@@ -342,6 +352,7 @@ func (s *Scenario) Step(name string, action Action, checks ...Check) *Scenario {
 	ctx := &CheckContext{
 		scenario: s,
 		result:   res,
+		elapsed:  rec.duration,
 		prev:     s.snaps[len(s.snaps)-2],
 		curr:     s.snaps[len(s.snaps)-1],
 	}
@@ -404,7 +415,7 @@ func (s *Scenario) command(action Action) icmd.Cmd {
 		if s.remote != "" {
 			file = s.remote
 		}
-		if file != "" {
+		if file != "" && !action.noFile {
 			args = append(args, "-f", file)
 		}
 		args = append(args, "--project-name", s.project)
@@ -476,6 +487,7 @@ func (s *Scenario) collect(snap snapshot, inspectOutput string) {
 		Name  string `json:"Name"`
 		State struct {
 			Status    string `json:"Status"`
+			ExitCode  int    `json:"ExitCode"`
 			StartedAt string `json:"StartedAt"`
 		} `json:"State"`
 		Config struct {
@@ -495,6 +507,7 @@ func (s *Scenario) collect(snap snapshot, inspectOutput string) {
 			ID:        c.ID,
 			Name:      strings.TrimPrefix(c.Name, "/"),
 			State:     c.State.Status,
+			ExitCode:  c.State.ExitCode,
 			StartedAt: c.State.StartedAt,
 			OneOff:    oneOff,
 			Labels:    c.Config.Labels,
@@ -648,6 +661,7 @@ type Action struct {
 	stdin   string
 	mayFail bool
 	timeout time.Duration
+	noFile  bool
 
 	signal   os.Signal
 	signalOn string
@@ -683,6 +697,14 @@ func (a Action) WithEnv(kv ...string) Action {
 // scenario (e.g. removing an image that may not exist).
 func (a Action) MayFail() Action {
 	a.mayFail = true
+	return a
+}
+
+// WithoutComposeFile runs the compose command against the project name alone,
+// without the scenario's compose file: what `docker compose -p NAME down` does
+// once the file is gone, and the project is only known from its containers.
+func (a Action) WithoutComposeFile() Action {
+	a.noFile = true
 	return a
 }
 

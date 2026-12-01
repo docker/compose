@@ -1,0 +1,7 @@
+# The service ignores SIGTERM, so only the engine's SIGKILL, sent once the
+# timeout is over, can stop it.
+services:
+  long:
+    image: alpine
+    command: sh -c "trap '' TERM; while true; do sleep 1; done"
+    stop_grace_period: 1m

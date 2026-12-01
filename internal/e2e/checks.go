@@ -44,6 +44,7 @@ import (
 type CheckContext struct {
 	scenario *Scenario
 	result   *icmd.Result
+	elapsed  time.Duration // how long the step's command ran
 	prev     snapshot
 	curr     snapshot
 }
@@ -61,6 +62,10 @@ func (ctx *CheckContext) refresh() {
 type Check struct {
 	name string
 	fn   func(*CheckContext) error
+	// observe, when set, starts watching the engine before the step's command
+	// runs, and returns what stops the watch once it is over; fn then reads what
+	// was seen, through the state both close over.
+	observe func(s *Scenario) (stop func())
 }
 
 // OutputContains expects the command output to contain a string. Prefer
@@ -385,6 +390,213 @@ func RunningContainersKept(service string) Check {
 	}
 }
 
+// ServiceExitedWith expects every container of the service to have exited with
+// the given code: 137 when the engine had to kill it, 0 or 143 when it left on its own.
+func ServiceExitedWith(service string, code int) Check {
+	return Check{
+		name: fmt.Sprintf("service %q exited with code %d", service, code),
+		fn: func(ctx *CheckContext) error {
+			containers := ctx.curr.service(service)
+			if len(containers) == 0 {
+				return errors.New("service has no container")
+			}
+			for _, c := range containers {
+				if c.State != "exited" {
+					return fmt.Errorf("container %s is %s", c.Name, c.State)
+				}
+				if c.ExitCode != code {
+					return fmt.Errorf("container %s exited with code %d", c.Name, c.ExitCode)
+				}
+			}
+			return nil
+		},
+	}
+}
+
+// Restarted expects the services' containers to be the ones that existed before
+// the step, each started again by it: same container, new start.
+func Restarted(services ...string) Check {
+	return Check{
+		name: fmt.Sprintf("services %s restarted", strings.Join(services, ", ")),
+		fn: func(ctx *CheckContext) error {
+			return compareStarts(ctx, services, func(before, after string) bool { return before != after }, "was not started again")
+		},
+	}
+}
+
+// NotRestarted expects the services' containers to be the ones that existed
+// before the step, started once and left alone by it.
+func NotRestarted(services ...string) Check {
+	return Check{
+		name: fmt.Sprintf("services %s not restarted", strings.Join(services, ", ")),
+		fn: func(ctx *CheckContext) error {
+			return compareStarts(ctx, services, func(before, after string) bool { return before == after }, "was started again")
+		},
+	}
+}
+
+func compareStarts(ctx *CheckContext, services []string, ok func(before, after string) bool, problem string) error {
+	for _, service := range services {
+		before := ctx.prev.service(service)
+		if len(before) == 0 {
+			return fmt.Errorf("service %q had no container before the step", service)
+		}
+		after := map[string]containerState{}
+		for _, c := range ctx.curr.service(service) {
+			after[c.ID] = c
+		}
+		for _, c := range before {
+			now, found := after[c.ID]
+			if !found {
+				return fmt.Errorf("container %s is gone", c.Name)
+			}
+			if !ok(c.StartedAt, now.StartedAt) {
+				return fmt.Errorf("container %s %s (started at %s)", c.Name, problem, now.StartedAt)
+			}
+		}
+	}
+	return nil
+}
+
+// StoppedInOrder expects the containers of the services to have died, during the
+// step, one service after the other in the order given: every container of a service
+// before any container of the next one. A Check is made for a single step. It listens to the engine's events while the
+// step runs, so it holds for containers the step has removed since. The engine only
+// keeps the last events it emitted, a few hundred, so reading them back after the
+// step would lose some whenever other projects are busy on the same engine.
+func StoppedInOrder(services ...string) Check {
+	var listener *eventListener
+	return Check{
+		name: fmt.Sprintf("services %s stopped in this order", strings.Join(services, ", ")),
+		observe: func(s *Scenario) func() {
+			listener = listenToDeaths(s)
+			return listener.stop
+		},
+		fn: func(ctx *CheckContext) error {
+			if listener == nil {
+				return errors.New("the engine was not listened to")
+			}
+			if listener.err != nil {
+				return fmt.Errorf("could not listen to the engine: %w", listener.err)
+			}
+			first, last := map[string]int64{}, map[string]int64{}
+			for _, event := range listener.events {
+				service := event.Actor.Attributes["com.docker.compose.service"]
+				if _, seen := first[service]; !seen || event.TimeNano < first[service] {
+					first[service] = event.TimeNano
+				}
+				last[service] = max(last[service], event.TimeNano)
+			}
+			for _, service := range services {
+				if _, died := first[service]; !died {
+					return fmt.Errorf("no container of service %q died during the step", service)
+				}
+			}
+			for i := 1; i < len(services); i++ {
+				if last[services[i-1]] >= first[services[i]] {
+					return fmt.Errorf("a container of %q died after one of %q had", services[i-1], services[i])
+				}
+			}
+			return nil
+		},
+	}
+}
+
+type engineEvent struct {
+	Actor struct {
+		Attributes map[string]string
+	}
+	TimeNano int64
+}
+
+// eventListener collects the die events of the project's containers, from just
+// before it was started until it is stopped.
+type eventListener struct {
+	run    *icmd.Result
+	since  int64
+	events []engineEvent
+	err    error
+}
+
+func listenToDeaths(s *Scenario) *eventListener {
+	l := &eventListener{}
+	info := icmd.RunCmd(s.cli.NewDockerCmd(s.t, "info", "--format", "{{.SystemTime}}"))
+	if info.ExitCode != 0 {
+		l.err = fmt.Errorf("info failed: %s", info.Combined())
+		return l
+	}
+	now, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(info.Stdout()))
+	if err != nil {
+		l.err = fmt.Errorf("unreadable engine time %q: %w", strings.TrimSpace(info.Stdout()), err)
+		return l
+	}
+	// the engine's own time, as it may not be the host's; the listener replays a
+	// little of the past so that it misses nothing while it attaches, and what
+	// happened before it was started is left out
+	l.since = now.UnixNano()
+	l.run = icmd.StartCmd(s.cli.NewDockerCmd(s.t, "events",
+		"--since", now.Add(-2*time.Second).Format(time.RFC3339Nano),
+		"--filter", "type=container", "--filter", "event=die",
+		"--filter", "label=com.docker.compose.project="+s.project, "--format", "{{json .}}"))
+	if l.run.Error != nil {
+		// nothing was started: there is no process to stop or to kill
+		l.err = fmt.Errorf("events failed to start: %w", l.run.Error)
+		l.run = nil
+		return l
+	}
+	// a scenario that fails before its step is over must not leave it running
+	s.t.Cleanup(l.kill)
+	return l
+}
+
+func (l *eventListener) kill() {
+	if l.run != nil && l.run.Cmd.Process != nil && l.run.Cmd.ProcessState == nil {
+		_ = l.run.Cmd.Process.Kill()
+	}
+}
+
+// stop ends the listening and reads what it heard. The events the engine sent just
+// before the step ended may still be on their way, so it waits for the output to
+// stop growing before it kills the listener, and ignores the line it may have cut.
+func (l *eventListener) stop() {
+	if l.run == nil {
+		return
+	}
+	for i, size := 0, -1; i < 20; i++ {
+		if now := len(l.run.Stdout()); now != size {
+			size = now
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		break
+	}
+	l.kill()
+	res := icmd.WaitOnCmd(10*time.Second, l.run)
+	if res.Timeout {
+		l.err = errors.New("the listener did not stop")
+		return
+	}
+	heard := res.Stdout()
+	if end := strings.LastIndex(heard, "\n"); end >= 0 {
+		heard = heard[:end]
+	} else {
+		heard = ""
+	}
+	for _, line := range Lines(heard) {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var event engineEvent
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			l.err = fmt.Errorf("unreadable event %q: %w", line, err)
+			return
+		}
+		if event.TimeNano >= l.since {
+			l.events = append(l.events, event)
+		}
+	}
+}
+
 func containerIDs(containers []containerState) []string {
 	ids := make([]string, 0, len(containers))
 	for _, c := range containers {
@@ -541,6 +753,50 @@ func VolumeAbsent(name string) Check {
 			res := icmd.RunCmd(ctx.scenario.cli.NewDockerCmd(ctx.scenario.t, "volume", "inspect", "--format", "{{.Name}}", name))
 			if res.ExitCode == 0 {
 				return fmt.Errorf("volume %s exists", name)
+			}
+			return nil
+		},
+	}
+}
+
+// TookAtLeast expects the step's command to have run for at least the given
+// time, e.g. a stop that must wait out a grace period before it kills.
+func TookAtLeast(d time.Duration) Check {
+	return Check{
+		name: fmt.Sprintf("command took at least %s", d),
+		fn: func(ctx *CheckContext) error {
+			if ctx.elapsed < d {
+				return fmt.Errorf("took %s", ctx.elapsed.Round(time.Millisecond))
+			}
+			return nil
+		},
+	}
+}
+
+// NetworkExists expects a network with the given name to be present on the
+// engine, e.g. one a command had to leave alone because it is still in use.
+func NetworkExists(name string) Check {
+	return Check{
+		name: fmt.Sprintf("network %q exists", name),
+		fn: func(ctx *CheckContext) error {
+			res := icmd.RunCmd(ctx.scenario.cli.NewDockerCmd(ctx.scenario.t, "network", "inspect", "--format", "{{.Name}}", name))
+			if res.ExitCode != 0 {
+				return fmt.Errorf("not found: %s", strings.TrimSpace(res.Combined()))
+			}
+			return nil
+		},
+	}
+}
+
+// NetworkAbsent expects no network with the given name on the engine, e.g. one
+// a command must have removed.
+func NetworkAbsent(name string) Check {
+	return Check{
+		name: fmt.Sprintf("network %q is absent", name),
+		fn: func(ctx *CheckContext) error {
+			res := icmd.RunCmd(ctx.scenario.cli.NewDockerCmd(ctx.scenario.t, "network", "inspect", "--format", "{{.Name}}", name))
+			if res.ExitCode == 0 {
+				return fmt.Errorf("network %s exists", name)
 			}
 			return nil
 		},

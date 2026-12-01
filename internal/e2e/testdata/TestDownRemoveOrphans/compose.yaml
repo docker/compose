@@ -1,0 +1,9 @@
+services:
+  app:
+    image: alpine
+    init: true
+    command: sleep infinity
+  gone:
+    image: alpine
+    init: true
+    command: sleep infinity
