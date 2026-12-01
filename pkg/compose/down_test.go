@@ -1762,3 +1762,41 @@ func runningOneOff(service, id string) container.Summary {
 	c.State = container.StateRunning
 	return c
 }
+
+// TestRemoveNetworkStillInUseNamesContainers: when a container outside the
+// project keeps a network in use, down skips the removal with a warning (and
+// still succeeds); the warning names the containers that keep it in use.
+func TestRemoveNetworkStillInUseNamesContainers(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	apiClient, cli := prepareMocks(mockCtrl)
+	rec := &capturingEvents{}
+	svcIface, err := NewComposeService(cli, WithEventProcessor(rec))
+	assert.NilError(t, err)
+	svc := svcIface.(*composeService)
+
+	apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
+		Filters: naming.ProjectFilter("prj").Add("label", networkFilter("default")),
+	}).Return(client.NetworkListResult{
+		Items: []network.Summary{{Network: network.Network{ID: "abc123", Name: "prj_default"}}},
+	}, nil)
+	apiClient.EXPECT().NetworkInspect(gomock.Any(), "abc123", gomock.Any()).Return(client.NetworkInspectResult{
+		Network: network.Inspect{
+			Network: network.Network{ID: "abc123", Name: "prj_default"},
+			Containers: map[string]network.EndpointResource{
+				"c2":                   {Name: "reverse-proxy"},
+				"0123456789abcdef0123": {},
+				"c1":                   {Name: "other-app-1"},
+			},
+		},
+	}, nil)
+
+	assert.NilError(t, svc.removeNetwork(t.Context(), "default", "prj", "prj_default"))
+
+	last := rec.resources[len(rec.resources)-1]
+	assert.Equal(t, last.ID, "Network prj_default")
+	assert.Equal(t, last.Status, compose.Warning)
+	assert.Equal(t, last.Text, "Resource is still in use")
+	assert.Equal(t, last.Details, "by 0123456789ab, other-app-1, reverse-proxy")
+}
