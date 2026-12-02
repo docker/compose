@@ -43,7 +43,8 @@ import (
 //
 // It initializes the tracer for the CLI using both auto-detection
 // from the Docker context metadata as well as standard OTEL_ env
-// vars, creates a root span for the command, and wraps the actual
+// vars, creates a root span for the command, as a child of the span
+// in the TRACEPARENT env var when there is one, and wraps the actual
 // command invocation to ensure the span is properly finalized and
 // exported before exit.
 func Setup(cmd *cobra.Command, dockerCli command.Cli, args []string) error {
@@ -52,7 +53,7 @@ func Setup(cmd *cobra.Command, dockerCli command.Cli, args []string) error {
 		return fmt.Errorf("initializing tracing: %w", err)
 	}
 
-	ctx := cmd.Context()
+	ctx := tracing.ContextFromEnv(cmd.Context())
 	ctx, cmdSpan := otel.Tracer("").Start(
 		ctx,
 		"cli/"+strings.Join(commandName(cmd), "-"),
