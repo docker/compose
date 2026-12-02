@@ -21,14 +21,8 @@ import (
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/types"
-	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/client"
 
-	"github.com/docker/compose/v5/internal/concurrency"
-	"github.com/docker/compose/v5/internal/depgraph"
-	"github.com/docker/compose/v5/internal/progress"
 	"github.com/docker/compose/v5/pkg/api"
-	"github.com/docker/compose/v5/pkg/utils"
 )
 
 func (s *composeService) Restart(ctx context.Context, projectName string, options api.RestartOptions) error {
@@ -37,6 +31,10 @@ func (s *composeService) Restart(ctx context.Context, projectName string, option
 	}, "restart", s.events)
 }
 
+// restart builds and executes a Restart-only plan: the containers of the services
+// restart applies to are restarted in dependency order, each after the condition
+// of the dependencies it follows holds again (see planRestartPhase). It never
+// converges anything.
 func (s *composeService) restart(ctx context.Context, projectName string, options api.RestartOptions) error {
 	containers, err := s.getContainers(ctx, projectName, oneOffExclude, true)
 	if err != nil {
@@ -48,25 +46,19 @@ func (s *composeService) restart(ctx context.Context, projectName string, option
 		return err
 	}
 
-	// shared by every service so the dependency-order fan-out and the
-	// per-service container fan-out combined never exceed maxConcurrency
-	// concurrent per-container restarts (pre_stop hook, ContainerRestart,
-	// post_start hook) — a per-service bound alone allows as many
-	// independent services to run at once as the graph permits, each with
-	// its own maxConcurrency budget
-	limiter := concurrency.NewLimiter(s.maxConcurrency)
+	observed, err := s.collectObservedState(ctx, project, ScopeRestart)
+	if err != nil {
+		return err
+	}
 
-	return depgraph.InDependencyOrder(ctx, project, func(c context.Context, service string) error {
-		config := project.Services[service]
-		err := s.waitDependencies(ctx, project, service, config.DependsOn, containers)
-		if err != nil {
-			return err
-		}
-
-		return concurrency.ForEach(ctx, limiter, containers.filter(isService(service)), func(ctx context.Context, ctr container.Summary) error {
-			return s.restartContainer(ctx, project.Services[service], ctr, options)
-		})
-	})
+	plan, err := reconcile(ctx, project, observed, ReconcileOptions{
+		Scope:   ScopeRestart,
+		Timeout: options.Timeout,
+	}, s.prompt)
+	if err != nil {
+		return err
+	}
+	return s.newPlanExecutor(project, observed).run(ctx, plan)
 }
 
 // prepareRestartProject resolves the project restart applies to, restricted
@@ -104,32 +96,4 @@ func (s *composeService) prepareRestartProject(ctx context.Context, containers C
 		}
 	}
 	return project, nil
-}
-
-// restartContainer restarts a container, running its pre_stop and post_start
-// hooks around the restart — except for a relay, a shell-less scratch binary
-// standing in for the service: it has no process for a hook to act on.
-func (s *composeService) restartContainer(ctx context.Context, def types.ServiceConfig, ctr container.Summary, options api.RestartOptions) error {
-	relay := isRelayContainer(ctr)
-	if _, err := s.runPreStopHooks(ctx, ctr, &def, nil); err != nil {
-		return err
-	}
-	eventName := getContainerProgressName(ctr)
-	s.events.On(progress.New(eventName, api.Working, api.StatusRestarting))
-	_, err := s.apiClient().ContainerRestart(ctx, ctr.ID, client.ContainerRestartOptions{
-		Timeout: utils.DurationSecondToInt(options.Timeout),
-	})
-	if err != nil {
-		return err
-	}
-	s.events.On(progress.New(eventName, api.Done, api.StatusStarted))
-	if !relay {
-		for _, hook := range def.PostStart {
-			err := s.runHook(ctx, ctr, def, hook, nil)
-			if err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }

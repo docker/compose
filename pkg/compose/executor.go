@@ -615,6 +615,8 @@ func (exec *planExecutor) executeNode(ctx context.Context, node *planning.PlanNo
 		return exec.execRunPreStop(ctx, op)
 	case planning.OpStopContainer:
 		return exec.execStopContainer(ctx, op)
+	case planning.OpRestartContainer:
+		return exec.execRestartContainer(ctx, op)
 	case planning.OpRemoveContainer:
 		return exec.execRemoveContainer(ctx, op)
 	case planning.OpRenameContainer:
