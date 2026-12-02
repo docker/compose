@@ -57,6 +57,22 @@ type ShutdownFunc func(ctx context.Context) error
 // envMap is a convenience type for OS environment variables.
 type envMap map[string]string
 
+// ContextFromEnv returns ctx carrying the trace context found in the TRACEPARENT
+// and TRACESTATE environment variables, so that the spans of the command are
+// children of the span of the process that ran it.
+//
+// https://opentelemetry.io/docs/specs/otel/context/env-carriers/
+func ContextFromEnv(ctx context.Context) context.Context {
+	traceparent := os.Getenv("TRACEPARENT")
+	if traceparent == "" {
+		return ctx
+	}
+	return propagation.TraceContext{}.Extract(ctx, propagation.MapCarrier{
+		"traceparent": traceparent,
+		"tracestate":  os.Getenv("TRACESTATE"),
+	})
+}
+
 func InitTracing(dockerCli command.Cli) (ShutdownFunc, error) {
 	// set global propagator to tracecontext (the default is no-op).
 	otel.SetTextMapPropagator(propagation.TraceContext{})

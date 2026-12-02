@@ -21,6 +21,7 @@ import (
 
 	"github.com/docker/cli/cli/command"
 	"github.com/docker/cli/cli/context/store"
+	"go.opentelemetry.io/otel/trace"
 	"gotest.tools/v3/assert"
 
 	"github.com/docker/compose/v5/internal/tracing"
@@ -57,4 +58,35 @@ func TestExtractOtelFromContext(t *testing.T) {
 	cfg, err := tracing.ConfigFromDockerContext(st, "test")
 	assert.NilError(t, err)
 	assert.Equal(t, "localhost:1234", cfg.Endpoint)
+}
+
+func TestContextFromEnv(t *testing.T) {
+	t.Setenv("TRACEPARENT", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+	t.Setenv("TRACESTATE", "vendor=value")
+
+	sc := trace.SpanContextFromContext(tracing.ContextFromEnv(t.Context()))
+
+	assert.Assert(t, sc.IsValid())
+	assert.Assert(t, sc.IsRemote())
+	assert.Equal(t, sc.TraceID().String(), "0af7651916cd43dd8448eb211c80319c")
+	assert.Equal(t, sc.SpanID().String(), "b7ad6b7169203331")
+	assert.Assert(t, sc.IsSampled())
+	assert.Equal(t, sc.TraceState().String(), "vendor=value")
+}
+
+func TestContextFromEnvWithoutTraceparent(t *testing.T) {
+	t.Setenv("TRACEPARENT", "")
+	t.Setenv("TRACESTATE", "vendor=value")
+
+	sc := trace.SpanContextFromContext(tracing.ContextFromEnv(t.Context()))
+
+	assert.Assert(t, !sc.IsValid())
+}
+
+func TestContextFromEnvIgnoresInvalidTraceparent(t *testing.T) {
+	t.Setenv("TRACEPARENT", "not-a-traceparent")
+
+	sc := trace.SpanContextFromContext(tracing.ContextFromEnv(t.Context()))
+
+	assert.Assert(t, !sc.IsValid())
 }
