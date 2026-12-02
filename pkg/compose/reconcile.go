@@ -56,23 +56,28 @@ func toReconcileOptions(options api.CreateOptions) ReconcileOptions {
 // `compose create` keeps using. ScopeCreateStart adds the Start phase to the
 // same plan; ScopeStart plans starting the observed containers without
 // converging them first; ScopeStop plans stopping the observed containers of
-// the targeted services, and nothing else.
+// the targeted services, and nothing else; ScopeRestart plans restarting the
+// observed containers of every service of the project it is given.
 type ReconcileScope int
 
 // plansCreatePhase reports whether the scope covers the create phase
 // (networks, volumes, container convergence); plansStartPhase whether it
 // covers the start phase; plansStopPhase whether it is the stop of the
-// targeted services. Named positively — the enum reads poorly through
+// targeted services; plansRestartPhase whether it is the restart of the
+// services of the project. Named positively — the enum reads poorly through
 // negations.
 func (s ReconcileScope) plansCreatePhase() bool { return s == ScopeCreate || s == ScopeCreateStart }
 func (s ReconcileScope) plansStartPhase() bool  { return s == ScopeStart || s == ScopeCreateStart }
 func (s ReconcileScope) plansStopPhase() bool   { return s == ScopeStop }
+
+func (s ReconcileScope) plansRestartPhase() bool { return s == ScopeRestart }
 
 const (
 	ScopeCreate ReconcileScope = iota
 	ScopeCreateStart
 	ScopeStart
 	ScopeStop
+	ScopeRestart
 )
 
 // ReconcileOptions controls how the reconciler compares desired and observed state.
@@ -230,6 +235,12 @@ func reconcile(ctx context.Context, project *types.Project, observed *ObservedSt
 
 	if options.Scope.plansStopPhase() {
 		if err := r.planStopPhase(); err != nil {
+			return nil, err
+		}
+	}
+
+	if options.Scope.plansRestartPhase() {
+		if err := r.planRestartPhase(); err != nil {
 			return nil, err
 		}
 	}
@@ -1776,6 +1787,88 @@ func (r *reconciler) planServiceStop(graph *depgraph.Graph, service types.Servic
 	}
 	r.stopEnds[service.Name] = stops
 	return nil
+}
+
+// planRestartPhase plans `compose restart`: the containers of every service of
+// the project are restarted in dependency order. The project is the one restart
+// resolved, which holds the services to restart and the depends_on relations
+// that restart follows (see prepareRestartProject); nothing here selects among
+// them. Nothing else is touched: no network, no volume, nothing is created.
+//
+// It is a plan of the start phase: a service waits for the condition of its
+// dependencies, which are start-phase nodes, once they are restarted.
+func (r *reconciler) planRestartPhase() error {
+	graph, err := r.serviceGraph()
+	if err != nil {
+		return err
+	}
+	return r.visitInDependencyOrder(graph, r.planServiceRestart)
+}
+
+// planServiceRestart plans the restart of every container of a service, after
+// the dependencies it waits for: the replicas are restarted independently of one
+// another, as the engine's concurrency bound allows. Services depending on this
+// one wait for all of them, and for the wait nodes, which evaluate the
+// dependencies even when the service has nothing to restart.
+func (r *reconciler) planServiceRestart(service types.ServiceConfig) error {
+	depNodes, err := r.startPhaseDependencies(service)
+	if err != nil {
+		return err
+	}
+
+	replicas := slices.SortedFunc(slices.Values(r.observed.Containers[service.Name]), func(a, b ObservedContainer) int {
+		return cmp.Compare(a.Number, b.Number)
+	})
+	ends := depNodes
+	if len(replicas) > 0 {
+		ends = nil
+	}
+	for i := range replicas {
+		ends = append(ends, r.planRestartContainer(service, &replicas[i], depNodes))
+	}
+	if len(ends) > 0 {
+		r.startChainEnds[service.Name] = ends
+	}
+	return nil
+}
+
+// planRestartContainer plans the restart of one container: its pre_stop hooks,
+// the restart, and its post_start hooks. The first two are one group for the
+// progress display, which ends on Started as soon as the container is restarted;
+// the post_start hooks run silently after it, as they always did. It returns the
+// last node of the chain. A relay has no process for a hook to act on: it is
+// restarted without them.
+func (r *reconciler) planRestartContainer(service types.ServiceConfig, oc *ObservedContainer, deps []*planning.PlanNode) *planning.PlanNode {
+	resID := serviceReplicaID(service.Name, oc.Number)
+	group := "restart:" + strings.TrimPrefix(resID, "service:")
+
+	prev := deps
+	if hooks := r.planPreStop(resID, &oc.Summary, group, deps...); hooks != nil {
+		hooks.Phase = planning.PhaseStart
+		prev = []*planning.PlanNode{hooks}
+	}
+	restart := r.plan.AddNode(planning.Operation{
+		Type:       planning.OpRestartContainer,
+		ResourceID: resID,
+		Cause:      "restart requested",
+		Container:  &oc.Summary,
+		Timeout:    r.options.Timeout,
+	}, group, prev...)
+	restart.Phase = planning.PhaseStart
+
+	if len(service.PostStart) == 0 || isRelayContainer(oc.Summary) {
+		return restart
+	}
+	serviceCopy := service
+	post := r.plan.AddNode(planning.Operation{
+		Type:       planning.OpRunPostStart,
+		ResourceID: resID,
+		Cause:      "post_start hooks",
+		Service:    &serviceCopy,
+		Container:  &oc.Summary,
+	}, "", restart)
+	post.Phase = planning.PhaseStart
+	return post
 }
 
 // planPreStop adds the pre_stop hooks of the service of ctr to the plan, and

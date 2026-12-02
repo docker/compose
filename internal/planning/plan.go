@@ -50,6 +50,9 @@ const (
 	OpStopContainer   OperationType = 22
 	OpRemoveContainer OperationType = 23
 	OpRenameContainer OperationType = 24
+	// OpRestartContainer restarts a container in place, in one call to the
+	// engine: it is stopped and started again without being recreated.
+	OpRestartContainer OperationType = 25
 
 	// Provider operations
 	OpRunProvider OperationType = 30
@@ -105,6 +108,8 @@ func (o OperationType) String() string {
 		return "RemoveContainer"
 	case OpRenameContainer:
 		return "RenameContainer"
+	case OpRestartContainer:
+		return "RestartContainer"
 	case OpRunPreStop:
 		return "RunPreStop"
 	case OpRunProvider:

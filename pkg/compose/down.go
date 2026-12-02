@@ -129,8 +129,8 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 		resourceToRemove = true
 	}
 
-	// shared across services — see restart.go's concurrency.NewLimiter comment
-	// for why a per-service limiter alone isn't enough.
+	// shared across services: a limiter per service would let every independent
+	// service run maxConcurrency operations at once, past the overall budget.
 	limiter := concurrency.NewLimiter(s.maxConcurrency)
 
 	var (
