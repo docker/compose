@@ -350,6 +350,16 @@ func (exec *planExecutor) execStopContainer(ctx context.Context, op planning.Ope
 	return err
 }
 
+// execRestartContainer restarts a container with the engine's own restart: the
+// container is stopped, with the timeout it is given, and started again, which
+// keeps it (its filesystem, its networks) as it is.
+func (exec *planExecutor) execRestartContainer(ctx context.Context, op planning.Operation) error {
+	_, err := exec.compose.apiClient().ContainerRestart(ctx, op.Container.ID, client.ContainerRestartOptions{
+		Timeout: utils.DurationSecondToInt(op.Timeout),
+	})
+	return err
+}
+
 func (exec *planExecutor) execRemoveContainer(ctx context.Context, op planning.Operation) error {
 	_, err := exec.compose.apiClient().ContainerRemove(ctx, op.Container.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: op.RemoveVolumes})
 	if err != nil {
