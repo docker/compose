@@ -24,9 +24,11 @@ import (
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
+	"github.com/sirupsen/logrus"
 
 	"github.com/docker/compose/v5/internal/naming"
 	"github.com/docker/compose/v5/pkg/api"
@@ -40,7 +42,37 @@ const (
 	hookOutputTailBytes = 2048
 )
 
+// runPreStopHooks runs the pre_stop hooks of service in ctr. gone reports that
+// ctr was already removed, so there is nothing left to stop. A stopped or paused
+// container rejects the hooks with a conflict: they have no process to run in,
+// so they are skipped and the caller still stops or restarts the container.
+func (s *composeService) runPreStopHooks(ctx context.Context, ctr container.Summary, service *types.ServiceConfig, listener api.ContainerEventListener) (gone bool, err error) {
+	if service == nil || isRelayContainer(ctr) {
+		return false, nil
+	}
+	for _, hook := range service.PreStop {
+		err := s.runHook(ctx, ctr, *service, hook, listener)
+		switch {
+		case err == nil:
+		case errdefs.IsNotFound(err):
+			return true, nil
+		case errdefs.IsConflict(err):
+			return false, nil
+		default:
+			return false, err
+		}
+	}
+	return false, nil
+}
+
 func (s *composeService) runHook(ctx context.Context, ctr container.Summary, service types.ServiceConfig, hook types.ServiceHook, listener api.ContainerEventListener) error {
+	// A dry-run must have no side effects, and the dry-run client cannot
+	// attach to an exec: skip the hook rather than fail on it.
+	if s.dryRun {
+		logrus.Debugf("dry-run: skipping hook %v of service %s", hook.Command, service.Name)
+		return nil
+	}
+
 	// Keep stdout and stderr in separate tails so the error message can prefer
 	// stderr (which usually holds the real error) over stdout progress noise.
 	tailOut := newOutputTail(hookOutputTailLines, hookOutputTailBytes)

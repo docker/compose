@@ -17,11 +17,11 @@
 package compose
 
 import (
+	"encoding/json"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
-	"sort"
 	"testing"
 
 	composeloader "github.com/compose-spec/compose-go/v2/loader"
@@ -163,12 +163,10 @@ func TestBuildContainerMountOptions(t *testing.T) {
 	s := composeService{
 		dockerCli: cli,
 	}
-	mock.EXPECT().ImageInspect(gomock.Any(), "myProject-myService").AnyTimes().Return(client.ImageInspectResult{}, nil)
+	// The image is inspected once per call, not once per inherited mount.
+	mock.EXPECT().ImageInspect(gomock.Any(), "myProject-myService").Times(2).Return(client.ImageInspectResult{}, nil)
 
 	mounts, err := s.buildContainerMountOptions(t.Context(), project, project.Services["myService"], inherit)
-	sort.Slice(mounts, func(i, j int) bool {
-		return mounts[i].Target < mounts[j].Target
-	})
 	assert.NilError(t, err)
 	assert.Assert(t, len(mounts) == 4)
 	assert.Equal(t, mounts[0].Target, "/var/myvolume1")
@@ -178,9 +176,6 @@ func TestBuildContainerMountOptions(t *testing.T) {
 	assert.Equal(t, mounts[3].Target, "\\\\.\\pipe\\docker_engine")
 
 	mounts, err = s.buildContainerMountOptions(t.Context(), project, project.Services["myService"], inherit)
-	sort.Slice(mounts, func(i, j int) bool {
-		return mounts[i].Target < mounts[j].Target
-	})
 	assert.NilError(t, err)
 	assert.Assert(t, len(mounts) == 4)
 	assert.Equal(t, mounts[0].Target, "/var/myvolume1")
@@ -188,6 +183,62 @@ func TestBuildContainerMountOptions(t *testing.T) {
 	assert.Equal(t, mounts[2].Target, "/var/myvolume3")
 	assert.Equal(t, mounts[2].VolumeOptions.Subpath, "etc")
 	assert.Equal(t, mounts[3].Target, "\\\\.\\pipe\\docker_engine")
+}
+
+func TestBuildContainerMountOptionsImageVolumes(t *testing.T) {
+	tests := []struct {
+		name     string
+		inherit  []container.MountPoint
+		image    string
+		inspects int
+		expected []mountTypes.Mount
+	}{
+		{
+			name: "tmpfs only does not inspect the image",
+			inherit: []container.MountPoint{
+				{Type: mountTypes.TypeTmpfs, Destination: "/run"},
+			},
+			inspects: 0,
+			expected: []mountTypes.Mount{},
+		},
+		{
+			name: "image volume is inherited",
+			inherit: []container.MountPoint{
+				{Type: mountTypes.TypeTmpfs, Destination: "/run"},
+				{Type: mountTypes.TypeVolume, Name: "anonymous", Destination: "/data", RW: true},
+				{Type: mountTypes.TypeBind, Source: "/host", Destination: "/host", RW: true},
+			},
+			image:    `{"Config": {"Volumes": {"/data": {}}}}`,
+			inspects: 1,
+			expected: []mountTypes.Mount{
+				{Type: mountTypes.TypeVolume, Source: "anonymous", Target: "/data"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			project := composetypes.Project{
+				Name: "myProject",
+				Services: composetypes.Services{
+					"myService": {Name: "myService"},
+				},
+			}
+
+			var img client.ImageInspectResult
+			if tt.image != "" {
+				assert.NilError(t, json.Unmarshal([]byte(tt.image), &img.InspectResponse))
+			}
+
+			mockCtrl := gomock.NewController(t)
+			mock, cli := prepareMocks(mockCtrl)
+			s := composeService{dockerCli: cli}
+			mock.EXPECT().ImageInspect(gomock.Any(), "myProject-myService").Times(tt.inspects).Return(img, nil)
+
+			mounts, err := s.buildContainerMountOptions(t.Context(), project, project.Services["myService"], &container.Summary{Mounts: tt.inherit})
+			assert.NilError(t, err)
+			assert.DeepEqual(t, mounts, tt.expected)
+		})
+	}
 }
 
 func TestDefaultNetworkSettings(t *testing.T) {

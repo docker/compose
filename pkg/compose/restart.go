@@ -25,6 +25,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/docker/compose/v5/internal/concurrency"
+	"github.com/docker/compose/v5/internal/depgraph"
 	"github.com/docker/compose/v5/internal/progress"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/compose/v5/pkg/utils"
@@ -55,7 +56,7 @@ func (s *composeService) restart(ctx context.Context, projectName string, option
 	// its own maxConcurrency budget
 	limiter := concurrency.NewLimiter(s.maxConcurrency)
 
-	return InDependencyOrder(ctx, project, func(c context.Context, service string) error {
+	return depgraph.InDependencyOrder(ctx, project, func(c context.Context, service string) error {
 		config := project.Services[service]
 		err := s.waitDependencies(ctx, project, service, config.DependsOn, containers)
 		if err != nil {
@@ -110,13 +111,8 @@ func (s *composeService) prepareRestartProject(ctx context.Context, containers C
 // standing in for the service: it has no process for a hook to act on.
 func (s *composeService) restartContainer(ctx context.Context, def types.ServiceConfig, ctr container.Summary, options api.RestartOptions) error {
 	relay := isRelayContainer(ctr)
-	if !relay {
-		for _, hook := range def.PreStop {
-			err := s.runHook(ctx, ctr, def, hook, nil)
-			if err != nil {
-				return err
-			}
-		}
+	if _, err := s.runPreStopHooks(ctx, ctr, &def, nil); err != nil {
+		return err
 	}
 	eventName := getContainerProgressName(ctr)
 	s.events.On(progress.New(eventName, api.Working, api.StatusRestarting))

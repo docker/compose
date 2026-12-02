@@ -39,6 +39,7 @@ import (
 	"go.uber.org/mock/gomock"
 	"gotest.tools/v3/assert"
 
+	"github.com/docker/compose/v5/internal/planning"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/compose/v5/pkg/mocks"
 )
@@ -88,7 +89,7 @@ func TestExecWaitCondition_RequiredMissingDependencyFails(t *testing.T) {
 	svc, _, _ := newStartPhaseTestService(t)
 	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
 
-	err := exec.execWaitCondition(t.Context(), t.Context(), Operation{
+	err := exec.execWaitCondition(t.Context(), t.Context(), planning.Operation{
 		Name:      "db",
 		Condition: types.ServiceConditionHealthy,
 	})
@@ -103,7 +104,7 @@ func TestExecWaitCondition_OptionalMissingDependencyIsTolerated(t *testing.T) {
 	svc, _, recorder := newStartPhaseTestService(t)
 	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
 
-	err := exec.execWaitCondition(t.Context(), t.Context(), Operation{
+	err := exec.execWaitCondition(t.Context(), t.Context(), planning.Operation{
 		Name:       "db",
 		Condition:  types.ServiceConditionHealthy,
 		BestEffort: true,
@@ -145,7 +146,7 @@ func TestExecWaitCondition_HealthyConditionSatisfied(t *testing.T) {
 	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, observed)
 	exec.containersByService["db"] = Containers{dbSummary}
 
-	err := exec.execWaitCondition(t.Context(), t.Context(), Operation{
+	err := exec.execWaitCondition(t.Context(), t.Context(), planning.Operation{
 		Name:      "db",
 		Condition: types.ServiceConditionHealthy,
 	})
@@ -184,9 +185,9 @@ func TestExecutePlanWaitConditionRespectsContextDeadline(t *testing.T) {
 		},
 	}, nil).AnyTimes()
 
-	plan := &Plan{}
-	plan.addNode(Operation{
-		Type:       OpWaitCondition,
+	plan := &planning.Plan{}
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpWaitCondition,
 		ResourceID: "wait:db:service_healthy",
 		Name:       "db",
 		Condition:  types.ServiceConditionHealthy,
@@ -249,15 +250,15 @@ func TestExecutePlanWaitDeadlineOnlyBoundsWaitNodes(t *testing.T) {
 			return client.NetworkCreateResult{ID: "net-id"}, nil
 		})
 
-	plan := &Plan{}
-	plan.addNode(Operation{
-		Type:       OpCreateNetwork,
+	plan := &planning.Plan{}
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpCreateNetwork,
 		ResourceID: "network:default",
 		Name:       nw.Name,
 		Network:    &nw,
 	}, "")
-	plan.addNode(Operation{
-		Type:       OpWaitCondition,
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpWaitCondition,
 		ResourceID: "wait:db:service_healthy",
 		Name:       "db",
 		Condition:  types.ServiceConditionHealthy,
@@ -311,9 +312,9 @@ func TestExecutePlanOptionalWaitDoesNotSwallowInheritedDeadline(t *testing.T) {
 		},
 	}, nil).AnyTimes()
 
-	plan := &Plan{}
-	plan.addNode(Operation{
-		Type:       OpWaitCondition,
+	plan := &planning.Plan{}
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpWaitCondition,
 		ResourceID: "wait:db:service_healthy",
 		Name:       "db",
 		Condition:  types.ServiceConditionHealthy,
@@ -362,9 +363,9 @@ func TestExecutePlanOptionalWaitTimeoutIsToleratedWithoutInheritedDeadline(t *te
 		},
 	}, nil).AnyTimes()
 
-	plan := &Plan{}
-	plan.addNode(Operation{
-		Type:       OpWaitCondition,
+	plan := &planning.Plan{}
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpWaitCondition,
 		ResourceID: "wait:db:service_healthy",
 		Name:       "db",
 		Condition:  types.ServiceConditionHealthy,
@@ -418,19 +419,19 @@ func TestExecutePlanCreatePhaseIsABarrierBeforeStartPhase(t *testing.T) {
 			return client.ContainerStartResult{}, nil
 		})
 
-	plan := &Plan{}
-	plan.addNode(Operation{
-		Type:       OpCreateNetwork,
+	plan := &planning.Plan{}
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpCreateNetwork,
 		ResourceID: "network:default",
 		Name:       nw.Name,
 		Network:    &nw,
 	}, "")
-	start := plan.addNode(Operation{
-		Type:       OpStartContainer,
+	start := plan.AddNode(planning.Operation{
+		Type:       planning.OpStartContainer,
 		ResourceID: "service:db:1",
 		Container:  &container.Summary{ID: "db-id", Names: []string{"/test-db-1"}},
 	}, "")
-	start.Phase = PhaseStart
+	start.Phase = planning.PhaseStart
 
 	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
 
@@ -442,7 +443,7 @@ func TestExecutePlanCreatePhaseIsABarrierBeforeStartPhase(t *testing.T) {
 // cancellation didn't weaken the Create phase's own existing fail-fast
 // behavior -- two independent (no DependsOn edge) Create-phase nodes, one
 // failing immediately, must still cancel the other's in-flight work. Both
-// nodes default to Phase: PhaseCreate (addNode's zero value), so they share
+// nodes default to Phase: PhaseCreate (AddNode's zero value), so they share
 // the same runPhase call's phaseCancel.
 func TestExecutePlanCreatePhaseFailureCancelsCreatePhase(t *testing.T) {
 	svc, apiClient := newTestService(t)
@@ -463,15 +464,15 @@ func TestExecutePlanCreatePhaseFailureCancelsCreatePhase(t *testing.T) {
 	nw := types.NetworkConfig{Name: "test_default"}
 	vol := types.VolumeConfig{Name: "data", Driver: "local"}
 
-	plan := &Plan{}
-	plan.addNode(Operation{
-		Type:       OpCreateNetwork,
+	plan := &planning.Plan{}
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpCreateNetwork,
 		ResourceID: "network:default",
 		Name:       nw.Name,
 		Network:    &nw,
 	}, "")
-	plan.addNode(Operation{
-		Type:       OpCreateVolume,
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpCreateVolume,
 		ResourceID: "volume:data",
 		Name:       vol.Name,
 		Volume:     &vol,
@@ -522,10 +523,10 @@ func TestExecutePlanCanceledDependencyIsRecordedAsFailure(t *testing.T) {
 	volB := types.VolumeConfig{Name: "b", Driver: "local"}
 
 	for range 200 {
-		plan := &Plan{}
-		x := plan.addNode(Operation{Type: OpCreateNetwork, ResourceID: "network:default", Name: nw.Name, Network: &nw}, "")
-		a := plan.addNode(Operation{Type: OpCreateVolume, ResourceID: "volume:a", Name: volA.Name, Volume: &volA}, "", x)
-		plan.addNode(Operation{Type: OpCreateVolume, ResourceID: "volume:b", Name: volB.Name, Volume: &volB}, "", a)
+		plan := &planning.Plan{}
+		x := plan.AddNode(planning.Operation{Type: planning.OpCreateNetwork, ResourceID: "network:default", Name: nw.Name, Network: &nw}, "")
+		a := plan.AddNode(planning.Operation{Type: planning.OpCreateVolume, ResourceID: "volume:a", Name: volA.Name, Volume: &volA}, "", x)
+		plan.AddNode(planning.Operation{Type: planning.OpCreateVolume, ResourceID: "volume:b", Name: volB.Name, Volume: &volB}, "", a)
 
 		exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
 		assert.ErrorContains(t, exec.run(t.Context(), plan), "boom")
@@ -548,19 +549,19 @@ func TestExecutePlanCreatePhaseFailureNeverDispatchesStartPhase(t *testing.T) {
 
 	nw := types.NetworkConfig{Name: "test_default"}
 
-	plan := &Plan{}
-	plan.addNode(Operation{
-		Type:       OpCreateNetwork,
+	plan := &planning.Plan{}
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpCreateNetwork,
 		ResourceID: "network:default",
 		Name:       nw.Name,
 		Network:    &nw,
 	}, "")
-	start := plan.addNode(Operation{
-		Type:       OpStartContainer,
+	start := plan.AddNode(planning.Operation{
+		Type:       planning.OpStartContainer,
 		ResourceID: "service:db:1",
 		Container:  &container.Summary{ID: "db-id", Names: []string{"/test-db-1"}},
 	}, "")
-	start.Phase = PhaseStart
+	start.Phase = planning.PhaseStart
 
 	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
 
@@ -594,24 +595,24 @@ func TestExecutePlanCreatePhaseFailureNeverDispatchesStartPhase(t *testing.T) {
 func TestExecutePlanConcurrentPhaseFailureKeepsOriginatingError(t *testing.T) {
 	svc, _ := newTestService(t)
 
-	plan := &Plan{}
-	fail := plan.addNode(Operation{
-		Type:       OpWaitCondition,
+	plan := &planning.Plan{}
+	fail := plan.AddNode(planning.Operation{
+		Type:       planning.OpWaitCondition,
 		ResourceID: "wait:missing:service_healthy",
 		Name:       "missing", // no registered containers under this name -> immediate failure
 		Condition:  types.ServiceConditionHealthy,
 	}, "")
-	fail.Phase = PhaseStart
+	fail.Phase = planning.PhaseStart
 
-	phantom := &PlanNode{ID: -1} // never added to plan.Nodes; its done-channel is never created
+	phantom := &planning.PlanNode{ID: -1} // never added to plan.Nodes; its done-channel is never created
 	const siblings = 30
 	for i := range siblings {
-		blocked := plan.addNode(Operation{
-			Type:       OpWaitCondition,
+		blocked := plan.AddNode(planning.Operation{
+			Type:       planning.OpWaitCondition,
 			ResourceID: fmt.Sprintf("wait:phantom:%d", i),
 			Name:       "phantom",
 		}, "", phantom)
-		blocked.Phase = PhaseStart
+		blocked.Phase = planning.PhaseStart
 	}
 
 	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
@@ -643,17 +644,17 @@ func TestExecStartContainer_EnrichedResolvesCreateNodeAndStarts(t *testing.T) {
 	apiClient.EXPECT().ContainerStart(gomock.Any(), "new-id", gomock.Any()).
 		Return(client.ContainerStartResult{}, nil)
 
-	plan := &Plan{}
-	create := plan.addNode(Operation{
-		Type:       OpCreateContainer,
+	plan := &planning.Plan{}
+	create := plan.AddNode(planning.Operation{
+		Type:       planning.OpCreateContainer,
 		ResourceID: "service:web:1",
 		Cause:      "no existing container",
 		Service:    &service,
 		Name:       "test-web-1",
 		Number:     1,
 	}, "")
-	plan.addNode(Operation{
-		Type:         OpStartContainer,
+	plan.AddNode(planning.Operation{
+		Type:         planning.OpStartContainer,
 		ResourceID:   "service:web:1",
 		Cause:        "start",
 		Service:      &service,
@@ -699,29 +700,29 @@ func TestExecutePlanRecreateThenStartUsesFinalName(t *testing.T) {
 	apiClient.EXPECT().ContainerStart(gomock.Any(), "new-id", gomock.Any()).
 		Return(client.ContainerStartResult{}, nil)
 
-	plan := &Plan{}
-	create := plan.addNode(Operation{
-		Type:       OpCreateContainer,
+	plan := &planning.Plan{}
+	create := plan.AddNode(planning.Operation{
+		Type:       planning.OpCreateContainer,
 		ResourceID: "service:web:1",
 		Cause:      "config changed (tmpName)",
 		Service:    &service,
 		Name:       tmpName,
 		Number:     1,
 	}, "")
-	rename := plan.addNode(Operation{
-		Type:         OpRenameContainer,
+	rename := plan.AddNode(planning.Operation{
+		Type:         planning.OpRenameContainer,
 		ResourceID:   "service:web:1",
 		Cause:        "finalize recreate",
 		Name:         finalName,
 		CreateNodeID: create.ID,
 	}, "", create)
-	plan.addNode(Operation{
-		Type:         OpStartContainer,
+	plan.AddNode(planning.Operation{
+		Type:         planning.OpStartContainer,
 		ResourceID:   "service:web:1",
 		Cause:        "start",
 		Service:      &service,
 		CreateNodeID: create.ID,
-	}, "start:web:1", rename).Phase = PhaseStart
+	}, "start:web:1", rename).Phase = planning.PhaseStart
 
 	err := svc.executePlan(t.Context(), project, emptyObservedState("test"), plan)
 	assert.NilError(t, err)
@@ -758,8 +759,8 @@ func TestExecRenameContainer_RefreshesLiveViewName(t *testing.T) {
 	exec.pctx.set(1, operationResult{ContainerID: "new-id", ContainerName: tmpName})
 	exec.containersByService["web"] = Containers{{ID: "new-id", Names: []string{"/" + tmpName}}}
 
-	node := &PlanNode{ID: 2, Operation: Operation{
-		Type:         OpRenameContainer,
+	node := &planning.PlanNode{ID: 2, Operation: planning.Operation{
+		Type:         planning.OpRenameContainer,
 		Name:         finalName,
 		Service:      &service,
 		CreateNodeID: 1,
@@ -789,7 +790,7 @@ func TestExecRunPreStart_SkipsWhenReplicaAlreadyRunning(t *testing.T) {
 	// never happens once the drift guard skips the node.
 
 	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
-	err := exec.execRunPreStart(t.Context(), Operation{Service: &service})
+	err := exec.execRunPreStart(t.Context(), planning.Operation{Service: &service})
 	assert.NilError(t, err)
 }
 
@@ -809,7 +810,7 @@ func TestExecRunPreStart_BailsOutWhenContextCanceled(t *testing.T) {
 	cancel()
 
 	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
-	err := exec.execRunPreStart(ctx, Operation{Service: &service})
+	err := exec.execRunPreStart(ctx, planning.Operation{Service: &service})
 	assert.ErrorIs(t, err, context.Canceled)
 }
 
@@ -850,9 +851,28 @@ func TestExecRunPostStart_RunsHookAndStreamsToListener(t *testing.T) {
 
 	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
 	exec.listener = listener
-	err := exec.execRunPostStart(t.Context(), Operation{Service: &service, Container: &ctr})
+	err := exec.execRunPostStart(t.Context(), planning.Operation{Service: &service, Container: &ctr})
 	assert.NilError(t, err)
 	assert.DeepEqual(t, lines, []string{"post-start ok"})
+}
+
+// TestExecRunPostStart_SkipsHookInDryRun verifies that a dry-run neither
+// executes post_start hooks (no side effects) nor fails because the dry-run
+// client cannot attach to an exec. No ExecCreate expectation is set: gomock
+// fails the test if the hook still runs.
+func TestExecRunPostStart_SkipsHookInDryRun(t *testing.T) {
+	svc, _, _ := newStartPhaseTestService(t)
+	svc.dryRun = true
+
+	service := types.ServiceConfig{
+		Name:      "web",
+		PostStart: []types.ServiceHook{{Command: types.ShellCommand{"/notify.sh"}}},
+	}
+	ctr := container.Summary{ID: "c1", Names: []string{"/test-web-1"}}
+
+	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
+	err := exec.execRunPostStart(t.Context(), planning.Operation{Service: &service, Container: &ctr})
+	assert.NilError(t, err)
 }
 
 // TestExecutePlanStartInjectsSecretsAndConfigsBeforeContainerStart pins that
@@ -883,9 +903,9 @@ func TestExecutePlanStartInjectsSecretsAndConfigsBeforeContainerStart(t *testing
 	apiClient.EXPECT().ContainerStart(gomock.Any(), "web-id", gomock.Any()).
 		Return(client.ContainerStartResult{}, nil).After(config)
 
-	plan := &Plan{}
-	plan.addNode(Operation{
-		Type:       OpStartContainer,
+	plan := &planning.Plan{}
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpStartContainer,
 		ResourceID: "service:web:1",
 		Cause:      "start",
 		Service:    &service,
@@ -919,16 +939,16 @@ func TestExecutePlanFailedPostStartFailsTheStart(t *testing.T) {
 	apiClient.EXPECT().ExecInspect(gomock.Any(), "exec-1", gomock.Any()).
 		Return(client.ExecInspectResult{ExitCode: 3}, nil)
 
-	plan := &Plan{}
-	start := plan.addNode(Operation{
-		Type:       OpStartContainer,
+	plan := &planning.Plan{}
+	start := plan.AddNode(planning.Operation{
+		Type:       planning.OpStartContainer,
 		ResourceID: "service:web:1",
 		Cause:      "start",
 		Service:    &service,
 		Container:  &ctr,
 	}, "start:web:1")
-	plan.addNode(Operation{
-		Type:       OpRunPostStart,
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpRunPostStart,
 		ResourceID: "service:web:1",
 		Cause:      "post_start hooks",
 		Service:    &service,
@@ -985,16 +1005,16 @@ func TestExecutePlanStartPhaseEventContract(t *testing.T) {
 	apiClient.EXPECT().ContainerStart(gomock.Any(), "app-id", gomock.Any()).Return(client.ContainerStartResult{}, nil)
 
 	appSvc := project.Services["app"]
-	plan := &Plan{}
-	wait := plan.addNode(Operation{
-		Type:       OpWaitCondition,
+	plan := &planning.Plan{}
+	wait := plan.AddNode(planning.Operation{
+		Type:       planning.OpWaitCondition,
 		ResourceID: "wait:db:service_healthy",
 		Cause:      "app depends on db (service_healthy)",
 		Name:       "db",
 		Condition:  types.ServiceConditionHealthy,
 	}, "")
-	plan.addNode(Operation{
-		Type:       OpStartContainer,
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpStartContainer,
 		ResourceID: "service:app:1",
 		Cause:      "start",
 		Service:    &appSvc,
@@ -1063,31 +1083,31 @@ func TestExecutePlanStartPhaseFullChainThroughCreateNode(t *testing.T) {
 	apiClient.EXPECT().ExecInspect(gomock.Any(), "exec1", gomock.Any()).
 		Return(client.ExecInspectResult{ExitCode: 0}, nil)
 
-	plan := &Plan{}
-	create := plan.addNode(Operation{
-		Type:       OpCreateContainer,
+	plan := &planning.Plan{}
+	create := plan.AddNode(planning.Operation{
+		Type:       planning.OpCreateContainer,
 		ResourceID: "service:web:1",
 		Cause:      "no existing container",
 		Service:    &service,
 		Name:       "test-web-1",
 		Number:     1,
 	}, "")
-	preStart := plan.addNode(Operation{
-		Type:         OpRunPreStart,
+	preStart := plan.AddNode(planning.Operation{
+		Type:         planning.OpRunPreStart,
 		ResourceID:   "service:web:1",
 		Cause:        "pre_start hooks",
 		Service:      &service,
 		CreateNodeID: create.ID,
 	}, "start:web:1", create)
-	start := plan.addNode(Operation{
-		Type:         OpStartContainer,
+	start := plan.AddNode(planning.Operation{
+		Type:         planning.OpStartContainer,
 		ResourceID:   "service:web:1",
 		Cause:        "start",
 		Service:      &service,
 		CreateNodeID: create.ID,
 	}, "start:web:1", preStart)
-	plan.addNode(Operation{
-		Type:         OpRunPostStart,
+	plan.AddNode(planning.Operation{
+		Type:         planning.OpRunPostStart,
 		ResourceID:   "service:web:1",
 		Cause:        "post_start hooks",
 		Service:      &service,
@@ -1111,9 +1131,9 @@ func TestExecutePlanStartPhaseFullChainThroughCreateNode(t *testing.T) {
 func TestExecutePlanMissingRequiredDependencyFailsSilently(t *testing.T) {
 	svc, _, recorder := newStartPhaseTestService(t)
 
-	plan := &Plan{}
-	plan.addNode(Operation{
-		Type:       OpWaitCondition,
+	plan := &planning.Plan{}
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpWaitCondition,
 		ResourceID: "wait:db:service_healthy",
 		Cause:      "app depends on db (service_healthy)",
 		Name:       "db",
@@ -1168,24 +1188,24 @@ func TestExecutePlanFailedPreStartGatesStart(t *testing.T) {
 	// No ContainerStart expectation: registering one here would hide the
 	// bug by silently accepting the call this test exists to forbid.
 
-	plan := &Plan{}
-	create := plan.addNode(Operation{
-		Type:       OpCreateContainer,
+	plan := &planning.Plan{}
+	create := plan.AddNode(planning.Operation{
+		Type:       planning.OpCreateContainer,
 		ResourceID: "service:web:1",
 		Cause:      "no existing container",
 		Service:    &service,
 		Name:       "test-web-1",
 		Number:     1,
 	}, "")
-	preStart := plan.addNode(Operation{
-		Type:         OpRunPreStart,
+	preStart := plan.AddNode(planning.Operation{
+		Type:         planning.OpRunPreStart,
 		ResourceID:   "service:web:1",
 		Cause:        "pre_start hooks",
 		Service:      &service,
 		CreateNodeID: create.ID,
 	}, "start:web:1", create)
-	plan.addNode(Operation{
-		Type:         OpStartContainer,
+	plan.AddNode(planning.Operation{
+		Type:         planning.OpStartContainer,
 		ResourceID:   "service:web:1",
 		Cause:        "start",
 		Service:      &service,
@@ -1235,9 +1255,9 @@ func TestExecutePlanWaitTimeoutIsMarked(t *testing.T) {
 		},
 	}, nil).AnyTimes()
 
-	plan := &Plan{}
-	plan.addNode(Operation{
-		Type:       OpWaitCondition,
+	plan := &planning.Plan{}
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpWaitCondition,
 		ResourceID: "wait:db:service_healthy",
 		Name:       "db",
 		Condition:  types.ServiceConditionHealthy,
@@ -1264,12 +1284,12 @@ func TestExecutePlanOtherDeadlinesAreNotWaitTimeouts(t *testing.T) {
 		apiClient.EXPECT().ContainerStart(gomock.Any(), "db-id", gomock.Any()).
 			Return(client.ContainerStartResult{}, context.DeadlineExceeded)
 
-		plan := &Plan{}
-		plan.addNode(Operation{
-			Type:       OpStartContainer,
+		plan := &planning.Plan{}
+		plan.AddNode(planning.Operation{
+			Type:       planning.OpStartContainer,
 			ResourceID: "service:db:1",
 			Container:  &container.Summary{ID: "db-id", Names: []string{"/test-db-1"}},
-		}, "").Phase = PhaseStart
+		}, "").Phase = planning.PhaseStart
 
 		exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
 		exec.waitTimeout = time.Minute
@@ -1298,9 +1318,9 @@ func TestExecutePlanOtherDeadlinesAreNotWaitTimeouts(t *testing.T) {
 			},
 		}, nil).AnyTimes()
 
-		plan := &Plan{}
-		plan.addNode(Operation{
-			Type:       OpWaitCondition,
+		plan := &planning.Plan{}
+		plan.AddNode(planning.Operation{
+			Type:       planning.OpWaitCondition,
 			ResourceID: "wait:db:service_healthy",
 			Name:       "db",
 			Condition:  types.ServiceConditionHealthy,
@@ -1343,21 +1363,21 @@ func TestExecutePlanWaitTimeoutSurvivesDependentSkip(t *testing.T) {
 	}, nil).AnyTimes()
 	// no ContainerStart expectation: the dependent must never run
 
-	plan := &Plan{}
-	wait := plan.addNode(Operation{
-		Type:       OpWaitCondition,
+	plan := &planning.Plan{}
+	wait := plan.AddNode(planning.Operation{
+		Type:       planning.OpWaitCondition,
 		ResourceID: "wait:db:service_healthy",
 		Name:       "db",
 		Condition:  types.ServiceConditionHealthy,
 	}, "")
 	// both in the Start phase, like the reconciler plans them: the skipped
 	// dependent only exists if the wait that fails is in its own phase
-	wait.Phase = PhaseStart
-	plan.addNode(Operation{
-		Type:       OpStartContainer,
+	wait.Phase = planning.PhaseStart
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpStartContainer,
 		ResourceID: "service:app:1",
 		Container:  &container.Summary{ID: "app-id", Names: []string{"/test-app-1"}},
-	}, "", wait).Phase = PhaseStart
+	}, "", wait).Phase = planning.PhaseStart
 
 	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
 	exec.containersByService["db"] = Containers{dbSummary}
@@ -1386,7 +1406,7 @@ func TestTranslateWaitTimeout(t *testing.T) {
 // startFailureOptions varies startFailureFixture.
 type startFailureOptions struct {
 	// phase is the phase every node of the plan belongs to
-	phase PlanPhase
+	phase planning.PlanPhase
 	// inspectBlocks makes the inspection of db wait for the end of its context
 	// and fail with it, as one cut short by the cancellation does
 	inspectBlocks bool
@@ -1395,7 +1415,7 @@ type startFailureOptions struct {
 // startFailureFixture builds a project where web fails to start while api,
 // which depends on db being healthy, is still held by that wait. db's health
 // never changes, so only web's failure can end the phase.
-func startFailureFixture(t *testing.T, opts startFailureOptions) (*recordingEvents, *planExecutor, *Plan) {
+func startFailureFixture(t *testing.T, opts startFailureOptions) (*recordingEvents, *planExecutor, *planning.Plan) {
 	t.Helper()
 	svc, apiClient, recorder := newStartPhaseTestService(t)
 
@@ -1449,23 +1469,23 @@ func startFailureFixture(t *testing.T, opts startFailureOptions) (*recordingEven
 	// no ContainerStart for api: it must never be reached
 
 	apiSvc, webSvc := project.Services["api"], project.Services["web"]
-	plan := &Plan{}
-	plan.addNode(Operation{
-		Type:       OpStartContainer,
+	plan := &planning.Plan{}
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpStartContainer,
 		ResourceID: "service:web:1",
 		Cause:      "start",
 		Service:    &webSvc,
 		Container:  &webSummary,
 	}, "start:web:1")
-	wait := plan.addNode(Operation{
-		Type:       OpWaitCondition,
+	wait := plan.AddNode(planning.Operation{
+		Type:       planning.OpWaitCondition,
 		ResourceID: "wait:db:service_healthy",
 		Cause:      "api depends on db (service_healthy)",
 		Name:       "db",
 		Condition:  types.ServiceConditionHealthy,
 	}, "")
-	plan.addNode(Operation{
-		Type:       OpStartContainer,
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpStartContainer,
 		ResourceID: "service:api:1",
 		Cause:      "start",
 		Service:    &apiSvc,
@@ -1487,7 +1507,7 @@ func startFailureFixture(t *testing.T, opts startFailureOptions) (*recordingEven
 // A service recreated by the same command would otherwise be left on
 // "Recreated" while it is never started.
 func TestExecutePlanStartFailureReportsTheServicesItInterrupts(t *testing.T) {
-	recorder, exec, plan := startFailureFixture(t, startFailureOptions{phase: PhaseStart})
+	recorder, exec, plan := startFailureFixture(t, startFailureOptions{phase: planning.PhaseStart})
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -1511,9 +1531,9 @@ func TestExecutePlanStartFailureReportsTheServicesItInterrupts(t *testing.T) {
 // before or after.
 func TestGroupTrackerOnNodeAborted(t *testing.T) {
 	summary := container.Summary{ID: "api-id", Names: []string{"/test-api-1"}}
-	newTracker := func() (*groupTracker, *PlanNode, *capturingEvents) {
-		plan := &Plan{}
-		node := plan.addNode(Operation{Type: OpStartContainer, ResourceID: "service:api:1", Container: &summary}, "start:api:1")
+	newTracker := func() (*groupTracker, *planning.PlanNode, *capturingEvents) {
+		plan := &planning.Plan{}
+		node := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:api:1", Container: &summary}, "start:api:1")
 		return (&planExecutor{}).buildGroupTracker(plan), node, &capturingEvents{}
 	}
 	const row = "Container test-api-1"
@@ -1581,21 +1601,21 @@ func TestExecutePlanCanceledCallerReportsNothingMore(t *testing.T) {
 			}).AnyTimes()
 
 		apiSvc := project.Services["api"]
-		plan := &Plan{}
-		wait := plan.addNode(Operation{
-			Type:       OpWaitCondition,
+		plan := &planning.Plan{}
+		wait := plan.AddNode(planning.Operation{
+			Type:       planning.OpWaitCondition,
 			ResourceID: "wait:db:service_healthy",
 			Name:       "db",
 			Condition:  types.ServiceConditionHealthy,
 		}, "")
-		plan.addNode(Operation{
-			Type:       OpStartContainer,
+		plan.AddNode(planning.Operation{
+			Type:       planning.OpStartContainer,
 			ResourceID: "service:api:1",
 			Service:    &apiSvc,
 			Container:  &apiSummary,
 		}, "start:api:1", wait)
 		for _, n := range plan.Nodes {
-			n.Phase = PhaseStart
+			n.Phase = planning.PhaseStart
 		}
 
 		exec := svc.newPlanExecutor(project, emptyObservedState("test"))
@@ -1626,7 +1646,7 @@ func TestExecutePlanCanceledCallerReportsNothingMore(t *testing.T) {
 // ends with the cancellation, which is the interruption, not a failure of the
 // healthy dependency.
 func TestExecutePlanStartFailureClosesAnInterruptedInspection(t *testing.T) {
-	recorder, exec, plan := startFailureFixture(t, startFailureOptions{phase: PhaseStart, inspectBlocks: true})
+	recorder, exec, plan := startFailureFixture(t, startFailureOptions{phase: planning.PhaseStart, inspectBlocks: true})
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -1644,7 +1664,7 @@ func TestExecutePlanStartFailureClosesAnInterruptedInspection(t *testing.T) {
 // phase as it was: the nodes it gives up are not reported, only the failing
 // one is.
 func TestExecutePlanCreatePhaseFailureReportsNothingOnItsSiblings(t *testing.T) {
-	recorder, exec, plan := startFailureFixture(t, startFailureOptions{phase: PhaseCreate})
+	recorder, exec, plan := startFailureFixture(t, startFailureOptions{phase: planning.PhaseCreate})
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -1678,21 +1698,21 @@ func TestExecutePlanFailedWaitNamesTheConditionNotMet(t *testing.T) {
 		}}, nil).AnyTimes()
 
 	apiSvc := project.Services["api"]
-	plan := &Plan{}
-	wait := plan.addNode(Operation{
-		Type:       OpWaitCondition,
+	plan := &planning.Plan{}
+	wait := plan.AddNode(planning.Operation{
+		Type:       planning.OpWaitCondition,
 		ResourceID: "wait:db:service_healthy",
 		Name:       "db",
 		Condition:  types.ServiceConditionHealthy,
 	}, "")
-	plan.addNode(Operation{
-		Type:       OpStartContainer,
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpStartContainer,
 		ResourceID: "service:api:1",
 		Service:    &apiSvc,
 		Container:  &apiSummary,
 	}, "start:api:1", wait)
 	for _, n := range plan.Nodes {
-		n.Phase = PhaseStart
+		n.Phase = planning.PhaseStart
 	}
 
 	exec := svc.newPlanExecutor(project, emptyObservedState("test"))
@@ -1732,7 +1752,7 @@ func concurrentFailure(t *testing.T, fail func(ctx context.Context, network stri
 	svc, apiClient, recorder := newStartPhaseTestService(t)
 
 	inFlight := map[string]chan struct{}{"a": make(chan struct{}), "b": make(chan struct{})}
-	plan := &Plan{}
+	plan := &planning.Plan{}
 	for _, name := range []string{"a", "b"} {
 		nw := types.NetworkConfig{Name: "test_" + name}
 		apiClient.EXPECT().NetworkCreate(gomock.Any(), nw.Name, gomock.Any()).
@@ -1747,8 +1767,8 @@ func concurrentFailure(t *testing.T, fail func(ctx context.Context, network stri
 				}
 				return client.NetworkCreateResult{}, fail(ctx, name)
 			})
-		plan.addNode(Operation{
-			Type:       OpCreateNetwork,
+		plan.AddNode(planning.Operation{
+			Type:       planning.OpCreateNetwork,
 			ResourceID: "network:" + name,
 			Name:       nw.Name,
 			Network:    &nw,
@@ -1773,7 +1793,7 @@ func TestExecutePlanConcurrentFailuresEachEndTheirRow(t *testing.T) {
 	recorder.mu.Lock()
 	defer recorder.mu.Unlock()
 	for _, network := range []string{"a", "b"} {
-		assert.DeepEqual(t, recorder.byID["network:"+network], []string{"failed to create network test_" + network + ": failed " + network})
+		assert.DeepEqual(t, recorder.byID["Network test_"+network], []string{"Creating", "failed to create network test_" + network + ": failed " + network})
 	}
 }
 
@@ -1792,8 +1812,8 @@ func TestExecutePlanFailingOnItsOwnWhileCanceledSaysSo(t *testing.T) {
 
 	recorder.mu.Lock()
 	defer recorder.mu.Unlock()
-	assert.DeepEqual(t, recorder.byID["network:a"], []string{"failed to create network test_a: failed a"})
-	assert.DeepEqual(t, recorder.byID["network:b"], []string{"failed to create network test_b: failed b"})
+	assert.DeepEqual(t, recorder.byID["Network test_a"], []string{"Creating", "failed to create network test_a: failed a"})
+	assert.DeepEqual(t, recorder.byID["Network test_b"], []string{"Creating", "failed to create network test_b: failed b"})
 }
 
 // TestAbortReasonOfPostStart pins that a replica whose start is behind it is
@@ -1801,10 +1821,10 @@ func TestExecutePlanFailingOnItsOwnWhileCanceledSaysSo(t *testing.T) {
 // short.
 func TestAbortReasonOfPostStart(t *testing.T) {
 	web, apiCtr := startTestSummary("web"), startTestSummary("api")
-	plan := &Plan{}
-	failed := plan.addNode(Operation{Type: OpStartContainer, ResourceID: "service:web:1", Container: &web}, "start:web:1")
-	start := plan.addNode(Operation{Type: OpStartContainer, ResourceID: "service:api:1", Container: &apiCtr}, "start:api:1")
-	postStart := plan.addNode(Operation{Type: OpRunPostStart, ResourceID: "post_start:api:1", Container: &apiCtr}, "start:api:1", start)
+	plan := &planning.Plan{}
+	failed := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:web:1", Container: &web}, "start:web:1")
+	start := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:api:1", Container: &apiCtr}, "start:api:1")
+	postStart := plan.AddNode(planning.Operation{Type: planning.OpRunPostStart, ResourceID: "post_start:api:1", Container: &apiCtr}, "start:api:1", start)
 
 	exec := &planExecutor{}
 	rs := &runState{groups: exec.buildGroupTracker(plan), succeeded: func(int) bool { return true }}
@@ -1817,11 +1837,11 @@ func TestAbortReasonOfPostStart(t *testing.T) {
 // dependency did not meet the condition; any other node was interrupted by it.
 func TestAbortReasonOfAFailedWait(t *testing.T) {
 	apiCtr, webCtr := startTestSummary("api"), startTestSummary("web")
-	plan := &Plan{}
-	wait := plan.addNode(Operation{Type: OpWaitCondition, ResourceID: "wait:db:service_healthy", Name: "db", Condition: types.ServiceConditionHealthy}, "")
-	held := plan.addNode(Operation{Type: OpStartContainer, ResourceID: "service:api:1", Container: &apiCtr}, "start:api:1", wait)
-	other := plan.addNode(Operation{Type: OpStartContainer, ResourceID: "service:web:1", Container: &webCtr}, "start:web:1")
-	postStart := plan.addNode(Operation{Type: OpRunPostStart, ResourceID: "post_start:web:1", Container: &webCtr}, "start:web:1", other)
+	plan := &planning.Plan{}
+	wait := plan.AddNode(planning.Operation{Type: planning.OpWaitCondition, ResourceID: "wait:db:service_healthy", Name: "db", Condition: types.ServiceConditionHealthy}, "")
+	held := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:api:1", Container: &apiCtr}, "start:api:1", wait)
+	other := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:web:1", Container: &webCtr}, "start:web:1")
+	postStart := plan.AddNode(planning.Operation{Type: planning.OpRunPostStart, ResourceID: "post_start:web:1", Container: &webCtr}, "start:web:1", other)
 
 	exec := &planExecutor{}
 	rs := &runState{groups: exec.buildGroupTracker(plan), succeeded: func(int) bool { return false }}
@@ -1849,11 +1869,11 @@ func TestExecutePlanCanceledCallerMidInspectionKeepsItsError(t *testing.T) {
 		}).AnyTimes()
 
 	apiSvc := project.Services["api"]
-	plan := &Plan{}
-	wait := plan.addNode(Operation{Type: OpWaitCondition, ResourceID: "wait:db:service_healthy", Name: "db", Condition: types.ServiceConditionHealthy}, "")
-	plan.addNode(Operation{Type: OpStartContainer, ResourceID: "service:api:1", Service: &apiSvc, Container: &apiCtr}, "start:api:1", wait)
+	plan := &planning.Plan{}
+	wait := plan.AddNode(planning.Operation{Type: planning.OpWaitCondition, ResourceID: "wait:db:service_healthy", Name: "db", Condition: types.ServiceConditionHealthy}, "")
+	plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:api:1", Service: &apiSvc, Container: &apiCtr}, "start:api:1", wait)
 	for _, n := range plan.Nodes {
-		n.Phase = PhaseStart
+		n.Phase = planning.PhaseStart
 	}
 
 	exec := svc.newPlanExecutor(project, emptyObservedState("test"))
@@ -1873,11 +1893,11 @@ func TestExecutePlanCanceledCallerMidInspectionKeepsItsError(t *testing.T) {
 // only "started" once its start has succeeded.
 func TestAbortReasonFollowsTheChainOfPrerequisites(t *testing.T) {
 	apiCtr, webCtr := startTestSummary("api"), startTestSummary("web")
-	plan := &Plan{}
-	wait := plan.addNode(Operation{Type: OpWaitCondition, ResourceID: "wait:db:service_healthy", Name: "db", Condition: types.ServiceConditionHealthy}, "")
-	start := plan.addNode(Operation{Type: OpStartContainer, ResourceID: "service:api:1", Container: &apiCtr}, "start:api:1", wait)
-	postStart := plan.addNode(Operation{Type: OpRunPostStart, ResourceID: "post_start:api:1", Container: &apiCtr}, "start:api:1", start)
-	failed := plan.addNode(Operation{Type: OpStartContainer, ResourceID: "service:web:1", Container: &webCtr}, "start:web:1")
+	plan := &planning.Plan{}
+	wait := plan.AddNode(planning.Operation{Type: planning.OpWaitCondition, ResourceID: "wait:db:service_healthy", Name: "db", Condition: types.ServiceConditionHealthy}, "")
+	start := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:api:1", Container: &apiCtr}, "start:api:1", wait)
+	postStart := plan.AddNode(planning.Operation{Type: planning.OpRunPostStart, ResourceID: "post_start:api:1", Container: &apiCtr}, "start:api:1", start)
+	failed := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:web:1", Container: &webCtr}, "start:web:1")
 
 	exec := &planExecutor{}
 	succeeded := map[int]bool{}
@@ -1896,9 +1916,9 @@ func TestAbortReasonFollowsTheChainOfPrerequisites(t *testing.T) {
 // its way to start: the final event stays the last one.
 func TestGroupTrackerNothingStartsAfterTheFinalEvent(t *testing.T) {
 	summary := container.Summary{ID: "api-id", Names: []string{"/test-api-1"}}
-	plan := &Plan{}
-	start := plan.addNode(Operation{Type: OpStartContainer, ResourceID: "service:api:1", Container: &summary}, "start:api:1")
-	postStart := plan.addNode(Operation{Type: OpRunPostStart, ResourceID: "post_start:api:1", Container: &summary}, "start:api:1", start)
+	plan := &planning.Plan{}
+	start := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:api:1", Container: &summary}, "start:api:1")
+	postStart := plan.AddNode(planning.Operation{Type: planning.OpRunPostStart, ResourceID: "post_start:api:1", Container: &summary}, "start:api:1", start)
 	gt := (&planExecutor{}).buildGroupTracker(plan)
 	rec := &capturingEvents{}
 
@@ -1929,13 +1949,13 @@ func TestPlanRunDrivesPhasesSeparately(t *testing.T) {
 			return client.ContainerStartResult{}, nil
 		})
 
-	plan := &Plan{}
-	network := plan.addNode(Operation{Type: OpCreateNetwork, ResourceID: "network:default", Name: nw.Name, Network: &nw}, "")
-	plan.addNode(Operation{
-		Type:       OpStartContainer,
+	plan := &planning.Plan{}
+	network := plan.AddNode(planning.Operation{Type: planning.OpCreateNetwork, ResourceID: "network:default", Name: nw.Name, Network: &nw}, "")
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpStartContainer,
 		ResourceID: "service:db:1",
 		Container:  &container.Summary{ID: "db-id", Names: []string{"/test-db-1"}},
-	}, "", network).Phase = PhaseStart
+	}, "", network).Phase = planning.PhaseStart
 
 	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
 	pr, err := exec.begin(plan)
@@ -1971,7 +1991,7 @@ func (h *hookLogs) got() []string {
 // postStartHookPlan mocks the exec round trip of a post_start hook printing
 // "post-start ok", and returns the service running it and the plan of its
 // Start phase.
-func postStartHookPlan(t *testing.T) (*composeService, *Plan) {
+func postStartHookPlan(t *testing.T) (*composeService, *planning.Plan) {
 	svc, apiClient, _ := newStartPhaseTestService(t)
 
 	serverConn, clientConn := net.Pipe()
@@ -1990,13 +2010,13 @@ func postStartHookPlan(t *testing.T) (*composeService, *Plan) {
 		Name:      "web",
 		PostStart: []types.ServiceHook{{Command: types.ShellCommand{"/notify.sh"}}},
 	}
-	plan := &Plan{}
-	plan.addNode(Operation{
-		Type:       OpRunPostStart,
+	plan := &planning.Plan{}
+	plan.AddNode(planning.Operation{
+		Type:       planning.OpRunPostStart,
 		ResourceID: "service:web:1",
 		Service:    &service,
 		Container:  &container.Summary{ID: "c1", Names: []string{"/test-web-1"}},
-	}, "").Phase = PhaseStart
+	}, "").Phase = planning.PhaseStart
 	return svc, plan
 }
 
@@ -2065,13 +2085,13 @@ func TestPlanRunRefusesAnIllegalPhaseSequence(t *testing.T) {
 			apiClient.EXPECT().ContainerStart(gomock.Any(), "db-id", gomock.Any()).
 				Return(client.ContainerStartResult{}, nil).Times(starts)
 		}
-		plan := &Plan{}
-		network := plan.addNode(Operation{Type: OpCreateNetwork, ResourceID: "network:default", Name: nw.Name, Network: &nw}, "")
-		plan.addNode(Operation{
-			Type:       OpStartContainer,
+		plan := &planning.Plan{}
+		network := plan.AddNode(planning.Operation{Type: planning.OpCreateNetwork, ResourceID: "network:default", Name: nw.Name, Network: &nw}, "")
+		plan.AddNode(planning.Operation{
+			Type:       planning.OpStartContainer,
 			ResourceID: "service:db:1",
 			Container:  &container.Summary{ID: "db-id", Names: []string{"/test-db-1"}},
-		}, "", network).Phase = PhaseStart
+		}, "", network).Phase = planning.PhaseStart
 		pr, err := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test")).begin(plan)
 		assert.NilError(t, err)
 		return pr
@@ -2110,7 +2130,7 @@ func TestPlanRunRefusesAnIllegalPhaseSequence(t *testing.T) {
 func TestPlanRunOfAnEmptyOrSinglePhasePlan(t *testing.T) {
 	t.Run("empty plan", func(t *testing.T) {
 		svc, _ := newTestService(t) // any API call fails the test
-		pr, err := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test")).begin(&Plan{})
+		pr, err := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test")).begin(&planning.Plan{})
 		assert.NilError(t, err)
 		assert.NilError(t, pr.runCreate(t.Context()))
 		assert.NilError(t, pr.runStart(t.Context(), nil))
@@ -2120,11 +2140,480 @@ func TestPlanRunOfAnEmptyOrSinglePhasePlan(t *testing.T) {
 		apiClient.EXPECT().NetworkCreate(gomock.Any(), "test_default", gomock.Any()).
 			Return(client.NetworkCreateResult{ID: "net-id"}, nil).Times(1)
 		nw := types.NetworkConfig{Name: "test_default"}
-		plan := &Plan{}
-		plan.addNode(Operation{Type: OpCreateNetwork, ResourceID: "network:default", Name: nw.Name, Network: &nw}, "")
+		plan := &planning.Plan{}
+		plan.AddNode(planning.Operation{Type: planning.OpCreateNetwork, ResourceID: "network:default", Name: nw.Name, Network: &nw}, "")
 		pr, err := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test")).begin(plan)
 		assert.NilError(t, err)
 		assert.NilError(t, pr.runCreate(t.Context()))
 		assert.NilError(t, pr.runStart(t.Context(), nil))
 	})
+}
+
+// TestExecutePlanStartHoldsTheStartMutex pins that every ContainerStart the
+// plan issues goes through a call site holding startMx, the bare start of a
+// paused or dead container as much as the start of a service container, which
+// also injects its secrets and configs. startMx is a workaround for a flaw of
+// engine 28.0 to 28.2 (see its doc comment), kept until Engine 28.x is out of
+// support: the mutex is probed from inside ContainerStart, where it must be
+// held, so that dropping it from either path is a decision, not an accident.
+// The test is not parallel, so no other test holds startMx while it runs.
+func TestExecutePlanStartHoldsTheStartMutex(t *testing.T) {
+	tests := []struct {
+		name    string
+		service *types.ServiceConfig
+	}{
+		{name: "a bare start of a paused or dead container"},
+		{name: "the start of a service container", service: &types.ServiceConfig{Name: "web"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, apiClient, _ := newStartPhaseTestService(t)
+			ctr := container.Summary{ID: "web-id", Names: []string{"/test-web-1"}}
+			apiClient.EXPECT().ContainerStart(gomock.Any(), "web-id", gomock.Any()).
+				DoAndReturn(func(context.Context, string, client.ContainerStartOptions) (client.ContainerStartResult, error) {
+					if startMx.TryLock() {
+						startMx.Unlock()
+						t.Error("ContainerStart was called without holding startMx")
+					}
+					return client.ContainerStartResult{}, nil
+				})
+
+			plan := &planning.Plan{}
+			plan.AddNode(planning.Operation{
+				Type:       planning.OpStartContainer,
+				ResourceID: "service:web:1",
+				Cause:      "start",
+				Service:    tt.service,
+				Container:  &ctr,
+			}, "")
+
+			project := &types.Project{Name: "test", Services: types.Services{"web": {Name: "web"}}}
+			exec := svc.newPlanExecutor(project, emptyObservedState("test"))
+			assert.NilError(t, exec.run(t.Context(), plan))
+		})
+	}
+}
+
+// TestExecutePlanFailureRelaysDownALongChainUntouched pins that the error a
+// plan fails with is the one of the node that failed, however long the chain
+// of nodes held behind it: here the wait on a dependency that has no
+// container, with the pre_start hooks, the start and the post_start hooks of
+// the service that depends on it after it -- the shape of a replica's chain in
+// the start phase. None of them runs, and the error is the wait's own, with
+// nothing in front of it. How each hop of the chain relays the failure is
+// TestRunNodeRelaysTheOriginalErrorDownALongChain's.
+func TestExecutePlanFailureRelaysDownALongChainUntouched(t *testing.T) {
+	svc, _, _ := newStartPhaseTestService(t)
+
+	service := types.ServiceConfig{
+		Name:      "web",
+		PreStart:  []types.PreStartHook{{ContainerSpec: types.ContainerSpec{Command: types.ShellCommand{"init"}}}},
+		PostStart: []types.ServiceHook{{Command: types.ShellCommand{"notify"}}},
+	}
+	project := &types.Project{Name: "test", Services: types.Services{"web": service}}
+	ctr := container.Summary{ID: "web-id", Names: []string{"/test-web-1"}}
+
+	// no expectation on the daemon at all: nothing but the wait may run
+	plan := &planning.Plan{}
+	wait := plan.AddNode(planning.Operation{
+		Type:       planning.OpWaitCondition,
+		ResourceID: "wait:db:service_healthy",
+		Name:       "db",
+		Condition:  types.ServiceConditionHealthy,
+	}, "")
+	wait.Phase = planning.PhaseStart
+	preStart := plan.AddNode(planning.Operation{
+		Type:       planning.OpRunPreStart,
+		ResourceID: "service:web:1",
+		Cause:      "pre_start hooks",
+		Service:    &service,
+		Container:  &ctr,
+	}, "start:web:1", wait)
+	preStart.Phase = planning.PhaseStart
+	start := plan.AddNode(planning.Operation{
+		Type:       planning.OpStartContainer,
+		ResourceID: "service:web:1",
+		Cause:      "start",
+		Service:    &service,
+		Container:  &ctr,
+	}, "start:web:1", preStart)
+	start.Phase = planning.PhaseStart
+	post := plan.AddNode(planning.Operation{
+		Type:       planning.OpRunPostStart,
+		ResourceID: "service:web:1",
+		Cause:      "post_start hooks",
+		Service:    &service,
+		Container:  &ctr,
+	}, "start:web:1", start)
+	post.Phase = planning.PhaseStart
+
+	err := svc.executePlan(t.Context(), project, emptyObservedState("test"), plan)
+
+	assert.Error(t, err, "missing dependency db")
+}
+
+// TestPlanRunRefusesACreateNodeDependingOnAStartNode pins that a plan that
+// could only deadlock is refused before anything runs: a Create-phase node
+// waiting on a Start-phase one would wait forever, as the Start phase is only
+// dispatched once the Create phase is over.
+func TestPlanRunRefusesACreateNodeDependingOnAStartNode(t *testing.T) {
+	svc, _, _ := newStartPhaseTestService(t)
+	service := types.ServiceConfig{Name: "web"}
+	ctr := container.Summary{ID: "web-id", Names: []string{"/test-web-1"}}
+
+	plan := &planning.Plan{}
+	start := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:web:1", Cause: "start", Service: &service, Container: &ctr}, "")
+	start.Phase = planning.PhaseStart
+	plan.AddNode(planning.Operation{Type: planning.OpCreateNetwork, ResourceID: "network:default", Name: "default"}, "", start)
+
+	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
+	_, err := exec.begin(plan)
+
+	assert.ErrorContains(t, err, "invalid plan: create-phase node 2 depends on start-phase node 1")
+}
+
+// TestExecStartContainer_BailsOutWhenContextCanceled is the start node's side
+// of TestExecRunPreStart_BailsOutWhenContextCanceled: once ctx is canceled (a
+// sibling node failed, or the caller gave up), a start must neither inject the
+// container's secrets and configs nor start it. No daemon expectation is
+// registered: an unexpected call fails the test.
+func TestExecStartContainer_BailsOutWhenContextCanceled(t *testing.T) {
+	svc, _, _ := newStartPhaseTestService(t)
+	service := types.ServiceConfig{Name: "web"}
+	ctr := container.Summary{ID: "web-id", Names: []string{"/test-web-1"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	exec := svc.newPlanExecutor(&types.Project{Name: "test", Services: types.Services{"web": service}}, emptyObservedState("test"))
+	err := exec.execStartContainer(ctx, planning.Operation{Type: planning.OpStartContainer, Service: &service, Container: &ctr})
+
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+// TestExecRunPostStart_BailsOutWhenContextCanceled is the same for the
+// post_start hooks: none runs once ctx is canceled.
+func TestExecRunPostStart_BailsOutWhenContextCanceled(t *testing.T) {
+	svc, _, _ := newStartPhaseTestService(t)
+	service := types.ServiceConfig{
+		Name:      "web",
+		PostStart: []types.ServiceHook{{Command: types.ShellCommand{"/notify.sh"}}},
+	}
+	ctr := container.Summary{ID: "web-id", Names: []string{"/test-web-1"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
+	err := exec.execRunPostStart(ctx, planning.Operation{Type: planning.OpRunPostStart, Service: &service, Container: &ctr})
+
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+// TestExecutePlanBoundedConcurrencyNeverBlocksAPrerequisite pins the executor
+// constraint that a concurrency cap must not be put on the goroutines of the
+// plan's nodes: every node waits on its prerequisites in a goroutine of its
+// own, so a cap on the goroutines would let nodes waiting for a prerequisite
+// hold every slot, and the prerequisite never run. Here --parallel is 1 and
+// the nodes depend on nodes created after them (the first waits for the
+// third, which waits for the second), so that no creation order saves them:
+// the plan has to complete, in the order of its edges.
+func TestExecutePlanBoundedConcurrencyNeverBlocksAPrerequisite(t *testing.T) {
+	svc, apiClient, _ := newStartPhaseTestService(t)
+	svc.maxConcurrency = 1
+
+	plan := &planning.Plan{}
+	nodes := map[string]*planning.PlanNode{}
+	for _, name := range []string{"first", "second", "third"} {
+		ctr := container.Summary{ID: name + "-id", Names: []string{"/test-" + name + "-1"}}
+		nodes[name] = plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:" + name + ":1", Cause: "start", Container: &ctr}, "")
+	}
+	// the dependencies point at nodes created later
+	nodes["first"].DependsOn = []*planning.PlanNode{nodes["third"]}
+	nodes["third"].DependsOn = []*planning.PlanNode{nodes["second"]}
+	second := apiClient.EXPECT().ContainerStart(gomock.Any(), "second-id", gomock.Any()).Return(client.ContainerStartResult{}, nil)
+	third := apiClient.EXPECT().ContainerStart(gomock.Any(), "third-id", gomock.Any()).Return(client.ContainerStartResult{}, nil).After(second)
+	apiClient.EXPECT().ContainerStart(gomock.Any(), "first-id", gomock.Any()).Return(client.ContainerStartResult{}, nil).After(third)
+
+	// the deadline only turns a deadlock into a prompt failure
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
+	assert.NilError(t, exec.run(ctx, plan))
+}
+
+// TestExecutePlanStartingIsReportedWhenTheContainerStarts pins when the row of
+// a replica reads Starting: when its container is started, not when the chain
+// that leads to it begins. The pre_start hooks of the service run silently
+// before it; the row's Working event is the start's own.
+func TestExecutePlanStartingIsReportedWhenTheContainerStarts(t *testing.T) {
+	svc, apiClient, recorder := newStartPhaseTestService(t)
+
+	service := types.ServiceConfig{
+		Name:     "web",
+		PreStart: []types.PreStartHook{{ContainerSpec: types.ContainerSpec{Command: types.ShellCommand{"init"}}}},
+	}
+	ctr := container.Summary{ID: "web-id", Names: []string{"/test-web-1"}}
+	const row = "Container test-web-1"
+	rowNow := func() []string {
+		recorder.mu.Lock()
+		defer recorder.mu.Unlock()
+		return slices.Clone(recorder.byID[row])
+	}
+
+	// the pre_start node first asks the daemon whether a replica already runs,
+	// and finds one: it has nothing to run, and the row is still silent
+	var duringPreStart, atStart []string
+	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(context.Context, client.ContainerListOptions) (client.ContainerListResult, error) {
+			duringPreStart = rowNow()
+			return client.ContainerListResult{Items: []container.Summary{ctr}}, nil
+		})
+	apiClient.EXPECT().ContainerStart(gomock.Any(), "web-id", gomock.Any()).
+		DoAndReturn(func(context.Context, string, client.ContainerStartOptions) (client.ContainerStartResult, error) {
+			atStart = rowNow()
+			return client.ContainerStartResult{}, nil
+		})
+
+	plan := &planning.Plan{}
+	preStart := plan.AddNode(planning.Operation{Type: planning.OpRunPreStart, ResourceID: "service:web:1", Cause: "pre_start hooks", Service: &service, Container: &ctr}, "start:web:1")
+	preStart.Phase = planning.PhaseStart
+	start := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:web:1", Cause: "start", Service: &service, Container: &ctr}, "start:web:1", preStart)
+	start.Phase = planning.PhaseStart
+
+	exec := svc.newPlanExecutor(&types.Project{Name: "test", Services: types.Services{"web": service}}, emptyObservedState("test"))
+	assert.NilError(t, exec.run(t.Context(), plan))
+
+	assert.Equal(t, len(duringPreStart), 0, "the row must say nothing during pre_start: %v", duringPreStart)
+	assert.DeepEqual(t, atStart, []string{api.StatusStarting})
+	assert.DeepEqual(t, recorder.byID[row], []string{api.StatusStarting, api.StatusStarted})
+}
+
+// TestRunNodeRelaysTheOriginalErrorDownALongChain pins what each node of a
+// chain does with the failure of the node it depends on: it does not run, and
+// it passes on the ORIGINAL error -- the one the failing node recorded, not
+// the "dependency failed" error its neighbour returned -- so that the root
+// cause stays legible however many hops down the chain a node is: a
+// replica's chain (create, pre_start, start, post_start) is three hops long.
+func TestRunNodeRelaysTheOriginalErrorDownALongChain(t *testing.T) {
+	svc, _, _ := newStartPhaseTestService(t)
+	service := types.ServiceConfig{Name: "web"}
+	ctr := container.Summary{ID: "web-id", Names: []string{"/test-web-1"}}
+
+	plan := &planning.Plan{}
+	failing := plan.AddNode(planning.Operation{Type: planning.OpWaitCondition, ResourceID: "wait:db:service_healthy", Name: "db", Condition: types.ServiceConditionHealthy}, "")
+	failing.Phase = planning.PhaseStart
+	chain := []*planning.PlanNode{failing}
+	for _, op := range []planning.OperationType{planning.OpRunPreStart, planning.OpStartContainer, planning.OpRunPostStart} {
+		node := plan.AddNode(planning.Operation{Type: op, ResourceID: "service:web:1", Service: &service, Container: &ctr}, "start:web:1", chain[len(chain)-1])
+		node.Phase = planning.PhaseStart
+		chain = append(chain, node)
+	}
+	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
+	run, err := exec.begin(plan)
+	assert.NilError(t, err)
+
+	// the first node failed: what the executor does when its operation fails
+	original := errors.New("db is unhealthy")
+	run.rs.recordFailure(failing.ID, original)
+	close(run.rs.done[failing.ID])
+
+	phase := newPhaseCancel(t.Context())
+	for hop, node := range chain[1:] {
+		err := exec.runNode(node, run.rs, phase)
+
+		assert.Assert(t, errors.Is(err, original), "hop %d: %v", hop+1, err)
+		assert.Equal(t, err.Error(), "dependency failed: db is unhealthy", "hop %d wrapped the error once more", hop+1)
+	}
+}
+
+// runNodeFixture is a planExecutor and the state of a planRun, to drive
+// runNode on the nodes of plan one at a time: what the goroutines of a phase do
+// concurrently, with an interleaving the test picks.
+func runNodeFixture(t *testing.T, plan *planning.Plan) (*planExecutor, *planRun) {
+	t.Helper()
+	svc, _, _ := newStartPhaseTestService(t)
+	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
+	run, err := exec.begin(plan)
+	assert.NilError(t, err)
+	return exec, run
+}
+
+func bareStartNode(plan *planning.Plan, name string, after ...*planning.PlanNode) *planning.PlanNode {
+	ctr := container.Summary{ID: name + "-id", Names: []string{"/test-" + name + "-1"}}
+	node := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:" + name + ":1", Cause: "start", Container: &ctr}, "", after...)
+	node.Phase = planning.PhaseStart
+	return node
+}
+
+// TestRunNodeRecordsACancellationWhileWaitingAsAFailure pins that a node
+// given up while it waits for its prerequisites is recorded as failed, so that
+// the nodes depending on it skip: their own wait can find its done channel
+// closed and the phase's context canceled at once, and select picks either --
+// the one that sees only the closed channel must still find the failure, or it
+// would go on to start with a canceled context, and report a Starting it never
+// finishes.
+func TestRunNodeRecordsACancellationWhileWaitingAsAFailure(t *testing.T) {
+	plan := &planning.Plan{}
+	prerequisite := bareStartNode(plan, "db")
+	waiting := bareStartNode(plan, "web", prerequisite)
+	exec, run := runNodeFixture(t, plan)
+	phase := newPhaseCancel(t.Context())
+	phase.cancel() // the prerequisite never completes: the phase is over
+
+	err := exec.runNode(waiting, run.rs, phase)
+
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.ErrorIs(t, run.rs.failedDependency([]*planning.PlanNode{waiting}), context.Canceled, "the dependents of the node must find it failed")
+}
+
+// TestRunNodeRecordsAGroupGivenUpAsAFailure is the same for a node that does
+// not start because the group of its resource ended meanwhile (another node of
+// the group failed while this one was getting a slot).
+func TestRunNodeRecordsAGroupGivenUpAsAFailure(t *testing.T) {
+	plan := &planning.Plan{}
+	ctr := container.Summary{ID: "web-id", Names: []string{"/test-web-1"}}
+	node := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:web:1", Cause: "start", Container: &ctr}, "start:web:1")
+	node.Phase = planning.PhaseStart
+	exec, run := runNodeFixture(t, plan)
+	run.rs.groups.groups["start:web:1"].finished = true
+
+	err := exec.runNode(node, run.rs, newPhaseCancel(t.Context()))
+
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.ErrorIs(t, run.rs.failedDependency([]*planning.PlanNode{node}), context.Canceled, "the dependents of the node must find it failed")
+}
+
+// TestRunNodeDoesNotCountAnInterruptedWaitAsASuccess pins that a wait ended
+// by its caller going away -- it then ends quietly, with no error -- is not
+// recorded as a success: its condition was never met, and what is reported for
+// the nodes held behind it must not take it for satisfied.
+func TestRunNodeDoesNotCountAnInterruptedWaitAsASuccess(t *testing.T) {
+	plan := &planning.Plan{}
+	wait := plan.AddNode(planning.Operation{Type: planning.OpWaitCondition, ResourceID: "wait:db:service_healthy", Name: "db", Condition: types.ServiceConditionHealthy}, "")
+	wait.Phase = planning.PhaseStart
+	exec, run := runNodeFixture(t, plan)
+	exec.containersByService["db"] = Containers{{ID: "db-id", Names: []string{"/test-db-1"}, Labels: map[string]string{api.ServiceLabel: "db"}}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err := exec.runNode(wait, run.rs, newPhaseCancel(ctx))
+
+	assert.NilError(t, err)
+	assert.Assert(t, !run.rs.succeeded(wait.ID), "the wait ended unmet, it is not a success")
+	assert.NilError(t, run.rs.failedDependency([]*planning.PlanNode{wait}))
+}
+
+// TestRunPhaseFailsWithTheErrorOfTheNodeThatFailedFirst pins what a phase
+// returns once one of its nodes failed: that node's error, and not the first
+// error the phase's goroutines happen to return, which may be the bare
+// context.Canceled of a node that was given up because of it (errgroup keeps
+// whichever comes first).
+func TestRunPhaseFailsWithTheErrorOfTheNodeThatFailedFirst(t *testing.T) {
+	plan := &planning.Plan{}
+	failed := bareStartNode(plan, "db")
+	casualty := bareStartNode(plan, "web", failed)
+	exec, run := runNodeFixture(t, plan)
+	origin := errors.New("no space left on device")
+	phase := newPhaseCancel(t.Context())
+	phase.err = origin // what the failure of the prerequisite registered...
+	phase.cancel()     // ...before its dependent, still waiting for it, was given up
+
+	err := exec.runPhase([]*planning.PlanNode{casualty}, run.rs, phase)
+
+	assert.Equal(t, err, origin)
+}
+
+// TestExecCreateHookContainer_TargetsTheLowestNumberedReplica pins which
+// replica a pre_start hook shares the volumes of: the lowest-numbered one of
+// the live view, the one the start phase hands the hooks, whatever order the
+// replicas are in.
+func TestExecCreateHookContainer_TargetsTheLowestNumberedReplica(t *testing.T) {
+	svc, apiClient, _ := newStartPhaseTestService(t)
+	service := types.ServiceConfig{
+		Name:          "web",
+		ContainerSpec: types.ContainerSpec{Image: "alpine"},
+		PreStart:      []types.PreStartHook{{ContainerSpec: types.ContainerSpec{Command: types.ShellCommand{"init"}}}},
+	}
+	replica := func(number string) container.Summary {
+		return container.Summary{ID: "c" + number, Labels: map[string]string{api.ContainerNumberLabel: number}}
+	}
+	var created client.ContainerCreateOptions
+	apiClient.EXPECT().ContainerCreate(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, opts client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
+			created = opts
+			return client.ContainerCreateResult{ID: "hook-id"}, nil
+		})
+
+	plan := &planning.Plan{}
+	hook := plan.AddNode(planning.Operation{
+		Type:       planning.OpCreateHookContainer,
+		ResourceID: "hook:web:pre_start:0",
+		Cause:      "pre_start hook",
+		Service:    &service,
+		HookIndex:  0,
+		Name:       getHookContainerName("test", "web", 0),
+	}, "")
+	exec := svc.newPlanExecutor(&types.Project{Name: "test", Services: types.Services{"web": service}}, emptyObservedState("test"))
+	// neither the first nor the last of the view is the lowest-numbered
+	exec.containersByService["web"] = Containers{replica("3"), replica("1"), replica("2")}
+
+	assert.NilError(t, exec.execCreateHookContainer(t.Context(), hook))
+
+	assert.DeepEqual(t, created.HostConfig.VolumesFrom, []string{"c1"})
+}
+
+// TestExecCreateHookContainer_BailsOutWhenContextCanceled pins that a runner
+// is not created once ctx is canceled -- a replica's creation that failed
+// canceled the phase, and the live view this node resolves its target from is
+// then incomplete: it ends on the cancellation, not on an internal error about
+// a missing container, and calls nothing.
+func TestExecCreateHookContainer_BailsOutWhenContextCanceled(t *testing.T) {
+	svc, _, _ := newStartPhaseTestService(t)
+	service := types.ServiceConfig{
+		Name:     "web",
+		PreStart: []types.PreStartHook{{ContainerSpec: types.ContainerSpec{Command: types.ShellCommand{"init"}}}},
+	}
+	plan := &planning.Plan{}
+	hook := plan.AddNode(planning.Operation{Type: planning.OpCreateHookContainer, ResourceID: "hook:web:pre_start:0", Service: &service, HookIndex: 0, Name: "test-web-pre_start-0"}, "")
+	exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err := exec.execCreateHookContainer(ctx, hook)
+
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+// TestExecStopContainer_PassesTheTimeoutInWholeSeconds pins how the timeout of
+// a stop of the plan (the one that precedes a container's recreation, from
+// up --timeout) reaches the daemon: in whole seconds, and not at all when
+// none was given, so that the container's own stop timeout applies.
+func TestExecStopContainer_PassesTheTimeoutInWholeSeconds(t *testing.T) {
+	seconds := func(d time.Duration) *time.Duration { return &d }
+	tests := []struct {
+		name    string
+		timeout *time.Duration
+		want    *int
+	}{
+		{name: "none given"},
+		{name: "whole seconds", timeout: seconds(7 * time.Second), want: intPtr(7)},
+		{name: "a fraction of a second is dropped", timeout: seconds(1900 * time.Millisecond), want: intPtr(1)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, apiClient, _ := newStartPhaseTestService(t)
+			ctr := container.Summary{ID: "web-id", Names: []string{"/test-web-1"}}
+			var got client.ContainerStopOptions
+			apiClient.EXPECT().ContainerStop(gomock.Any(), "web-id", gomock.Any()).
+				DoAndReturn(func(_ context.Context, _ string, opts client.ContainerStopOptions) (client.ContainerStopResult, error) {
+					got = opts
+					return client.ContainerStopResult{}, nil
+				})
+			exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
+
+			err := exec.execStopContainer(t.Context(), planning.Operation{Type: planning.OpStopContainer, Container: &ctr, Timeout: tt.timeout})
+
+			assert.NilError(t, err)
+			assert.DeepEqual(t, got.Timeout, tt.want)
+		})
+	}
 }

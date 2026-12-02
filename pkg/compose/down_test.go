@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -38,6 +39,7 @@ import (
 	"gotest.tools/v3/assert"
 
 	"github.com/docker/compose/v5/internal/concurrency"
+	jobsv0 "github.com/docker/compose/v5/internal/jobsapi"
 	"github.com/docker/compose/v5/internal/naming"
 	compose "github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/compose/v5/pkg/mocks"
@@ -58,7 +60,21 @@ func TestDownRejectsInvalidImagePruneModeUpfront(t *testing.T) {
 	err = tested.Down(t.Context(), strings.ToLower(testProject), compose.DownOptions{
 		Images: "bogus",
 	})
-	assert.ErrorContains(t, err, `invalid image prune mode "bogus"`)
+	assert.Assert(t, errors.Is(err, compose.ErrInvalidOption), "got %v", err)
+	assert.ErrorContains(t, err, `"bogus" is not one of "", "local", "all"`)
+}
+
+// expectNoJobsEngine makes down's lookup of the jobs the engine has for the
+// project (no compose file to read them from, or --remove-orphans) see an
+// engine whose API predates jobs: no jobs, and no gRPC call to mock.
+func expectNoJobsEngine(api *mocks.MockAPIClient) {
+	expectEngineAPIVersion(api, noJobsEngine)
+}
+
+func expectEngineAPIVersion(api *mocks.MockAPIClient, version string) {
+	api.EXPECT().Ping(gomock.Any(), client.PingOptions{NegotiateAPIVersion: true}).
+		Return(client.PingResult{APIVersion: version}, nil).AnyTimes()
+	api.EXPECT().ClientVersion().Return(version).AnyTimes()
 }
 
 func TestDown(t *testing.T) {
@@ -66,6 +82,7 @@ func TestDown(t *testing.T) {
 	defer mockCtrl.Finish()
 
 	api, cli := prepareMocks(mockCtrl)
+	expectNoJobsEngine(api)
 	tested, err := NewComposeService(cli)
 	assert.NilError(t, err)
 
@@ -175,6 +192,7 @@ func TestDown_ConcurrencyIsBoundedAcrossServices(t *testing.T) {
 // TestDown_ConcurrencyIsBoundedAcrossServices guards for container removal.
 func TestDown_ImagePruningSharesConcurrencyBudgetAcrossOps(t *testing.T) {
 	svc, apiClient := newTestService(t, WithMaxConcurrency(2))
+	expectNoJobsEngine(apiClient)
 
 	project := &types.Project{Name: "prj"}
 
@@ -225,6 +243,7 @@ func TestDown_ImagePruningSharesConcurrencyBudgetAcrossOps(t *testing.T) {
 // between the two image ops.
 func TestDown_NetworkAndImageRemovalShareConcurrencyBudget(t *testing.T) {
 	svc, apiClient := newTestService(t, WithMaxConcurrency(2))
+	expectNoJobsEngine(apiClient)
 
 	project := &types.Project{
 		Name: "prj",
@@ -288,6 +307,7 @@ func TestDownWithGivenServices(t *testing.T) {
 	defer mockCtrl.Finish()
 
 	api, cli := prepareMocks(mockCtrl)
+	expectNoJobsEngine(api)
 	tested, err := NewComposeService(cli)
 	assert.NilError(t, err)
 
@@ -339,11 +359,111 @@ func TestDownWithGivenServices(t *testing.T) {
 	assert.NilError(t, err)
 }
 
+// down --remove-orphans also removes the jobs a previous up registered from a
+// file that declared more; without the flag it removes the declared ones only.
+func TestDownRemoveOrphansRemovesRegisteredJobsTheFileDroppedKeeps(t *testing.T) {
+	for name, tc := range map[string]struct {
+		removeOrphans bool
+		want          []string
+	}{
+		"without the flag":      {removeOrphans: false, want: []string{"prj.backup"}},
+		"with --remove-orphans": {removeOrphans: true, want: []string{"prj.backup", "prj.old"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, apiClient := newTestService(t)
+			expectEngineAPIVersion(apiClient, apiVersionJobs)
+			jobs := &fakeJobsClient{listReply: &jobsv0.ListReply{Jobs: []jobsv0.Job{{Name: "prj.backup"}, {Name: "prj.old"}}}}
+			svc.jobsGRPCOnce.Do(func() {})
+			svc.jobsAPI = jobs
+
+			apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).Return(client.ContainerListResult{}, nil).Times(2)
+			apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
+				Filters: naming.ProjectFilter("prj").Add("label", compose.RelayNetworkLabel),
+			}).Return(client.NetworkListResult{}, nil)
+
+			project := &types.Project{Name: "prj", Jobs: types.Jobs{"backup": {Name: "backup"}}}
+			assert.NilError(t, svc.down(t.Context(), "prj", compose.DownOptions{Project: project, RemoveOrphans: tc.removeOrphans}))
+
+			var removed []string
+			for _, call := range jobs.removeCalls {
+				removed = append(removed, call.JobRef)
+			}
+			slices.Sort(removed)
+			assert.DeepEqual(t, removed, tc.want)
+		})
+	}
+}
+
+// down with a selection of services leaves the project's jobs alone: unlike a
+// network, which stays while a container still uses it, nothing keeps a job.
+func TestDownWithGivenServicesKeepsJobs(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	api, cli := prepareMocks(mockCtrl)
+	expectEngineAPIVersion(api, apiVersionJobs)
+	tested, err := NewComposeService(cli)
+	assert.NilError(t, err)
+	jobs := &fakeJobsClient{listReply: &jobsv0.ListReply{Jobs: []jobsv0.Job{{Name: strings.ToLower(testProject) + ".backup"}}}}
+	tested.(*composeService).jobsGRPCOnce.Do(func() {})
+	tested.(*composeService).jobsAPI = jobs
+
+	api.EXPECT().ContainerList(gomock.Any(), projectFilterListOpt(false)).Return(client.ContainerListResult{
+		Items: []container.Summary{
+			testContainer("service1", "123", false),
+			testContainer("service2", "456", false),
+			testContainer("service2", "789", false),
+			testContainer("service_orphan", "321", true),
+		},
+	}, nil)
+	api.EXPECT().VolumeList(
+		gomock.Any(),
+		client.VolumeListOptions{
+			Filters: naming.ProjectFilter(strings.ToLower(testProject)),
+		}).
+		Return(client.VolumeListResult{}, nil)
+
+	// network names are not guaranteed to be unique, ensure Compose handles
+	// cleanup properly if duplicates are inadvertently created
+	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).
+		Return(client.NetworkListResult{Items: []network.Summary{
+			{Network: network.Network{ID: "abc123", Name: "myProject_default", Labels: map[string]string{compose.NetworkLabel: "default"}}},
+			{Network: network.Network{ID: "def456", Name: "myProject_default", Labels: map[string]string{compose.NetworkLabel: "default"}}},
+		}}, nil)
+
+	api.EXPECT().ContainerStop(gomock.Any(), "123", client.ContainerStopOptions{}).Return(client.ContainerStopResult{}, nil)
+
+	api.EXPECT().ContainerRemove(gomock.Any(), "123", client.ContainerRemoveOptions{Force: true}).Return(client.ContainerRemoveResult{}, nil)
+
+	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
+		Filters: naming.ProjectFilter(strings.ToLower(testProject)).Add("label", networkFilter("default")),
+	}).Return(client.NetworkListResult{Items: []network.Summary{
+		{Network: network.Network{ID: "abc123", Name: "myProject_default"}},
+	}}, nil)
+	api.EXPECT().NetworkInspect(gomock.Any(), "abc123", gomock.Any()).Return(client.NetworkInspectResult{Network: network.Inspect{Network: network.Network{ID: "abc123"}}}, nil)
+	api.EXPECT().NetworkRemove(gomock.Any(), "abc123", gomock.Any()).Return(client.NetworkRemoveResult{}, nil)
+
+	// no relay-link network for this project (no provider service involved)
+	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
+		Filters: naming.ProjectFilter(strings.ToLower(testProject)).Add("label", compose.RelayNetworkLabel),
+	}).Return(client.NetworkListResult{}, nil)
+
+	api.EXPECT().ContainerList(gomock.Any(), hookFilterListOpt("service1")).Return(client.ContainerListResult{}, nil)
+
+	err = tested.Down(t.Context(), strings.ToLower(testProject), compose.DownOptions{
+		Services: []string{"service1", "not-running-service"},
+	})
+	assert.NilError(t, err)
+	assert.Equal(t, len(jobs.listCalls), 0, "a partial down does not look the jobs up")
+	assert.Equal(t, len(jobs.removeCalls), 0, "a partial down must not remove the project's jobs")
+}
+
 func TestDownWithSpecifiedServiceButTheServicesAreNotRunning(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
 
 	api, cli := prepareMocks(mockCtrl)
+	expectNoJobsEngine(api)
 	tested, err := NewComposeService(cli)
 	assert.NilError(t, err)
 
@@ -381,6 +501,7 @@ func TestDownRemoveOrphans(t *testing.T) {
 	defer mockCtrl.Finish()
 
 	api, cli := prepareMocks(mockCtrl)
+	expectNoJobsEngine(api)
 	tested, err := NewComposeService(cli)
 	assert.NilError(t, err)
 
@@ -450,6 +571,7 @@ func TestDownRemoveVolumes(t *testing.T) {
 	defer mockCtrl.Finish()
 
 	api, cli := prepareMocks(mockCtrl)
+	expectNoJobsEngine(api)
 	tested, err := NewComposeService(cli)
 	assert.NilError(t, err)
 
@@ -512,7 +634,7 @@ func TestEnsureVolumesDown_SkipsVolumeNotOwnedByProject(t *testing.T) {
 	apiClient.EXPECT().VolumeRemove(gomock.Any(), "own-data", client.VolumeRemoveOptions{Force: true}).Return(client.VolumeRemoveResult{}, nil)
 	// no VolumeRemove expectation for shared-data and unlabeled-data — a call for either fails the test
 
-	for _, op := range svc.ensureVolumesDown(t.Context(), project, nil) {
+	for _, op := range svc.ensureVolumesDown(t.Context(), project, false, nil, nil) {
 		assert.NilError(t, op())
 	}
 
@@ -557,9 +679,72 @@ func TestEnsureVolumesDown_KeepsVolumeWhenInspectFails(t *testing.T) {
 		Return(client.VolumeInspectResult{}, errors.New("engine unavailable"))
 	// no VolumeRemove expectation — a call for prj-data fails the test
 
-	ops := svc.ensureVolumesDown(t.Context(), project, nil)
+	ops := svc.ensureVolumesDown(t.Context(), project, false, nil, nil)
 	assert.Equal(t, len(ops), 1)
 	assert.Error(t, ops[0](), "failed to inspect volume prj-data: engine unavailable")
+}
+
+// TestEnsureVolumesDown_KeepsVolumesOfOtherServices guards #14448: down -v
+// with services must not remove a volume a service it leaves in place still
+// uses, whether a dependency of the selection or a service outside of it.
+func TestEnsureVolumesDown_KeepsVolumesOfOtherServices(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	apiClient, cli := prepareMocks(mockCtrl)
+	svcIface, err := NewComposeService(cli)
+	assert.NilError(t, err)
+	svc := svcIface.(*composeService)
+
+	project := &types.Project{
+		Name: "prj",
+		Services: types.Services{
+			"web": {Name: "web", ContainerSpec: types.ContainerSpec{Volumes: []types.ServiceVolumeConfig{{Source: "cache"}, {Source: "shared"}}}},
+			"db":  {Name: "db", ContainerSpec: types.ContainerSpec{Volumes: []types.ServiceVolumeConfig{{Source: "data"}}}},
+		},
+		DisabledServices: types.Services{
+			"worker": {Name: "worker", ContainerSpec: types.ContainerSpec{Volumes: []types.ServiceVolumeConfig{{Source: "shared"}}}},
+		},
+		Volumes: types.Volumes{
+			"cache":  {Name: "prj_cache"},
+			"data":   {Name: "prj_data"},
+			"shared": {Name: "prj_shared"},
+		},
+	}
+	apiClient.EXPECT().VolumeInspect(gomock.Any(), "prj_cache", gomock.Any()).
+		Return(client.VolumeInspectResult{Volume: volume.Volume{Name: "prj_cache", Labels: map[string]string{compose.ProjectLabel: "prj"}}}, nil)
+	apiClient.EXPECT().VolumeRemove(gomock.Any(), "prj_cache", client.VolumeRemoveOptions{Force: true}).Return(client.VolumeRemoveResult{}, nil)
+	// no expectation for prj_data and prj_shared — a call for either fails the test
+
+	for _, op := range svc.ensureVolumesDown(t.Context(), project, true, []string{"web"}, nil) {
+		assert.NilError(t, op())
+	}
+}
+
+// A scoped down that tore no service down must keep the volumes in use rather
+// than take the empty list of services for an unscoped down and remove them all.
+func TestEnsureVolumesDown_ScopedWithNoServiceKeepsVolumesInUse(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	_, cli := prepareMocks(mockCtrl)
+	svcIface, err := NewComposeService(cli)
+	assert.NilError(t, err)
+	svc := svcIface.(*composeService)
+
+	project := &types.Project{
+		Name: "prj",
+		Services: types.Services{
+			"web": {Name: "web", ContainerSpec: types.ContainerSpec{Volumes: []types.ServiceVolumeConfig{{Source: "cache"}}}},
+		},
+		Volumes: types.Volumes{
+			"cache": {Name: "prj_cache"},
+		},
+	}
+	// no VolumeInspect or VolumeRemove expectation — a call for prj_cache fails the test
+
+	ops := svc.ensureVolumesDown(t.Context(), project, true, nil, nil)
+	assert.Equal(t, len(ops), 0)
 }
 
 func TestDownRemoveImages(t *testing.T) {
@@ -675,11 +860,84 @@ func TestDownRemoveImages(t *testing.T) {
 	assert.NilError(t, err)
 }
 
+// Regression test for #14453: image removal must follow the services down
+// tears down, retaining dependencies and declared services outside the selection.
+func TestDownRemoveImagesWithSelectedServices(t *testing.T) {
+	projectName := strings.ToLower(testProject)
+	for _, mode := range []compose.ImagePruneMode{compose.ImagePruneLocal, compose.ImagePruneAll} {
+		for _, removeOrphans := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/orphans=%t", mode, removeOrphans), func(t *testing.T) {
+				mockCtrl := gomock.NewController(t)
+				apiClient, cli := prepareMocks(mockCtrl)
+				expectNoJobsEngine(apiClient)
+				tested, err := NewComposeService(cli)
+				assert.NilError(t, err)
+
+				project := &types.Project{
+					Name: projectName,
+					Services: types.Services{
+						"web": {Name: "web", ContainerSpec: types.ContainerSpec{Image: "web-image"}, WorkloadSpec: types.WorkloadSpec{DependsOn: types.DependsOnConfig{
+							"db": {Condition: types.ServiceConditionStarted},
+						}}},
+						"frontend": {Name: "frontend", WorkloadSpec: types.WorkloadSpec{DependsOn: types.DependsOnConfig{
+							"web": {Condition: types.ServiceConditionStarted},
+						}}},
+						"db": {Name: "db"},
+					},
+					// A declared service disabled by an inactive profile is not an orphan.
+					// Its images are kept even with --remove-orphans.
+					DisabledServices: types.Services{
+						"worker": {Name: "worker", ContainerSpec: types.ContainerSpec{Image: "worker-image"}},
+					},
+				}
+				apiClient.EXPECT().ContainerList(gomock.Any(), projectFilterListOpt(removeOrphans)).Return(client.ContainerListResult{}, nil)
+				apiClient.EXPECT().ContainerList(gomock.Any(), hookFilterListOpt("web")).Return(client.ContainerListResult{}, nil)
+				apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
+					Filters: naming.ProjectFilter(projectName).Add("label", compose.RelayNetworkLabel),
+				}).Return(client.NetworkListResult{}, nil)
+
+				var tagged, dangling []image.Summary
+				for _, service := range []string{"web", "frontend", "db", "worker", "orphan"} {
+					ref := projectName + "-" + service
+					if service == "web" {
+						ref = "web-image"
+					}
+					labels := map[string]string{compose.ServiceLabel: service}
+					tagged = append(tagged, image.Summary{Labels: labels, RepoTags: []string{ref + ":latest"}})
+					dangling = append(dangling, image.Summary{ID: "sha256:" + service, Labels: labels})
+					if service == "web" || service == "frontend" || (service == "orphan" && removeOrphans) {
+						apiClient.EXPECT().ImageRemove(gomock.Any(), ref+":latest", client.ImageRemoveOptions{}).Return(client.ImageRemoveResult{}, nil)
+						apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:"+service, client.ImageRemoveOptions{}).Return(client.ImageRemoveResult{}, nil)
+					}
+				}
+				apiClient.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
+					Filters: naming.ProjectFilter(projectName).Add("dangling", "false"),
+				}).Return(client.ImageListResult{Items: tagged}, nil)
+				apiClient.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
+					Filters: naming.ProjectFilter(projectName).Add("dangling", "true"),
+				}).Return(client.ImageListResult{Items: dangling}, nil)
+				apiClient.EXPECT().ImageInspect(gomock.Any(), projectName+"-frontend").Return(client.ImageInspectResult{}, nil)
+				if mode == compose.ImagePruneAll {
+					apiClient.EXPECT().ImageInspect(gomock.Any(), "web-image").Return(client.ImageInspectResult{}, nil)
+				}
+
+				err = tested.Down(t.Context(), projectName, compose.DownOptions{
+					Project: project, Services: []string{"web"}, Images: mode, RemoveOrphans: removeOrphans,
+				})
+				assert.NilError(t, err)
+				assert.Equal(t, len(project.Services), 3)
+				assert.Equal(t, len(project.DisabledServices), 1)
+			})
+		}
+	}
+}
+
 func TestDownRemoveImages_NoLabel(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
 
 	api, cli := prepareMocks(mockCtrl)
+	expectNoJobsEngine(api)
 	tested, err := NewComposeService(cli)
 	assert.NilError(t, err)
 
@@ -1330,6 +1588,7 @@ func TestDownRemovesRetainedPreStartHookContainers(t *testing.T) {
 	defer mockCtrl.Finish()
 
 	api, cli := prepareMocks(mockCtrl)
+	expectNoJobsEngine(api)
 	tested, err := NewComposeService(cli)
 	assert.NilError(t, err)
 
@@ -1376,6 +1635,7 @@ func TestDownHookContainerRemovalFailureIsNonFatal(t *testing.T) {
 	defer mockCtrl.Finish()
 
 	api, cli := prepareMocks(mockCtrl)
+	expectNoJobsEngine(api)
 	tested, err := NewComposeService(cli)
 	assert.NilError(t, err)
 
@@ -1433,6 +1693,66 @@ func TestStopContainerSkipsPreStopForRelay(t *testing.T) {
 		Return(client.ContainerStopResult{}, nil)
 
 	err := svc.stopContainer(t.Context(), &service, relay, nil, nil)
+	assert.NilError(t, err)
+}
+
+// A dry-run must not execute hooks (no side effects) nor fail because the
+// dry-run client cannot attach to an exec. No ExecCreate expectation is set:
+// per newStartTestService, gomock fails the test if the hook still runs.
+func TestStopContainerSkipsPreStopInDryRun(t *testing.T) {
+	svc, apiClient, _ := newStartTestService(t)
+	svc.dryRun = true
+
+	service := types.ServiceConfig{
+		Name:    "db",
+		PreStop: []types.ServiceHook{{Command: types.ShellCommand{"quiesce"}}},
+	}
+	ctr := serviceContainer("db")
+
+	apiClient.EXPECT().ContainerStop(gomock.Any(), ctr.ID, gomock.Any()).
+		Return(client.ContainerStopResult{}, nil)
+
+	err := svc.stopContainer(t.Context(), &service, ctr, nil, nil)
+	assert.NilError(t, err)
+}
+
+// A paused container rejects the pre_stop exec with a conflict: the hook has
+// no process to run in, but the container must still be stopped.
+func TestStopContainerStopsWhenPreStopConflicts(t *testing.T) {
+	svc, apiClient, _ := newStartTestService(t)
+
+	service := types.ServiceConfig{
+		Name:    "db",
+		PreStop: []types.ServiceHook{{Command: types.ShellCommand{"quiesce"}}},
+	}
+	ctr := serviceContainer("db")
+	ctr.State = container.StatePaused
+
+	apiClient.EXPECT().ExecCreate(gomock.Any(), ctr.ID, gomock.Any()).
+		Return(client.ExecCreateResult{}, errdefs.ErrConflict.WithMessage("container is paused, unpause the container before exec"))
+	apiClient.EXPECT().ContainerStop(gomock.Any(), ctr.ID, gomock.Any()).
+		Return(client.ContainerStopResult{}, nil)
+
+	err := svc.stopContainer(t.Context(), &service, ctr, nil, nil)
+	assert.NilError(t, err)
+}
+
+// A container removed meanwhile has nothing left to stop. No ContainerStop
+// expectation is set: per newStartTestService, gomock fails the test if the
+// stop still runs.
+func TestStopContainerSkipsStopWhenPreStopFindsNoContainer(t *testing.T) {
+	svc, apiClient, _ := newStartTestService(t)
+
+	service := types.ServiceConfig{
+		Name:    "db",
+		PreStop: []types.ServiceHook{{Command: types.ShellCommand{"quiesce"}}},
+	}
+	ctr := serviceContainer("db")
+
+	apiClient.EXPECT().ExecCreate(gomock.Any(), ctr.ID, gomock.Any()).
+		Return(client.ExecCreateResult{}, errdefs.ErrNotFound.WithMessage("No such container"))
+
+	err := svc.stopContainer(t.Context(), &service, ctr, nil, nil)
 	assert.NilError(t, err)
 }
 

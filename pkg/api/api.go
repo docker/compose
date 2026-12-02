@@ -176,8 +176,25 @@ type ImageManager interface {
 type Runner interface {
 	// RunOneOffContainer creates a service oneoff container and starts its dependencies
 	RunOneOffContainer(ctx context.Context, project *types.Project, opts RunOptions) (int, error)
+	// RunJob triggers a Run of the job on the engine's jobs API, starts its
+	// dependencies first, streams the logs and returns the Run's exit code
+	// (124 on timeout, 130 when cancelled). A manual job goes through
+	// CreateAndRun; a scheduled job is run as `up` or `create` registered it: an
+	// override in options, or a job the engine does not know, is an error. The job must already be in
+	// project.Services, the way the CLI materializes it, and options.Service
+	// must be name. options carries the same CLI overrides RunOneOffContainer
+	// accepts (User, Command, Entrypoint, WorkingDir, CapAdd/CapDrop,
+	// Environment, Labels, NoDeps). Name has no effect: the jobs API assigns the
+	// run container's identity itself. A manual job is registered under the
+	// project and job name and removed when its run ends, so concurrent runs of
+	// the same manual job are not supported: the first to end cancels the others.
+	// Detach is refused, a run is waited for;
+	// a dry run starts the dependencies and stops there. When the engine cannot
+	// run jobs, the error wraps ErrJobsNotSupported and nothing was done, so the
+	// caller can fall back to RunOneOffContainer.
+	RunJob(ctx context.Context, project *types.Project, name string, options RunOptions) (int, error)
 	// Exec executes a command in a running service container
-	Exec(ctx context.Context, projectName string, options RunOptions) (int, error)
+	Exec(ctx context.Context, projectName string, options ExecOptions) (int, error)
 	// Attach STDIN,STDOUT,STDERR to a running service container
 	Attach(ctx context.Context, projectName string, options AttachOptions) error
 	// Copy copies a file/folder between a service container and the local filesystem
@@ -348,11 +365,17 @@ type CreateOptions struct {
 	RemoveOrphans bool
 	// Ignore legacy containers for services that are not defined in the project
 	IgnoreOrphans bool
-	// Recreate define the strategy to apply on existing containers
+	// Recreate define the strategy to apply on existing containers: one of
+	// RecreateDiverged (the default, also used for ""), RecreateForce or
+	// RecreateNever. Any other value is rejected by Validate.
 	Recreate string
-	// RecreateDependencies define the strategy to apply on dependencies services
+	// RecreateDependencies define the strategy to apply on dependencies
+	// services, with the same values as Recreate.
 	RecreateDependencies string
-	// Inherit reuse anonymous volumes from previous container
+	// Inherit reuse anonymous volumes from previous container. Beware that
+	// the zero value (false) recreates the anonymous volumes of the containers
+	// that get recreated, like `up --renew-anon-volumes` does for them: set it
+	// to true to get what the CLI does by default.
 	Inherit bool
 	// Timeout set delay to wait for container to gracefully stop before sending SIGKILL
 	Timeout *time.Duration
@@ -370,7 +393,8 @@ type StartOptions struct {
 	// Attach receives the containers' logs during Up's foreground session.
 	// It doubles as the mode switch: when nil, Up returns once containers
 	// are started (detached mode); when set, Up keeps running the
-	// interactive session (log streaming, cascade, keyboard menu).
+	// interactive session (log streaming, cascade, keyboard menu), which Wait
+	// ends once the services are running or healthy.
 	// Ignored by Start.
 	Attach LogConsumer
 	// AttachTo carries two unrelated meanings: for Start, the service names
@@ -384,8 +408,10 @@ type StartOptions struct {
 	// by Up's foreground session only; ignored by Start.
 	ExitCodeFrom string
 	// Wait won't return until containers reached the running|healthy state.
-	// Up honors it in detached mode only (Attach nil): combined with Attach it
-	// is rejected, see UpOptions.Validate.
+	// Up honors it in detached mode (Attach nil), and combined with Attach it
+	// streams the logs until that state is reached, then returns leaving the
+	// containers running. The session options OnExit, ExitCodeFrom and Watch
+	// are rejected with it, see UpOptions.Validate.
 	Wait        bool
 	WaitTimeout time.Duration
 	// Services names the services the user explicitly targeted; it only
@@ -396,7 +422,7 @@ type StartOptions struct {
 	// Start.
 	Watch bool
 	// NavigationMenu enables the keyboard menu of Up's foreground session;
-	// ignored by Start.
+	// ignored by Start, and by Up when Wait is set.
 	NavigationMenu bool
 }
 
@@ -481,6 +507,8 @@ type DownOptions struct {
 }
 
 // ConfigOptions group options of the Config API
+//
+// Deprecated: no operation of Compose takes these options, they will be removed.
 type ConfigOptions struct {
 	// Format define the output format used to dump converted application model (json|yaml)
 	Format string
@@ -539,36 +567,48 @@ type RemoveOptions struct {
 	Services []string
 }
 
-// RunOptions group options of the Run API — and, for historical reasons, of
-// the Exec API, which only honors the exec-relevant subset: Service, Index,
-// Command, Environment, WorkingDir, User, Privileged, Interactive, Tty and
-// Detach.
+// ProcessSpec describes the process a command starts in a container: what it
+// runs, as whom, and how it is attached. It is what the Run and Exec APIs have in
+// common, and it is embedded in RunOptions and in ExecOptions.
+type ProcessSpec struct {
+	// Service is the service to run the command in
+	Service string
+	// Command is the command to run, and its arguments
+	Command []string
+	// Environment holds additional KEY=VALUE variables for the command
+	Environment []string
+	WorkingDir  string
+	User        string
+	Privileged  bool
+	Tty         bool
+	Interactive bool
+	Detach      bool
+}
+
+// RunOptions group options of the Run API
 type RunOptions struct {
+	ProcessSpec
 	// CreateOptions is embedded, but creating the one-off's dependencies
-	// only honors Build, IgnoreOrphans, RemoveOrphans and QuietPull; the
-	// other fields (Recreate, RecreateDependencies, Inherit, Timeout,
-	// Services, SkipProviders) are ignored.
+	// only honors Build, IgnoreOrphans, RemoveOrphans, QuietPull, Recreate
+	// and RecreateDependencies; Inherit is always true, and the other fields
+	// (Timeout, Services, SkipProviders) are ignored.
 	CreateOptions
 	// Project is the compose project used to define this app. Might be nil if user ran command just with project name
 	Project           *types.Project
 	Name              string
-	Service           string
-	Command           []string
 	Entrypoint        []string
-	Detach            bool
 	AutoRemove        bool
-	Tty               bool
-	Interactive       bool
-	WorkingDir        string
-	User              string
-	Environment       []string
 	CapAdd            []string
 	CapDrop           []string
 	Labels            types.Labels
-	Privileged        bool
 	UseNetworkAliases bool
 	NoDeps            bool
-	// Index selects the replica to target; only used by Exec.
+}
+
+// ExecOptions group options of the Exec API
+type ExecOptions struct {
+	ProcessSpec
+	// Index selects the replica to target, starting at 1; 0 means the first one
 	Index int
 }
 
@@ -643,12 +683,16 @@ func (e Event) String() string {
 
 // ListOptions group options of the ls API
 type ListOptions struct {
+	// All takes stopped containers into account, so that a project whose
+	// containers are all stopped is listed
 	All bool
 }
 
 // PsOptions group options of the Ps API
 type PsOptions struct {
-	Project  *types.Project
+	Project *types.Project
+	// All includes the stopped containers and the one-off containers, which
+	// are both left out by default
 	All      bool
 	Services []string
 }
@@ -657,10 +701,11 @@ type PsOptions struct {
 type CopyOptions struct {
 	Source      string
 	Destination string
-	All         bool
-	Index       int
-	FollowLink  bool
-	CopyUIDGID  bool
+	// All includes the one-off containers of the service
+	All        bool
+	Index      int
+	FollowLink bool
+	CopyUIDGID bool
 }
 
 // PortPublisher hold status about published port
@@ -754,6 +799,8 @@ type ImageSummary struct {
 }
 
 // ServiceStatus hold status about a service
+//
+// Deprecated: no operation of Compose returns it, it will be removed.
 type ServiceStatus struct {
 	ID         string
 	Name       string
@@ -812,16 +859,28 @@ type GenerateOptions struct {
 
 const (
 	// STARTING indicates that stack is being deployed
+	//
+	// Deprecated: Stack.Status never takes this value, it will be removed.
 	STARTING string = "Starting"
 	// RUNNING indicates that stack is deployed and services are running
+	//
+	// Deprecated: Stack.Status never takes this value, it will be removed.
 	RUNNING string = "Running"
 	// UPDATING indicates that some stack resources are being recreated
+	//
+	// Deprecated: Stack.Status never takes this value, it will be removed.
 	UPDATING string = "Updating"
 	// REMOVING indicates that stack is being deleted
+	//
+	// Deprecated: Stack.Status never takes this value, it will be removed.
 	REMOVING string = "Removing"
 	// UNKNOWN indicates unknown stack state
+	//
+	// Deprecated: Stack.Status never takes this value, it will be removed.
 	UNKNOWN string = "Unknown"
 	// FAILED indicates that stack deployment failed
+	//
+	// Deprecated: Stack.Status never takes this value, it will be removed.
 	FAILED string = "Failed"
 )
 

@@ -30,6 +30,7 @@ import (
 
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/errdefs"
+	"github.com/distribution/reference"
 	"github.com/docker/cli/cli-plugins/manager"
 	"github.com/moby/moby/client/pkg/versions"
 	"github.com/sirupsen/logrus"
@@ -148,6 +149,30 @@ func (s *composeService) newModelAPI(project *types.Project) (modelAPI, error) {
 	}
 }
 
+// normalizeModelReference gives a model reference the form under which the model
+// runner lists the model it has, whatever way it was asked for: docker.io/ai/smollm2:latest
+// for ai/smollm2, and for a Hugging Face model huggingface.co/org/model-gguf:latest for
+// hf.co/Org/Model-GGUF. The runner resolves Hugging Face references case-insensitively
+// (the tag, such as Q4_K_M, keeps its case) and lists them under the huggingface.co
+// host. A reference that cannot be parsed otherwise is left as it is.
+func normalizeModelReference(model string) string {
+	if host, path, ok := strings.Cut(model, "/"); ok && (strings.EqualFold(host, "hf.co") || strings.EqualFold(host, "huggingface.co")) {
+		var tag string
+		if i := strings.LastIndex(path, ":"); i > strings.LastIndex(path, "/") {
+			path, tag = path[:i], path[i+1:]
+		}
+		if tag == "" {
+			tag = "latest"
+		}
+		return "huggingface.co/" + strings.ToLower(path) + ":" + tag
+	}
+	ref, err := reference.ParseNormalizedNamed(model)
+	if err != nil {
+		return model
+	}
+	return reference.TagNameOnly(ref).String()
+}
+
 // dmrModelAPI is the Docker Model Runner backend, driven through the `docker model` CLI plugin.
 type dmrModelAPI struct {
 	path    string
@@ -195,7 +220,8 @@ func (m *dmrModelAPI) Check(context.Context) error {
 }
 
 func (m *dmrModelAPI) HasModel(_ context.Context, available []string, model string) (bool, error) {
-	return slices.Contains(available, model), nil
+	want := normalizeModelReference(model)
+	return slices.ContainsFunc(available, func(a string) bool { return normalizeModelReference(a) == want }), nil
 }
 
 func (m *dmrModelAPI) PullModel(ctx context.Context, model types.ModelConfig, quietPull bool, events api.EventProcessor) error {

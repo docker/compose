@@ -30,6 +30,7 @@ import (
 	"gotest.tools/v3/assert"
 
 	"github.com/docker/compose/v5/internal/confighash"
+	"github.com/docker/compose/v5/internal/planning"
 	"github.com/docker/compose/v5/pkg/api"
 )
 
@@ -261,6 +262,33 @@ func TestReconcileService_ProviderRelayLeftAlone(t *testing.T) {
 `)+"\n")
 }
 
+// A provider's relay is a singleton network stand-in, never itself a
+// replica: `compose scale`/`deploy.replicas` on a provider-backed service
+// must still plan exactly one OpRunProvider node, whatever count was
+// requested -- the value is neither rejected nor acted on by Compose, it is
+// passed through unmodified to the provider over its control channel
+// (GetServiceConfigType marshals the whole resolved ServiceConfig), which
+// decides what to do with it for the resource it actually manages.
+func TestReconcileService_ProviderScaleNeverMultipliesTheRelay(t *testing.T) {
+	scale := 3
+	db := types.ServiceConfig{
+		Name:     "db",
+		Provider: &types.ServiceProviderConfig{Type: "test"},
+		Scale:    &scale,
+	}
+	project := &types.Project{
+		Name:     "myproject",
+		Services: types.Services{"db": db},
+	}
+	observed := emptyObserved()
+
+	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
+	assert.NilError(t, err)
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 provider:db, RunProvider, provider service
+`)+"\n")
+}
+
 // TestReconcileNetworks_DivergedAlsoRecreatesChangedContainer verifies the
 // entangled case: when a container attached to a diverged network also has its
 // own config changed, it is both reconnected (by the network recreate) and
@@ -391,10 +419,10 @@ func TestReconcileNetworks_Renamed(t *testing.T) {
 	var removed, created string
 	for _, n := range plan.Nodes {
 		switch n.Operation.Type {
-		case OpRemoveNetwork:
+		case planning.OpRemoveNetwork:
 			removed = n.Operation.Name
 			assert.Assert(t, n.Operation.BestEffort, "rename removal must be best-effort")
-		case OpCreateNetwork:
+		case planning.OpCreateNetwork:
 			created = n.Operation.Name
 		}
 	}
@@ -886,12 +914,12 @@ func TestReconcileVolumes_DivergedVolumesFromRemovedBeforeVolume(t *testing.T) {
 		"volumes_from consumer must be removed before RemoveVolume:\n%s", planStr)
 
 	// RemoveVolume must depend on the consumer's RemoveContainer node.
-	var removeConsumer, removeVolume *PlanNode
+	var removeConsumer, removeVolume *planning.PlanNode
 	for _, n := range plan.Nodes {
-		if n.Operation.Type == OpRemoveContainer && n.Operation.ResourceID == "service:consumer:1" {
+		if n.Operation.Type == planning.OpRemoveContainer && n.Operation.ResourceID == "service:consumer:1" {
 			removeConsumer = n
 		}
-		if n.Operation.Type == OpRemoveVolume {
+		if n.Operation.Type == planning.OpRemoveVolume {
 			removeVolume = n
 		}
 	}
@@ -1272,6 +1300,64 @@ func TestReconcileContainers_ForceRecreate(t *testing.T) {
 `)+"\n")
 }
 
+// A stopped container still refers to the networks it was attached to, and
+// starting it after one was removed and created again fails (docker/compose#14516).
+// Whatever its state, a container attached to another network than the one of the
+// project, or to one that was removed, is recreated; one that was created and
+// never started has no network ID yet, and is not.
+func TestReconcileContainers_NetworkMismatchRecreates(t *testing.T) {
+	svc := types.ServiceConfig{Name: "web", Scale: intPtr(1), ContainerSpec: types.ContainerSpec{Networks: map[string]*types.ServiceNetworkConfig{"default": {}}}}
+	hash := mustServiceHash(t, svc)
+
+	for _, tc := range []struct {
+		name      string
+		state     container.ContainerState
+		networkID string
+		// removed is set when the network no longer exists, and is to be created again
+		removed  bool
+		recreate bool
+	}{
+		{"running on the current network", container.StateRunning, "net-new", false, false},
+		{"running on another network", container.StateRunning, "net-old", false, true},
+		{"exited on the current network", container.StateExited, "net-new", false, false},
+		{"exited on another network", container.StateExited, "net-old", false, true},
+		{"exited on a removed network", container.StateExited, "net-old", true, true},
+		{"created and never started", container.StateCreated, "", false, false},
+		{"created and never started, network removed", container.StateCreated, "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := &types.Project{
+				Name:     "myproject",
+				Networks: types.Networks{"default": {Name: "myproject_default"}},
+				Services: types.Services{"web": svc},
+			}
+			networks := map[string][]ObservedNetwork{"default": {{ID: "net-new", Name: "myproject_default"}}}
+			if tc.removed {
+				networks = map[string][]ObservedNetwork{}
+			}
+			observed := &ObservedState{
+				ProjectName: "myproject",
+				Containers: map[string][]ObservedContainer{
+					"web": {{
+						ID: "c1aabbccddee", Number: 1, State: tc.state, ConfigHash: hash,
+						ConnectedNetworks: map[string]string{"myproject_default": tc.networkID},
+						Summary: container.Summary{
+							ID: "c1aabbccddee", State: tc.state,
+							Labels: map[string]string{api.ServiceLabel: "web", api.ContainerNumberLabel: "1", api.ConfigHashLabel: hash},
+						},
+					}},
+				},
+				Networks: networks,
+				Volumes:  map[string][]ObservedVolume{},
+			}
+
+			plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
+			assert.NilError(t, err)
+			assert.Equal(t, strings.Contains(plan.String(), "CreateContainer"), tc.recreate, plan.String())
+		})
+	}
+}
+
 func TestReconcileContainers_NeverRecreate(t *testing.T) {
 	project := &types.Project{
 		Name: "myproject",
@@ -1373,7 +1459,7 @@ func TestReconcileContainers_StaleHookRunnersPurged(t *testing.T) {
 `)+"\n")
 
 	for _, n := range plan.Nodes {
-		if n.Operation.Type != OpRemoveContainer {
+		if n.Operation.Type != planning.OpRemoveContainer {
 			continue
 		}
 		assert.Assert(t, n.Operation.BestEffort, "purge #%d must not abort the plan on failure", n.ID)
@@ -1413,10 +1499,10 @@ func TestReconcileContainers_HooksRemovedStillPurgesStaleRunners(t *testing.T) {
 
 	purged, created := false, 0
 	for _, n := range plan.Nodes {
-		if n.Operation.Type == OpRemoveContainer && n.Operation.Container.ID == "stale-app-id" {
+		if n.Operation.Type == planning.OpRemoveContainer && n.Operation.Container.ID == "stale-app-id" {
 			purged = true
 		}
-		if n.Operation.Type == OpCreateHookContainer && n.Operation.Service.Name == "app" {
+		if n.Operation.Type == planning.OpCreateHookContainer && n.Operation.Service.Name == "app" {
 			created++
 		}
 	}
@@ -1452,10 +1538,10 @@ func TestReconcileContainers_ScaleZeroStillPurgesStaleRunners(t *testing.T) {
 
 	purged, created := false, 0
 	for _, n := range plan.Nodes {
-		if n.Operation.Type == OpRemoveContainer && n.Operation.Container.ID == "stale-app-id" {
+		if n.Operation.Type == planning.OpRemoveContainer && n.Operation.Container.ID == "stale-app-id" {
 			purged = true
 		}
-		if n.Operation.Type == OpCreateHookContainer && n.Operation.Service.Name == "app" {
+		if n.Operation.Type == planning.OpCreateHookContainer && n.Operation.Service.Name == "app" {
 			created++
 		}
 	}
@@ -1492,7 +1578,7 @@ func TestReconcileContainers_HookRunnersPlannedOnColdStart(t *testing.T) {
 `)+"\n")
 
 	for _, n := range plan.Nodes {
-		if n.Operation.Type != OpCreateHookContainer {
+		if n.Operation.Type != planning.OpCreateHookContainer {
 			continue
 		}
 		assert.Equal(t, n.Operation.Name, getHookContainerName("myproject", "app", n.Operation.HookIndex))
@@ -1599,9 +1685,9 @@ func TestReconcileContainers_HookRunnersPlannedOnRecreate(t *testing.T) {
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
 	assert.NilError(t, err)
 
-	var hookCreates []*PlanNode
+	var hookCreates []*planning.PlanNode
 	for _, n := range plan.Nodes {
-		if n.Operation.Type == OpCreateHookContainer {
+		if n.Operation.Type == planning.OpCreateHookContainer {
 			hookCreates = append(hookCreates, n)
 		}
 	}

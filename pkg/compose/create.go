@@ -44,7 +44,7 @@ import (
 
 	"github.com/docker/compose/v5/internal/confighash"
 	"github.com/docker/compose/v5/internal/naming"
-	"github.com/docker/compose/v5/internal/progress"
+	"github.com/docker/compose/v5/internal/planning"
 	"github.com/docker/compose/v5/pkg/api"
 )
 
@@ -68,8 +68,20 @@ type createConfigs struct {
 }
 
 func (s *composeService) Create(ctx context.Context, project *types.Project, options api.CreateOptions) error {
+	if err := options.Validate(); err != nil {
+		return err
+	}
 	return Run(ctx, func(ctx context.Context) error {
-		return s.create(ctx, project, options)
+		if err := s.rejectUnsupportedScheduledJobs(ctx, project); err != nil {
+			return err
+		}
+		if err := s.create(ctx, project, options); err != nil {
+			return err
+		}
+		if err := s.registerScheduledJobs(ctx, project); err != nil {
+			return err
+		}
+		return s.handleOrphanJobs(ctx, project, options.RemoveOrphans, options.IgnoreOrphans)
 	}, "create", s.events)
 }
 
@@ -110,7 +122,7 @@ func (s *composeService) planAndExecute(ctx context.Context, project *types.Proj
 // how to run it (detached up's single-plan Create+Start, interactive up's
 // phase boundary, #14081) call this directly instead of create with a wider
 // scope; create itself still just chains ScopeCreate with executePlan.
-func (s *composeService) preparePlan(ctx context.Context, project *types.Project, options api.CreateOptions, scope ReconcileScope) (*types.Project, *ObservedState, *Plan, error) {
+func (s *composeService) preparePlan(ctx context.Context, project *types.Project, options api.CreateOptions, scope ReconcileScope) (*types.Project, *ObservedState, *planning.Plan, error) {
 	if len(options.Services) == 0 {
 		options.Services = project.ServiceNames()
 	}
@@ -161,12 +173,26 @@ func (s *composeService) preparePlan(ctx context.Context, project *types.Project
 	observed.setResolvedVolumes(externalVolumes)
 	warnUnmanagedNetworks(project, observed)
 	warnUnmanagedVolumes(project, observed)
+	// every enabled service, not just options.Services: dependencies of the
+	// requested services get created too
+	warnIgnoredFileReferences(project, project.ServiceNames())
 
-	if len(observed.Orphans) > 0 && !options.IgnoreOrphans && !options.RemoveOrphans {
+	// A kept job run container (RemoveOnFailure: false) has no matching
+	// service by design — it's not something the user forgot to clean up, so
+	// it shouldn't trigger this warning. It's still a real orphan for
+	// reconcileOrphans (down/up --remove-orphans can sweep it), so the
+	// exclusion is scoped to this warning's own name list, not observed.Orphans.
+	var nonJobOrphans []string
+	for _, o := range observed.Orphans {
+		if !isJobRun(o.Summary) {
+			nonJobOrphans = append(nonJobOrphans, o.Name)
+		}
+	}
+	if len(nonJobOrphans) > 0 && !options.IgnoreOrphans && !options.RemoveOrphans {
 		logrus.Warnf("Found orphan containers (%s) for this project. If "+
 			"you removed or renamed this service in your compose "+
 			"file, you can run this command with the "+
-			"--remove-orphans flag to clean it up.", observed.orphanNames())
+			"--remove-orphans flag to clean it up.", strings.Join(nonJobOrphans, ", "))
 	}
 
 	reconcileOptions := toReconcileOptions(options)
@@ -432,6 +458,11 @@ func (s *composeService) getCreateConfigs(ctx context.Context,
 		dnsIPs = append(dnsIPs, dnsIP)
 	}
 
+	// Same ordering requirement as ToMobyEnv: AsList's map iteration order
+	// is random, and this ends up in the job spec hash.
+	extraHosts := service.ExtraHosts.AsList(":")
+	slices.Sort(extraHosts)
+
 	hostConfig := container.HostConfig{
 		AutoRemove:     options.AutoRemove,
 		Annotations:    service.Annotations,
@@ -454,7 +485,7 @@ func (s *composeService) getCreateConfigs(ctx context.Context,
 		DNS:            dnsIPs,
 		DNSSearch:      service.DNSSearch,
 		DNSOptions:     service.DNSOpts,
-		ExtraHosts:     service.ExtraHosts.AsList(":"),
+		ExtraHosts:     extraHosts,
 		SecurityOpt:    securityOpts,
 		StorageOpt:     service.StorageOpt,
 		UsernsMode:     container.UsernsMode(service.UserNSMode),
@@ -881,6 +912,11 @@ func toUlimits(m map[string]*types.UlimitsConfig) []*container.Ulimit {
 			Soft: int64(soft),
 		})
 	}
+	// Same ordering requirement as ToMobyEnv: m is a map, so iteration
+	// order is random, and this ends up in the job spec hash.
+	slices.SortFunc(ulimits, func(a, b *container.Ulimit) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	return ulimits
 }
 
@@ -1163,9 +1199,29 @@ func volumeRequiresMountAPI(vol *types.ServiceVolumeVolume) bool {
 	}
 }
 
+// serviceImageVolumes returns the volumes declared by the service image. The
+// image is inspected only when one of the given mounts can inherit a volume.
+func (s *composeService) serviceImageVolumes(ctx context.Context, p types.Project, service types.ServiceConfig, mounts []container.MountPoint) (map[string]struct{}, error) {
+	if !slices.ContainsFunc(mounts, func(m container.MountPoint) bool { return m.Type != "tmpfs" }) {
+		return nil, nil
+	}
+	img, err := s.apiClient().ImageInspect(ctx, api.GetImageNameOrDefault(service, p.Name))
+	if err != nil {
+		return nil, err
+	}
+	if img.Config == nil {
+		return nil, nil
+	}
+	return img.Config.Volumes, nil
+}
+
 func (s *composeService) buildContainerMountOptions(ctx context.Context, p types.Project, service types.ServiceConfig, inherit *container.Summary) ([]mount.Mount, error) {
 	mounts := map[string]mount.Mount{}
 	if inherit != nil {
+		imageVolumes, err := s.serviceImageVolumes(ctx, p, service, inherit.Mounts)
+		if err != nil {
+			return nil, err
+		}
 		for _, m := range inherit.Mounts {
 			if m.Type == "tmpfs" {
 				continue
@@ -1175,20 +1231,13 @@ func (s *composeService) buildContainerMountOptions(ctx context.Context, p types
 				src = m.Name
 			}
 
-			img, err := s.apiClient().ImageInspect(ctx, api.GetImageNameOrDefault(service, p.Name))
-			if err != nil {
-				return nil, err
-			}
-
-			if img.Config != nil {
-				if _, ok := img.Config.Volumes[m.Destination]; ok {
-					// inherit previous container's anonymous volume
-					mounts[m.Destination] = mount.Mount{
-						Type:     m.Type,
-						Source:   src,
-						Target:   m.Destination,
-						ReadOnly: !m.RW,
-					}
+			if _, ok := imageVolumes[m.Destination]; ok {
+				// inherit previous container's anonymous volume
+				mounts[m.Destination] = mount.Mount{
+					Type:     m.Type,
+					Source:   src,
+					Target:   m.Destination,
+					ReadOnly: !m.RW,
 				}
 			}
 			volumes := []types.ServiceVolumeConfig{}
@@ -1218,6 +1267,12 @@ func (s *composeService) buildContainerMountOptions(ctx context.Context, p types
 	for _, v := range mounts {
 		values = append(values, v)
 	}
+	// Same ordering requirement as ToMobyEnv: mounts is keyed by target
+	// path, so iteration order is random, and this ends up in the job
+	// spec hash.
+	slices.SortFunc(values, func(a, b mount.Mount) int {
+		return strings.Compare(a.Target, b.Target)
+	})
 	return values, nil
 }
 
@@ -1472,6 +1527,7 @@ func buildBindOption(bind *types.ServiceVolumeBind) *mount.BindOptions {
 // config-hash. It is executed as a plan operation (OpCreateNetwork); resolution
 // of external networks lives in resolveExternalNetwork, and reuse of legacy
 // name-matched networks is decided by the reconciler from the observed state.
+// It reports no progress: the plan executor does, on the row of the network.
 func (s *composeService) createNetwork(ctx context.Context, n *types.NetworkConfig) error {
 	var ipam *network.IPAM
 	if n.Ipam.Driver != "" || len(n.Ipam.Config) > 0 || len(n.Ipam.Options) > 0 {
@@ -1505,22 +1561,16 @@ func (s *composeService) createNetwork(ctx context.Context, n *types.NetworkConf
 		EnableIPv4: n.EnableIPv4,
 	}
 
-	networkEventName := "Network " + n.Name
-	s.events.On(progress.Creating(networkEventName))
-
 	if _, err := s.apiClient().NetworkCreate(ctx, n.Name, networkCreateOptions); err != nil {
 		// A concurrent `docker compose up|run` may have created the same network
 		// between the observed-state snapshot and now. Treat the resulting
 		// conflict as success rather than failing hard: the network we wanted
 		// exists.
 		if errdefs.IsConflict(err) {
-			s.events.On(progress.Created(networkEventName))
 			return nil
 		}
-		s.events.On(progress.Error(networkEventName, err.Error()))
 		return fmt.Errorf("failed to create network %s: %w", n.Name, err)
 	}
-	s.events.On(progress.Created(networkEventName))
 	return nil
 }
 
@@ -1575,9 +1625,9 @@ func (s *composeService) resolveExternalNetwork(ctx context.Context, n *types.Ne
 	}
 }
 
+// createVolume creates the given volume with its compose labels and config-hash.
+// Like createNetwork it reports no progress: the plan executor does.
 func (s *composeService) createVolume(ctx context.Context, volume types.VolumeConfig) error {
-	eventName := "Volume " + volume.Name
-	s.events.On(progress.Creating(eventName))
 	hash, err := confighash.VolumeHash(volume)
 	if err != nil {
 		return err
@@ -1589,12 +1639,7 @@ func (s *composeService) createVolume(ctx context.Context, volume types.VolumeCo
 		Driver:     volume.Driver,
 		DriverOpts: volume.DriverOpts,
 	})
-	if err != nil {
-		s.events.On(progress.Error(eventName, err.Error()))
-		return err
-	}
-	s.events.On(progress.Created(eventName))
-	return nil
+	return err
 }
 
 func parseIPAMPool(pool *types.IPAMPool) (network.IPAMConfig, error) {

@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +36,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/docker/compose/v5/internal/concurrency"
+	"github.com/docker/compose/v5/internal/depgraph"
 	"github.com/docker/compose/v5/internal/naming"
 	"github.com/docker/compose/v5/internal/progress"
 	"github.com/docker/compose/v5/pkg/api"
@@ -62,8 +65,8 @@ func (s *composeService) Down(ctx context.Context, projectName string, options a
 func (s *composeService) down(ctx context.Context, projectName string, options api.DownOptions) error {
 	// validate before touching anything: failing on a bad image prune mode
 	// after containers are already removed would leave the teardown half done
-	if !options.Images.Valid() {
-		return fmt.Errorf("invalid image prune mode %q: legal values are %q, %q", options.Images, api.ImagePruneLocal, api.ImagePruneAll)
+	if err := options.Validate(); err != nil {
+		return err
 	}
 
 	resourceToRemove := false
@@ -89,6 +92,7 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 	if err != nil {
 		return err
 	}
+	s.loadJobsToRemove(ctx, project, projectName, options)
 
 	// keep only the requested services that exist in the model
 	var services []string
@@ -111,6 +115,14 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 
 	options.Services = services
 
+	var imageProject *types.Project
+	if options.Images != api.ImagePruneNone {
+		imageProject, err = project.WithSelectedServices(options.Services, types.IncludeDependents)
+		if err != nil {
+			return err
+		}
+	}
+
 	if len(containers) > 0 {
 		resourceToRemove = true
 	}
@@ -119,9 +131,16 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 	// for why a per-service limiter alone isn't enough.
 	limiter := concurrency.NewLimiter(s.maxConcurrency)
 
-	err = InReverseDependencyOrder(ctx, project, func(c context.Context, service string) error {
+	var (
+		tornDownMu sync.Mutex
+		tornDown   []string
+	)
+	err = depgraph.InReverseDependencyOrder(ctx, project, func(c context.Context, service string) error {
+		tornDownMu.Lock()
+		tornDown = append(tornDown, service)
+		tornDownMu.Unlock()
 		return s.downService(ctx, project, containers, options, service, limiter)
-	}, WithRootNodesAndDown(options.Services))
+	}, depgraph.WithRootNodesAndDown(options.Services))
 	if err != nil {
 		return err
 	}
@@ -140,13 +159,19 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 
 	ops := s.ensureNetworksDown(ctx, project, limiter)
 	ops = append(ops, s.ensureRelayLinkNetworksDown(ctx, project, limiter)...)
+	// unlike a network, which stays while a container still uses it, nothing
+	// keeps a job that a partial down must leave alone
+	if len(options.Services) == 0 {
+		ops = append(ops, s.ensureJobsDown(ctx, project)...)
+	}
 
-	if options.Images != api.ImagePruneNone {
-		ops = append(ops, s.ensureImagesDown(ctx, project, options, limiter)...)
+	if imageProject != nil {
+		ops = append(ops, s.ensureImagesDown(ctx, imageProject, options, limiter)...)
 	}
 
 	if options.Volumes {
-		ops = append(ops, s.ensureVolumesDown(ctx, project, limiter)...)
+		scoped := len(options.Services) > 0
+		ops = append(ops, s.ensureVolumesDown(ctx, project, scoped, tornDown, limiter)...)
 	}
 
 	if !resourceToRemove && len(ops) == 0 {
@@ -167,10 +192,18 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 	return eg.Wait()
 }
 
-func (s *composeService) ensureVolumesDown(ctx context.Context, project *types.Project, limiter *semaphore.Weighted) []downOp {
+// A scoped down, run with services given, keeps a volume that a service other
+// than the ones it tore down uses: the engine refuses to remove it only while a
+// container holds it. scoped is explicit rather than inferred from services, so
+// that a scoped down with no service torn down keeps every volume in use instead
+// of removing them all.
+func (s *composeService) ensureVolumesDown(ctx context.Context, project *types.Project, scoped bool, services []string, limiter *semaphore.Weighted) []downOp {
 	var ops []downOp
-	for _, vol := range project.Volumes {
+	for key, vol := range project.Volumes {
 		if vol.External {
+			continue
+		}
+		if scoped && usedByOtherServices(project, key, services) {
 			continue
 		}
 		volumeName := vol.Name
@@ -180,6 +213,19 @@ func (s *composeService) ensureVolumesDown(ctx context.Context, project *types.P
 	}
 
 	return ops
+}
+
+// usedByOtherServices tells whether a service outside the given ones uses the volume.
+func usedByOtherServices(project *types.Project, volumeKey string, services []string) bool {
+	all := make(types.Services, len(project.Services)+len(project.DisabledServices))
+	maps.Copy(all, project.DisabledServices)
+	maps.Copy(all, project.Services)
+	for _, consumer := range volumeConsumers(all, volumeKey) {
+		if !slices.Contains(services, consumer) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *composeService) ensureImagesDown(ctx context.Context, project *types.Project, options api.DownOptions, limiter *semaphore.Weighted) []downOp {
@@ -194,9 +240,9 @@ func (s *composeService) ensureImagesDown(ctx context.Context, project *types.Pr
 			return s.removeTaggedImagesOp(ctx, project, pruneOpts, limiter)
 		})
 
-		// a dangling image from a service no longer in the project must be
-		// spared unless RemoveOrphans is set, same as that service's tagged
-		// image is (imageBelongsToKnownService is ImagesToPrune's own check).
+		// Apply the same rules to dangling and tagged images: keep images
+		// of declared services outside the teardown set and keep orphan
+		// images unless RemoveOrphans is set.
 		keep := func(img image.Summary) bool {
 			return !imageBelongsToKnownService(project, options.RemoveOrphans, img)
 		}
@@ -449,20 +495,12 @@ func (s *composeService) stopContainer(ctx context.Context, service *types.Servi
 	eventName := getContainerProgressName(ctr)
 	s.events.On(progress.New(eventName, api.Working, api.StatusStopping))
 
-	if service != nil && !isRelayContainer(ctr) {
-		for _, hook := range service.PreStop {
-			err := s.runHook(ctx, ctr, *service, hook, listener)
-			if err != nil {
-				// Ignore errors indicating that some containers were already stopped or removed.
-				if errdefs.IsNotFound(err) || errdefs.IsConflict(err) {
-					return nil
-				}
-				return err
-			}
-		}
+	gone, err := s.runPreStopHooks(ctx, ctr, service, listener)
+	if err != nil || gone {
+		return err
 	}
 
-	_, err := s.apiClient().ContainerStop(ctx, ctr.ID, client.ContainerStopOptions{
+	_, err = s.apiClient().ContainerStop(ctx, ctr.ID, client.ContainerStopOptions{
 		Timeout: utils.DurationSecondToInt(timeout),
 	})
 	if err != nil {

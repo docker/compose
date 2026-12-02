@@ -114,7 +114,7 @@ func expectEventStream(apiClient *mocks.MockAPIClient, initial []container.Summa
 
 func TestMonitorStartLifecycle(t *testing.T) {
 	apiClient := mocks.NewMockAPIClient(gomock.NewController(t))
-	m := logstream.NewMonitor(apiClient, "p")
+	m := logstream.NewMonitor(apiClient, apiClient, "p")
 	got := recordEvents(m)
 
 	messages, _ := expectEventStream(apiClient, []container.Summary{
@@ -165,7 +165,7 @@ func TestMonitorStartLifecycle(t *testing.T) {
 
 func TestMonitorStartServiceFilter(t *testing.T) {
 	apiClient := mocks.NewMockAPIClient(gomock.NewController(t))
-	m := logstream.NewMonitor(apiClient, "p")
+	m := logstream.NewMonitor(apiClient, apiClient, "p")
 	m.WithServices([]string{"web"})
 	got := recordEvents(m)
 
@@ -191,7 +191,7 @@ func TestMonitorStartServiceFilter(t *testing.T) {
 
 func TestMonitorStartNoContainers(t *testing.T) {
 	apiClient := mocks.NewMockAPIClient(gomock.NewController(t))
-	m := logstream.NewMonitor(apiClient, "p")
+	m := logstream.NewMonitor(apiClient, apiClient, "p")
 
 	expectEventStream(apiClient, nil, 1)
 
@@ -201,7 +201,7 @@ func TestMonitorStartNoContainers(t *testing.T) {
 
 func TestMonitorStartEventsError(t *testing.T) {
 	apiClient := mocks.NewMockAPIClient(gomock.NewController(t))
-	m := logstream.NewMonitor(apiClient, "p")
+	m := logstream.NewMonitor(apiClient, apiClient, "p")
 
 	_, errs := expectEventStream(apiClient, []container.Summary{
 		{ID: "c1", Labels: map[string]string{api.ServiceLabel: "db"}},
@@ -216,7 +216,7 @@ func TestMonitorStartEventsError(t *testing.T) {
 
 func TestMonitorStartContextCancelled(t *testing.T) {
 	apiClient := mocks.NewMockAPIClient(gomock.NewController(t))
-	m := logstream.NewMonitor(apiClient, "p")
+	m := logstream.NewMonitor(apiClient, apiClient, "p")
 
 	expectEventStream(apiClient, []container.Summary{
 		{ID: "c1", Labels: map[string]string{api.ServiceLabel: "db"}},
@@ -231,7 +231,7 @@ func TestMonitorStartContextCancelled(t *testing.T) {
 
 func TestMonitorStartBadExitCode(t *testing.T) {
 	apiClient := mocks.NewMockAPIClient(gomock.NewController(t))
-	m := logstream.NewMonitor(apiClient, "p")
+	m := logstream.NewMonitor(apiClient, apiClient, "p")
 
 	messages, _ := expectEventStream(apiClient, []container.Summary{
 		{ID: "c1", Labels: map[string]string{api.ServiceLabel: "db"}},
@@ -267,6 +267,14 @@ func monitorDieEvent(exitCode int) events.Message {
 // goroutine-leak guard and the standard initial ContainerList expectation.
 func newMonitorTestFixture(t *testing.T) (*logstream.Monitor, *mocks.MockAPIClient) {
 	t.Helper()
+	return newMonitorTestFixtureListing(t, []container.Summary{testContainer("service1", "123", false)}, nil)
+}
+
+// newMonitorTestFixtureListing is newMonitorTestFixture for given containers
+// in the initial listing, whose request it records in listed when it is not
+// nil.
+func newMonitorTestFixtureListing(t *testing.T, initial []container.Summary, listed *client.ContainerListOptions) (*logstream.Monitor, *mocks.MockAPIClient) {
+	t.Helper()
 	ignoreExisting := goleak.IgnoreCurrent()
 	t.Cleanup(func() {
 		goleak.VerifyNone(t, ignoreExisting)
@@ -277,9 +285,14 @@ func newMonitorTestFixture(t *testing.T) (*logstream.Monitor, *mocks.MockAPIClie
 
 	expectNowAsDaemonTime(apiMock)
 	apiMock.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
-		Return(client.ContainerListResult{Items: []container.Summary{testContainer("service1", "123", false)}}, nil)
+		DoAndReturn(func(_ context.Context, opts client.ContainerListOptions) (client.ContainerListResult, error) {
+			if listed != nil {
+				*listed = opts
+			}
+			return client.ContainerListResult{Items: initial}, nil
+		})
 
-	m := logstream.NewMonitor(apiMock, strings.ToLower(testProject))
+	m := logstream.NewMonitor(apiMock, apiMock, strings.ToLower(testProject))
 	return m, apiMock
 }
 
@@ -473,7 +486,7 @@ func TestMonitorStopBeforeDiePreservesExitCode(t *testing.T) {
 // entry's effect on target's following start event be observed.
 func TestMonitorDieClearsStaleRestartingEntry(t *testing.T) {
 	apiClient := mocks.NewMockAPIClient(gomock.NewController(t))
-	m := logstream.NewMonitor(apiClient, "p")
+	m := logstream.NewMonitor(apiClient, apiClient, "p")
 	got := recordEvents(m)
 
 	messages, _ := expectEventStream(apiClient, []container.Summary{
@@ -640,7 +653,7 @@ func monitorWithEventLog(t *testing.T, listed []container.Summary, during func(*
 		DoAndReturn(func(_ context.Context, opts client.EventsListOptions) client.EventsResult {
 			return log.subscribe(t, opts, live...)
 		})
-	return logstream.NewMonitor(apiClient, "p"), apiClient, log
+	return logstream.NewMonitor(apiClient, apiClient, "p"), apiClient, log
 }
 
 // startWithin runs the monitor and fails the test when it doesn't terminate
@@ -876,7 +889,7 @@ func TestMonitorStartFailsWithoutDaemonTime(t *testing.T) {
 			apiClient := mocks.NewMockAPIClient(gomock.NewController(t))
 			apiClient.EXPECT().Info(gomock.Any(), gomock.Any()).Return(
 				client.SystemInfoResult{Info: system.Info{SystemTime: tt.systemTime}}, nil)
-			m := logstream.NewMonitor(apiClient, "p")
+			m := logstream.NewMonitor(apiClient, apiClient, "p")
 
 			err := m.Start(t.Context())
 
@@ -930,7 +943,7 @@ func TestMonitorStartWithoutInfoSubscribesLive(t *testing.T) {
 func TestMonitorStartCanceledBeforeDaemonTime(t *testing.T) {
 	apiClient := mocks.NewMockAPIClient(gomock.NewController(t))
 	apiClient.EXPECT().Info(gomock.Any(), gomock.Any()).Return(client.SystemInfoResult{}, context.Canceled)
-	m := logstream.NewMonitor(apiClient, "p")
+	m := logstream.NewMonitor(apiClient, apiClient, "p")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
@@ -953,4 +966,71 @@ func TestMonitorReadDaemonTimeOnce(t *testing.T) {
 	startWithin(t, m)
 
 	assert.DeepEqual(t, log.since, []string{"981153306.789012345"})
+}
+
+// TestMonitorFollowsTheContainersOfTheApplicationOnly pins which containers
+// the monitor follows: the project's containers that are not one-off, and, in
+// the initial listing, that carry a config hash, running or not. The hook
+// runners of pre_start carry none: a runner's exit is not the end of the
+// application.
+func TestMonitorFollowsTheContainersOfTheApplicationOnly(t *testing.T) {
+	var listed client.ContainerListOptions
+	m, apiMock := newMonitorTestFixtureListing(t, []container.Summary{testContainer("service1", "123", false)}, &listed)
+	var subscribed client.EventsListOptions
+	messages := make(chan events.Message, 1)
+	messages <- monitorEvent(events.ActionDestroy)
+	apiMock.EXPECT().Events(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, opts client.EventsListOptions) client.EventsResult {
+			subscribed = opts
+			return client.EventsResult{Messages: messages, Err: make(chan error)}
+		})
+
+	_, err := runMonitor(t, m)
+
+	assert.NilError(t, err)
+	project := naming.LabelFilter(api.ProjectLabel, strings.ToLower(testProject))
+	assert.Assert(t, listed.All, "stopped containers are part of the application")
+	labels := listed.Filters["label"]
+	assert.Assert(t, labels[project], "listing filters: %v", listed.Filters)
+	assert.Assert(t, labels[oneOffFilter(false)], "one-off containers are not part of the application: %v", listed.Filters)
+	assert.Assert(t, labels[api.ConfigHashLabel], "a container without a config hash (a hook runner) is not: %v", listed.Filters)
+	labels = subscribed.Filters["label"]
+	assert.Assert(t, subscribed.Filters["type"]["container"], "events filters: %v", subscribed.Filters)
+	assert.Assert(t, labels[project], "events filters: %v", subscribed.Filters)
+	assert.Assert(t, labels[oneOffFilter(false)], "the events of one-off containers are not wanted: %v", subscribed.Filters)
+}
+
+// TestMonitorDoesNotWaitForARelay pins that the relay container a provider
+// service may leave in the project -- it never terminates on its own -- is not
+// part of the application the monitor follows, whether it is there at the
+// start or created later: the monitor ends with the application's own
+// containers, instead of waiting forever for the relay.
+func TestMonitorDoesNotWaitForARelay(t *testing.T) {
+	relayLabels := func() map[string]string {
+		labels := containerLabels("provider", false)
+		labels[api.RelayLabel] = "relay-identity"
+		return labels
+	}
+
+	t.Run("already there at the start", func(t *testing.T) {
+		relay := container.Summary{ID: "relay", Labels: relayLabels()}
+		m, apiMock := newMonitorTestFixtureListing(t, []container.Summary{testContainer("service1", "123", false), relay}, nil)
+		expectEvents(apiMock, monitorEvent(events.ActionDestroy))
+
+		_, err := runMonitor(t, m)
+
+		assert.NilError(t, err)
+	})
+
+	t.Run("created while the application runs", func(t *testing.T) {
+		m, apiMock := newMonitorTestFixture(t)
+		relayLabels := map[string]string{api.RelayLabel: "relay-identity"}
+		relayCreated := containerMessage(events.ActionCreate, "relay", "testproject-provider-1", "provider", relayLabels)
+		relayStarted := containerMessage(events.ActionStart, "relay", "testproject-provider-1", "provider", relayLabels)
+		expectEvents(apiMock, relayCreated, relayStarted, monitorEvent(events.ActionDestroy))
+
+		_, err := runMonitor(t, m)
+
+		assert.NilError(t, err)
+	})
 }
