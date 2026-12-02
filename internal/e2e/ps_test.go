@@ -157,3 +157,20 @@ func TestPsHonorsPsFormat(t *testing.T) {
 			OutputContains("NAME"),
 			OutputNotContains("IMAGE"))
 }
+
+// #14575: ps takes the health of a container from the list, where the engine
+// reports "none" without a healthcheck, and only inspects a container for its
+// exit code. What ps prints must not depend on which of the two it reads.
+func TestPsReportsHealthAndExitCode(t *testing.T) {
+	NewScenario(t, "ps must report the health of running containers and the exit code of exited ones").
+		Step("one service gets healthy, one has no healthcheck and one fails",
+			ComposeCmd("up", "-d"),
+			Eventually(ServiceHealthy("checked"), 20*time.Second),
+			Eventually(ServiceState("unchecked", "running"), 10*time.Second),
+			Eventually(ServiceState("failed", "exited"), 10*time.Second)).
+		Step("ps reports an empty health without a healthcheck, and the exit code of the failed service",
+			ComposeCmd("ps", "--all", "--format", "{{.Service}} health={{.Health}} exit={{.ExitCode}}"),
+			StdoutContains("checked health=healthy exit=0\n"),
+			StdoutContains("unchecked health= exit=0\n"),
+			StdoutContains("failed health= exit=3\n"))
+}

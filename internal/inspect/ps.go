@@ -56,14 +56,12 @@ func (s *Service) Ps(ctx context.Context, projectName string, options api.PsOpti
 	return summary, eg.Wait()
 }
 
-// containerSummary builds the api summary for a container, inspecting it to
-// retrieve its health and exit code
+// containerSummary builds the api summary for a container
 func (s *Service) containerSummary(ctx context.Context, ctr container.Summary) (api.ContainerSummary, error) {
-	inspect, err := s.backend.ContainerAPI().ContainerInspect(ctx, ctr.ID, client.ContainerInspectOptions{})
+	health, exitCode, err := s.healthAndExitCode(ctx, ctr)
 	if err != nil {
 		return api.ContainerSummary{}, err
 	}
-	health, exitCode := containerHealthAndExitCode(inspect)
 	mounts, localVolumes := containerMounts(ctr)
 	return api.ContainerSummary{
 		ID:           ctr.ID,
@@ -106,6 +104,31 @@ func containerPublishers(ctr container.Summary) []api.PortPublisher {
 		}
 	}
 	return publishers
+}
+
+// healthAndExitCode returns the health of a running container and the exit code
+// of an exited one. It inspects the container only for what the list lacks: the
+// exit code, and the health when the API version is older than 1.52.
+func (s *Service) healthAndExitCode(ctx context.Context, ctr container.Summary) (container.HealthStatus, int, error) {
+	exited := ctr.State == container.StateExited || ctr.State == container.StateDead
+	if ctr.Health != nil && !exited {
+		return listedHealth(ctr), 0, nil
+	}
+	inspect, err := s.backend.ContainerAPI().ContainerInspect(ctx, ctr.ID, client.ContainerInspectOptions{})
+	if err != nil {
+		return "", 0, err
+	}
+	health, exitCode := containerHealthAndExitCode(inspect)
+	return health, exitCode, nil
+}
+
+// listedHealth returns the health the list reports for a running container,
+// empty without a healthcheck, as an inspect has no health to report then.
+func listedHealth(ctr container.Summary) container.HealthStatus {
+	if ctr.State != container.StateRunning || ctr.Health.Status == container.NoHealthcheck {
+		return ""
+	}
+	return ctr.Health.Status
 }
 
 func containerHealthAndExitCode(inspect client.ContainerInspectResult) (container.HealthStatus, int) {
