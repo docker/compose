@@ -1,0 +1,15 @@
+services:
+  checked:
+    image: alpine
+    init: true
+    command: sleep infinity
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 1s
+  unchecked:
+    image: alpine
+    init: true
+    command: sleep infinity
+  failed:
+    image: alpine
+    command: sh -c "exit 3"

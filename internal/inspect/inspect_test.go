@@ -98,6 +98,80 @@ func TestPsKeepsTheRequestedServices(t *testing.T) {
 	assert.Equal(t, got[0].ID, "db1")
 }
 
+// TestPsInspectsOnlyWhatTheListLacks: the list has no exit code, and no health
+// before API 1.52.
+func TestPsInspectsOnlyWhatTheListLacks(t *testing.T) {
+	testCases := []struct {
+		name       string
+		state      container.ContainerState
+		health     *container.HealthSummary
+		inspected  *container.State
+		wantHealth container.HealthStatus
+		wantExit   int
+	}{
+		{
+			name:       "running with a healthcheck",
+			state:      container.StateRunning,
+			health:     &container.HealthSummary{Status: container.Healthy},
+			wantHealth: container.Healthy,
+		},
+		{
+			name:   "running without a healthcheck",
+			state:  container.StateRunning,
+			health: &container.HealthSummary{Status: container.NoHealthcheck},
+		},
+		{
+			name:   "paused, its health is not reported",
+			state:  container.StatePaused,
+			health: &container.HealthSummary{Status: container.Unhealthy},
+		},
+		{
+			name:   "created",
+			state:  container.StateCreated,
+			health: &container.HealthSummary{Status: container.NoHealthcheck},
+		},
+		{
+			name:      "exited",
+			state:     container.StateExited,
+			health:    &container.HealthSummary{Status: container.Unhealthy},
+			inspected: &container.State{Status: container.StateExited, ExitCode: 3},
+			wantExit:  3,
+		},
+		{
+			name:      "dead",
+			state:     container.StateDead,
+			health:    &container.HealthSummary{Status: container.NoHealthcheck},
+			inspected: &container.State{Status: container.StateDead, ExitCode: 137},
+			wantExit:  137,
+		},
+		{
+			name:       "running, no health in the list",
+			state:      container.StateRunning,
+			inspected:  &container.State{Status: container.StateRunning, Health: &container.Health{Status: container.Starting}},
+			wantHealth: container.Starting,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			apiClient := mocks.NewMockAPIClient(gomock.NewController(t))
+			if tc.inspected != nil {
+				apiClient.EXPECT().ContainerInspect(gomock.Any(), "web1", gomock.Any()).
+					Return(client.ContainerInspectResult{Container: container.InspectResponse{State: tc.inspected}}, nil)
+			}
+			web := summary("web", "web1")
+			web.State, web.Health = tc.state, tc.health
+			backend := &fakeBackend{apiClient: apiClient, listed: []container.Summary{web}}
+
+			got, err := New(backend).Ps(t.Context(), "proj", api.PsOptions{All: true})
+
+			assert.NilError(t, err)
+			assert.Equal(t, len(got), 1)
+			assert.Equal(t, got[0].Health, tc.wantHealth)
+			assert.Equal(t, got[0].ExitCode, tc.wantExit)
+		})
+	}
+}
+
 func TestPortsAsksForTheReplica(t *testing.T) {
 	backend := &fakeBackend{listed: []container.Summary{summary("web", "web2")}}
 
