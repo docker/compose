@@ -293,3 +293,14 @@ func TestPlanRestart_DependencyWithoutContainer(t *testing.T) {
 [] -> #1 service:web:1, RestartContainer, restart requested [restart:web:1] {start}
 `)+"\n")
 }
+
+// A container removed since it was listed has nothing left to restart: the restart tolerates it.
+func TestPlanRestart_ToleratesAGoneContainer(t *testing.T) {
+	project := &types.Project{Name: "myproject", Services: types.Services{"db": {Name: "db"}}}
+
+	plan, err := reconcile(t.Context(), project, observedRunning("db"), restartScopeOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, len(plan.Nodes), 1)
+	assert.Assert(t, plan.Nodes[0].Operation.IgnoreGone)
+}

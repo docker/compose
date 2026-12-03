@@ -1868,7 +1868,7 @@ func (r *reconciler) planServiceTeardown(graph *depgraph.Graph, service types.Se
 			Cause:      cause,
 			Container:  &oc.Summary,
 			Timeout:    r.options.Timeout,
-			IgnoreGone: remove,
+			IgnoreGone: true,
 		}, after...)
 		if remove {
 			end = r.planRemove(planning.Operation{
@@ -2008,6 +2008,7 @@ func (r *reconciler) planRestartContainer(service types.ServiceConfig, oc *obser
 		Cause:      "restart requested",
 		Container:  &oc.Summary,
 		Timeout:    r.options.Timeout,
+		IgnoreGone: true,
 	}, group, prev...)
 	restart.Phase = planning.PhaseStart
 
