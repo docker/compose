@@ -1,0 +1,13 @@
+services:
+  web:
+    image: ${IMAGE}
+    init: true
+    command: sleep infinity
+    volumes:
+      - data:/data
+  done:
+    image: ${IMAGE}
+    command: "true"
+
+volumes:
+  data:
