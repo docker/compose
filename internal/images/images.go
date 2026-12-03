@@ -14,9 +14,10 @@
    limitations under the License.
 */
 
-// Package images implements the operations on the images of a project: listing
-// the images its containers run, working out the identity of a local image, and
-// removing the images `down` and `watch` leave behind.
+// Package images implements the operations on the images of a project: pulling
+// and pushing them, listing the images its containers run, working out the
+// identity of a local image, and removing the images `down` and `watch` leave
+// behind.
 package images
 
 import (
@@ -26,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
 	"github.com/distribution/reference"
@@ -39,6 +41,7 @@ import (
 
 	"github.com/docker/compose/v5/internal/concurrency"
 	"github.com/docker/compose/v5/internal/naming"
+	"github.com/docker/compose/v5/internal/registry"
 	"github.com/docker/compose/v5/pkg/api"
 )
 
@@ -72,6 +75,19 @@ type Backend interface {
 	// benign "still in use" or "already gone", shared with the removal of the
 	// other resources of a project so the two agree on what is tolerable.
 	ClassifyRemovalError(err error) (stillInUse, alreadyGone bool)
+	// Events receives the progress of the pulls and the pushes.
+	Events() api.EventProcessor
+	// DryRun reports that nothing must be changed on the engine.
+	DryRun() bool
+	// AuthProvider gives the registry credentials of a pull or a push.
+	AuthProvider() registry.AuthProvider
+	// LocalImages summarizes the images of project that are local, which the
+	// pull policies are applied to.
+	LocalImages(ctx context.Context, project *types.Project) (map[string]api.ImageSummary, error)
+	// EnsureProviderImages gives the provider-backed services of project their
+	// turn in a pull: each provider ensures its runtime holds the latest version
+	// of what it serves.
+	EnsureProviderImages(ctx context.Context, project *types.Project) error
 }
 
 // Service runs the image operations on a Backend.

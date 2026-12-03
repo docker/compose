@@ -18,13 +18,16 @@ package images
 
 import (
 	"context"
+	"maps"
 	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
+	"github.com/docker/cli/cli/config/configfile"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/client"
@@ -33,6 +36,8 @@ import (
 	"gotest.tools/v3/assert"
 
 	"github.com/docker/compose/v5/internal/naming"
+	"github.com/docker/compose/v5/internal/progress"
+	"github.com/docker/compose/v5/internal/registry"
 	compose "github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/compose/v5/pkg/mocks"
 )
@@ -42,19 +47,43 @@ const testProject = "testProject"
 // fakeBackend serves the API client it is given, and the API version a daemon
 // of that version would have negotiated.
 type fakeBackend struct {
-	apiClient client.APIClient
-	version   string
+	apiClient      client.APIClient
+	version        string
+	events         compose.EventProcessor
+	dryRun         bool
+	maxConcurrency int
+	// local is what LocalImages reports as already in the engine.
+	local map[string]compose.ImageSummary
 }
 
 func (f *fakeBackend) ImageAPI() client.ImageAPIClient         { return f.apiClient }
 func (f *fakeBackend) ContainerAPI() client.ContainerAPIClient { return f.apiClient }
-func (f *fakeBackend) MaxConcurrency() int                     { return 0 }
+func (f *fakeBackend) MaxConcurrency() int                     { return f.maxConcurrency }
 
 func (f *fakeBackend) RuntimeAPIVersion(context.Context) (string, error) { return f.version, nil }
 
 func (f *fakeBackend) ClassifyRemovalError(err error) (stillInUse, alreadyGone bool) {
 	return errdefs.IsConflict(err), errdefs.IsNotFound(err)
 }
+
+func (f *fakeBackend) Events() compose.EventProcessor {
+	if f.events == nil {
+		return progress.Noop{}
+	}
+	return f.events
+}
+
+func (f *fakeBackend) DryRun() bool { return f.dryRun }
+
+// AuthProvider is a loaded config file: unlike the zero one it initializes its
+// auth configs once, which concurrent pulls and pushes would otherwise race on.
+func (f *fakeBackend) AuthProvider() registry.AuthProvider { return configfile.New("") }
+
+func (f *fakeBackend) LocalImages(context.Context, *types.Project) (map[string]compose.ImageSummary, error) {
+	return maps.Clone(f.local), nil
+}
+
+func (f *fakeBackend) EnsureProviderImages(context.Context, *types.Project) error { return nil }
 
 func newTestService(t *testing.T, mockCtrl *gomock.Controller, apiVersion string) (*mocks.MockAPIClient, *Service) {
 	t.Helper()
