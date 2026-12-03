@@ -265,7 +265,7 @@ func TestScaleDownRunsTheHooksOfTheReplicaThatGoesThenStopsAndRemovesIt(t *testi
 	web := hookedWebService()
 	project := &types.Project{Name: "prj", Services: types.Services{"web": web}}
 	replicas := runningReplicas(t, web, 2)
-	observed := observedOf("prj", map[string][]ObservedContainer{"web": replicas})
+	observed := observedOf("prj", map[string][]observedContainer{"web": replicas})
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
 	assert.NilError(t, err)

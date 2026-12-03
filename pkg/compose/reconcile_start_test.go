@@ -36,18 +36,18 @@ func startScopeOptions(scope ReconcileScope) ReconcileOptions {
 	return options
 }
 
-func emptyObserved() *ObservedState {
-	return &ObservedState{
+func emptyObserved() *observedState {
+	return &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{},
+		Containers:  map[string][]observedContainer{},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{},
 	}
 }
 
-func observedServiceContainer(service string, number int, state container.ContainerState, hash string) ObservedContainer {
+func observedServiceContainer(service string, number int, state container.ContainerState, hash string) observedContainer {
 	name := "myproject-" + service + "-" + strconv.Itoa(number)
-	return ObservedContainer{
+	return observedContainer{
 		ID:         name + "-id",
 		Name:       name,
 		State:      state,
@@ -182,7 +182,7 @@ func TestPlanStart_RunningReplicaGatesPreStart(t *testing.T) {
 	hash, err := serviceHashWithResolvedRefs(service, nil)
 	assert.NilError(t, err)
 	observed := emptyObserved()
-	observed.Containers["app"] = []ObservedContainer{
+	observed.Containers["app"] = []observedContainer{
 		observedServiceContainer("app", 1, container.StateRunning, hash),
 		observedServiceContainer("app", 2, container.StateExited, hash),
 	}
@@ -206,7 +206,7 @@ func TestPlanStart_RecreatedReplicaTargetsCreateNode(t *testing.T) {
 		Services: types.Services{"app": service},
 	}
 	observed := emptyObserved()
-	observed.Containers["app"] = []ObservedContainer{
+	observed.Containers["app"] = []observedContainer{
 		observedServiceContainer("app", 1, container.StateRunning, "stale-hash"),
 	}
 
@@ -250,7 +250,7 @@ func TestPlanStart_ExceptionalStateReplicaCountsAsRunning(t *testing.T) {
 	hash, err := serviceHashWithResolvedRefs(service, nil)
 	assert.NilError(t, err)
 	observed := emptyObserved()
-	observed.Containers["app"] = []ObservedContainer{
+	observed.Containers["app"] = []observedContainer{
 		observedServiceContainer("app", 1, container.StatePaused, hash),
 	}
 
@@ -286,7 +286,7 @@ func TestPlanStart_AllRunningStillWaitsOnConditions(t *testing.T) {
 	for _, svc := range []types.ServiceConfig{db, app, web} {
 		hash, err := serviceHashWithResolvedRefs(svc, nil)
 		assert.NilError(t, err)
-		observed.Containers[svc.Name] = []ObservedContainer{
+		observed.Containers[svc.Name] = []observedContainer{
 			observedServiceContainer(svc.Name, 1, container.StateRunning, hash),
 		}
 	}
@@ -328,7 +328,7 @@ func TestPlanStart_ScaleZeroIsStillVisited(t *testing.T) {
 	dbHash, err := serviceHashWithResolvedRefs(db, nil)
 	assert.NilError(t, err)
 	observed := emptyObserved()
-	observed.Containers["db"] = []ObservedContainer{observedServiceContainer("db", 1, container.StateRunning, dbHash)}
+	observed.Containers["db"] = []observedContainer{observedServiceContainer("db", 1, container.StateRunning, dbHash)}
 
 	// no container for the scale-zero service: its dependency wait is planned
 	// and nothing is an error; deploy.replicas: 0 plans nothing at all
@@ -351,7 +351,7 @@ func TestPlanStart_ScaleZeroIsStillVisited(t *testing.T) {
 	// scope Start also starts the replicas the scale-zero service still owns
 	appHash, err := serviceHashWithResolvedRefs(scaled, nil)
 	assert.NilError(t, err)
-	observed.Containers["app"] = []ObservedContainer{observedServiceContainer("app", 1, container.StateExited, appHash)}
+	observed.Containers["app"] = []observedContainer{observedServiceContainer("app", 1, container.StateExited, appHash)}
 	plan, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeStart), noPrompt)
 	assert.NilError(t, err)
 	var started []string
@@ -397,7 +397,7 @@ func TestPlanStart_NoContainerToStartIsProjectWide(t *testing.T) {
 
 	t.Run("sibling service has a container", func(t *testing.T) {
 		observed := emptyObserved()
-		observed.Containers["db"] = []ObservedContainer{observedServiceContainer("db", 1, container.StateExited, "")}
+		observed.Containers["db"] = []observedContainer{observedServiceContainer("db", 1, container.StateExited, "")}
 
 		plan, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeStart), noPrompt)
 		assert.NilError(t, err)
@@ -408,7 +408,7 @@ func TestPlanStart_NoContainerToStartIsProjectWide(t *testing.T) {
 
 	t.Run("dependency was never created", func(t *testing.T) {
 		observed := emptyObserved()
-		observed.Containers["web"] = []ObservedContainer{observedServiceContainer("web", 1, container.StateExited, "")}
+		observed.Containers["web"] = []observedContainer{observedServiceContainer("web", 1, container.StateExited, "")}
 
 		plan, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeStart), noPrompt)
 		assert.NilError(t, err)
@@ -417,7 +417,7 @@ func TestPlanStart_NoContainerToStartIsProjectWide(t *testing.T) {
 
 	t.Run("only an orphan container exists", func(t *testing.T) {
 		observed := emptyObserved()
-		observed.Orphans = []ObservedContainer{observedServiceContainer("old", 1, container.StateExited, "")}
+		observed.Orphans = []observedContainer{observedServiceContainer("old", 1, container.StateExited, "")}
 
 		_, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeStart), noPrompt)
 		assert.NilError(t, err)
@@ -434,7 +434,7 @@ func TestPlanStart_DeployReplicasZeroNeverStartsAnObservedContainer(t *testing.T
 		Services: types.Services{"app": app},
 	}
 	observed := emptyObserved()
-	observed.Containers["app"] = []ObservedContainer{observedServiceContainer("app", 1, container.StateExited, "")}
+	observed.Containers["app"] = []observedContainer{observedServiceContainer("app", 1, container.StateExited, "")}
 
 	plan, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeStart), noPrompt)
 	assert.NilError(t, err)
@@ -457,7 +457,7 @@ func TestPlanStart_OrdinaryPathSkipsPreStartWhenLowestIsRelay(t *testing.T) {
 	relay := observedServiceContainer("db", 1, container.StateExited, "")
 	relay.Summary.Labels[api.RelayLabel] = "relay-abc123"
 	observed := emptyObserved()
-	observed.Containers["db"] = []ObservedContainer{relay}
+	observed.Containers["db"] = []observedContainer{relay}
 
 	plan, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeStart), noPrompt)
 	assert.NilError(t, err)
@@ -480,7 +480,7 @@ func TestPlanStart_MissingDependencyFails(t *testing.T) {
 	hash, err := serviceHashWithResolvedRefs(app, nil)
 	assert.NilError(t, err)
 	observed := emptyObserved()
-	observed.Containers["app"] = []ObservedContainer{
+	observed.Containers["app"] = []observedContainer{
 		observedServiceContainer("app", 1, container.StateExited, hash),
 	}
 
@@ -509,7 +509,7 @@ func TestPlanStart_ProviderWaitsOnDependencies(t *testing.T) {
 	hash, err := serviceHashWithResolvedRefs(db, nil)
 	assert.NilError(t, err)
 	observed := emptyObserved()
-	observed.Containers["db"] = []ObservedContainer{
+	observed.Containers["db"] = []observedContainer{
 		observedServiceContainer("db", 1, container.StateRunning, hash),
 	}
 
@@ -552,10 +552,10 @@ func TestPlanStart_ProviderConsumerWaitsForDeployment(t *testing.T) {
 	consumerHash, err := serviceHashWithResolvedRefs(consumer, nil)
 	assert.NilError(t, err)
 	observed := emptyObserved()
-	observed.Containers["db"] = []ObservedContainer{
+	observed.Containers["db"] = []observedContainer{
 		observedServiceContainer("db", 1, container.StateRunning, dbHash),
 	}
-	observed.Containers["consumer"] = []ObservedContainer{
+	observed.Containers["consumer"] = []observedContainer{
 		observedServiceContainer("consumer", 1, container.StateExited, consumerHash),
 	}
 
@@ -606,13 +606,13 @@ func TestPlanStart_ExceptionalStateConsumerWaitsForRestart(t *testing.T) {
 	consumerHash, err := serviceHashWithResolvedRefs(consumer, nil)
 	assert.NilError(t, err)
 	observed := emptyObserved()
-	observed.Containers["db"] = []ObservedContainer{
+	observed.Containers["db"] = []observedContainer{
 		observedServiceContainer("db", 1, container.StateRunning, dbHash),
 	}
-	observed.Containers["app"] = []ObservedContainer{
+	observed.Containers["app"] = []observedContainer{
 		observedServiceContainer("app", 1, container.StatePaused, appHash),
 	}
-	observed.Containers["consumer"] = []ObservedContainer{
+	observed.Containers["consumer"] = []observedContainer{
 		observedServiceContainer("consumer", 1, container.StateExited, consumerHash),
 	}
 
@@ -658,11 +658,11 @@ func TestPlanStart_ScaledExceptionalStateConsumerWaitsForEveryRestart(t *testing
 	consumerHash, err := serviceHashWithResolvedRefs(consumer, nil)
 	assert.NilError(t, err)
 	observed := emptyObserved()
-	observed.Containers["app"] = []ObservedContainer{
+	observed.Containers["app"] = []observedContainer{
 		observedServiceContainer("app", 1, container.StatePaused, appHash),
 		observedServiceContainer("app", 2, container.StateDead, appHash),
 	}
-	observed.Containers["consumer"] = []ObservedContainer{
+	observed.Containers["consumer"] = []observedContainer{
 		observedServiceContainer("consumer", 1, container.StateExited, consumerHash),
 	}
 
@@ -708,7 +708,7 @@ func TestPlanStart_ScaleDownTargetIsNeverStarted(t *testing.T) {
 	hash, err := serviceHashWithResolvedRefs(service, nil)
 	assert.NilError(t, err)
 	observed := emptyObserved()
-	observed.Containers["app"] = []ObservedContainer{
+	observed.Containers["app"] = []observedContainer{
 		observedServiceContainer("app", 1, container.StateRunning, hash),
 		// the excess replica is exited: without the condemned filter it
 		// would fall through to the "observed, not running" start path
@@ -739,7 +739,7 @@ func TestStartPhaseReplicas_StoppedByPlanRestarts(t *testing.T) {
 	hash, err := serviceHashWithResolvedRefs(types.ServiceConfig{Name: "app"}, nil)
 	assert.NilError(t, err)
 	oc := observedServiceContainer("app", 1, container.StateRunning, hash)
-	observed.Containers["app"] = []ObservedContainer{oc}
+	observed.Containers["app"] = []observedContainer{oc}
 
 	r := &reconciler{
 		observed:       observed,
@@ -813,8 +813,8 @@ func TestPlanStart_StartOnlyScope(t *testing.T) {
 	webHash, err := serviceHashWithResolvedRefs(web, nil)
 	assert.NilError(t, err)
 	observed := emptyObserved()
-	observed.Containers["db"] = []ObservedContainer{observedServiceContainer("db", 1, container.StateExited, dbHash)}
-	observed.Containers["web"] = []ObservedContainer{observedServiceContainer("web", 1, container.StateCreated, webHash)}
+	observed.Containers["db"] = []observedContainer{observedServiceContainer("db", 1, container.StateExited, dbHash)}
+	observed.Containers["web"] = []observedContainer{observedServiceContainer("web", 1, container.StateCreated, webHash)}
 
 	plan, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeStart), noPrompt)
 	assert.NilError(t, err)
@@ -846,7 +846,7 @@ func TestPlanStart_ProviderRelayRestart(t *testing.T) {
 	observed := emptyObserved()
 	relay := observedServiceContainer("prov", 1, container.StateExited, "")
 	relay.Summary.Labels[api.RelayLabel] = "relay-abc123"
-	observed.Containers["prov"] = []ObservedContainer{relay}
+	observed.Containers["prov"] = []observedContainer{relay}
 
 	plan, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeStart), noPrompt)
 	assert.NilError(t, err)
@@ -869,7 +869,7 @@ func TestPlanStart_ProviderRelayAlreadyRunningPlansNothing(t *testing.T) {
 	observed := emptyObserved()
 	relay := observedServiceContainer("prov", 1, container.StateRunning, "")
 	relay.Summary.Labels[api.RelayLabel] = "relay-abc123"
-	observed.Containers["prov"] = []ObservedContainer{relay}
+	observed.Containers["prov"] = []observedContainer{relay}
 
 	plan, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeStart), noPrompt)
 	assert.NilError(t, err)
@@ -893,7 +893,7 @@ func TestPlanStart_ProviderRelayRestartRespectsSkipProviders(t *testing.T) {
 	observed := emptyObserved()
 	relay := observedServiceContainer("prov", 1, container.StateExited, "")
 	relay.Summary.Labels[api.RelayLabel] = "relay-abc123"
-	observed.Containers["prov"] = []ObservedContainer{relay}
+	observed.Containers["prov"] = []observedContainer{relay}
 
 	options := startScopeOptions(ScopeCreateStart)
 	options.SkipProviders = true
@@ -924,10 +924,10 @@ func TestPlanStart_ProviderRelayRestartWaitsOnDependencies(t *testing.T) {
 	dbHash, err := serviceHashWithResolvedRefs(db, nil)
 	assert.NilError(t, err)
 	observed := emptyObserved()
-	observed.Containers["db"] = []ObservedContainer{observedServiceContainer("db", 1, container.StateRunning, dbHash)}
+	observed.Containers["db"] = []observedContainer{observedServiceContainer("db", 1, container.StateRunning, dbHash)}
 	relay := observedServiceContainer("prov", 1, container.StateExited, "")
 	relay.Summary.Labels[api.RelayLabel] = "relay-abc123"
-	observed.Containers["prov"] = []ObservedContainer{relay}
+	observed.Containers["prov"] = []observedContainer{relay}
 
 	plan, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeStart), noPrompt)
 	assert.NilError(t, err)
@@ -969,7 +969,7 @@ func TestPlanStart_OrdinaryPathBareStartsAStaleRelay(t *testing.T) {
 	relay := observedServiceContainer("web", 1, container.StateExited, "")
 	relay.Summary.Labels[api.RelayLabel] = "relay-abc123"
 	observed := emptyObserved()
-	observed.Containers["web"] = []ObservedContainer{relay}
+	observed.Containers["web"] = []observedContainer{relay}
 
 	plan, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeStart), noPrompt)
 	assert.NilError(t, err)
@@ -1011,7 +1011,7 @@ func TestPlanStart_ProviderPathEnrichesStaleNonRelayContainer(t *testing.T) {
 	}
 	stale := observedServiceContainer("prov", 1, container.StateExited, "")
 	observed := emptyObserved()
-	observed.Containers["prov"] = []ObservedContainer{stale}
+	observed.Containers["prov"] = []observedContainer{stale}
 
 	plan, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeStart), noPrompt)
 	assert.NilError(t, err)
@@ -1064,7 +1064,7 @@ func TestPlanStart_ProviderPathChainsMultipleStaleContainers(t *testing.T) {
 	// iterated observed.Containers directly, so the chain could end up
 	// ordered by daemon list order instead of replica number, unlike
 	// startPhaseReplicas' own sort. The chain below must still end up 1->2.
-	observed.Containers["prov"] = []ObservedContainer{
+	observed.Containers["prov"] = []observedContainer{
 		observedServiceContainer("prov", 2, container.StateExited, ""),
 		observedServiceContainer("prov", 1, container.StateExited, ""),
 	}
@@ -1112,7 +1112,7 @@ func TestPlanStart_ProviderPathPreStartGateDoesNotRetryPastARelay(t *testing.T) 
 	relay.Summary.Labels[api.RelayLabel] = "relay-abc123"
 	stale := observedServiceContainer("prov", 2, container.StateExited, "")
 	observed := emptyObserved()
-	observed.Containers["prov"] = []ObservedContainer{relay, stale}
+	observed.Containers["prov"] = []observedContainer{relay, stale}
 
 	plan, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeStart), noPrompt)
 	assert.NilError(t, err)
@@ -1136,8 +1136,8 @@ func TestPlanStart_ProviderRestartIsAChainEnd(t *testing.T) {
 	relay := observedServiceContainer("prov", 1, container.StateExited, "")
 	relay.Summary.Labels[api.RelayLabel] = "relay-abc123"
 	observed := emptyObserved()
-	observed.Containers["prov"] = []ObservedContainer{relay}
-	observed.Containers["web"] = []ObservedContainer{observedServiceContainer("web", 1, container.StateExited, "")}
+	observed.Containers["prov"] = []observedContainer{relay}
+	observed.Containers["web"] = []observedContainer{observedServiceContainer("web", 1, container.StateExited, "")}
 
 	plan, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeStart), noPrompt)
 	assert.NilError(t, err)
@@ -1169,7 +1169,7 @@ func TestPlanStart_ProviderRelayGetsNoPostStart(t *testing.T) {
 	relay := observedServiceContainer("prov", 1, container.StateExited, "")
 	relay.Summary.Labels[api.RelayLabel] = "relay-abc123"
 	observed := emptyObserved()
-	observed.Containers["prov"] = []ObservedContainer{relay}
+	observed.Containers["prov"] = []observedContainer{relay}
 
 	plan, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeStart), noPrompt)
 	assert.NilError(t, err)
@@ -1191,7 +1191,7 @@ func TestPlanStart_ProviderPathPreStartSkippedWhenAReplicaIsRunning(t *testing.T
 		Services: types.Services{"prov": prov},
 	}
 	observed := emptyObserved()
-	observed.Containers["prov"] = []ObservedContainer{
+	observed.Containers["prov"] = []observedContainer{
 		observedServiceContainer("prov", 1, container.StateRunning, ""),
 		observedServiceContainer("prov", 2, container.StateExited, ""),
 	}
@@ -1216,9 +1216,9 @@ func TestPlanStart_ProviderPathPreStartRunsOnceBeforeTheChain(t *testing.T) {
 		Services: types.Services{"db": db, "prov": prov},
 	}
 	observed := emptyObserved()
-	observed.Containers["db"] = []ObservedContainer{observedServiceContainer("db", 1, container.StateRunning, "")}
+	observed.Containers["db"] = []observedContainer{observedServiceContainer("db", 1, container.StateRunning, "")}
 	// listed out of order: the hook still targets replica 1
-	observed.Containers["prov"] = []ObservedContainer{
+	observed.Containers["prov"] = []observedContainer{
 		observedServiceContainer("prov", 2, container.StateExited, ""),
 		observedServiceContainer("prov", 1, container.StateExited, ""),
 	}
@@ -1374,7 +1374,7 @@ func TestPlanStart_StartPhaseCoversEveryServiceOfTheProject(t *testing.T) {
 		if service.Name == "db" {
 			state = container.StateRunning
 		}
-		observed.Containers[service.Name] = []ObservedContainer{observedServiceContainer(service.Name, 1, state, hash)}
+		observed.Containers[service.Name] = []observedContainer{observedServiceContainer(service.Name, 1, state, hash)}
 	}
 	options := startScopeOptions(ScopeCreateStart)
 	options.Services = []string{"db"}

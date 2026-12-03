@@ -97,7 +97,7 @@ func TestPlanRestart_DependentWaitsForEveryReplica(t *testing.T) {
 		},
 	}
 	observed := emptyObserved()
-	observed.Containers["db"] = []ObservedContainer{
+	observed.Containers["db"] = []observedContainer{
 		observedServiceContainer("db", 2, container.StateRunning, "hash"),
 		observedServiceContainer("db", 1, container.StateRunning, "hash"),
 	}
@@ -218,7 +218,7 @@ func TestPlanRestart_RelayHasNoHooks(t *testing.T) {
 func TestPlanRestart_RestartsStoppedContainers(t *testing.T) {
 	project := &types.Project{Name: "myproject", Services: types.Services{"db": {Name: "db"}}}
 	observed := emptyObserved()
-	observed.Containers["db"] = []ObservedContainer{observedServiceContainer("db", 1, container.StateExited, "hash")}
+	observed.Containers["db"] = []observedContainer{observedServiceContainer("db", 1, container.StateExited, "hash")}
 
 	plan, err := reconcile(t.Context(), project, observed, restartScopeOptions(), noPrompt)
 	assert.NilError(t, err)
@@ -261,7 +261,7 @@ func TestPlanRestart_PlansNothingButRestarts(t *testing.T) {
 func TestPlanRestart_ReplicasAreIndependent(t *testing.T) {
 	project := &types.Project{Name: "myproject", Services: types.Services{"db": {Name: "db"}}}
 	observed := emptyObserved()
-	observed.Containers["db"] = []ObservedContainer{
+	observed.Containers["db"] = []observedContainer{
 		observedServiceContainer("db", 2, container.StateRunning, "hash"),
 		observedServiceContainer("db", 1, container.StateRunning, "hash"),
 	}

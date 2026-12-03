@@ -41,10 +41,10 @@ func startedDependency(name string, deps ...string) types.ServiceConfig {
 	return serviceWithDeps(name, dependsOn)
 }
 
-func observedRunning(services ...string) *ObservedState {
+func observedRunning(services ...string) *observedState {
 	observed := emptyObserved()
 	for _, service := range services {
-		observed.Containers[service] = []ObservedContainer{observedServiceContainer(service, 1, container.StateRunning, "hash")}
+		observed.Containers[service] = []observedContainer{observedServiceContainer(service, 1, container.StateRunning, "hash")}
 	}
 	return observed
 }
@@ -145,7 +145,7 @@ func TestPlanStop_ReplicasAndPreStopHooks(t *testing.T) {
 		},
 	}
 	observed := observedRunning("web")
-	observed.Containers["db"] = []ObservedContainer{
+	observed.Containers["db"] = []observedContainer{
 		observedServiceContainer("db", 1, container.StateRunning, "hash"),
 		observedServiceContainer("db", 2, container.StateExited, "hash"),
 	}

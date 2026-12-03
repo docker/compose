@@ -100,14 +100,14 @@ func (pc *reconciliationContext) get(nodeID int) operationResult {
 // A caller that does, into an attached session (interactive up), builds the
 // executor itself, drives a planRun, and hands its listener to runStart once
 // its session exists.
-func (s *composeService) executePlan(ctx context.Context, project *types.Project, observed *ObservedState, plan *planning.Plan) error {
+func (s *composeService) executePlan(ctx context.Context, project *types.Project, observed *observedState, plan *planning.Plan) error {
 	return s.newPlanExecutor(project, observed).run(ctx, plan)
 }
 
 // newPlanExecutor constructs a planExecutor seeded from the observed state.
 // Split out from executePlan so tests can inspect the executor's live state
 // (e.g. the containersByService cache) after running a plan.
-func (s *composeService) newPlanExecutor(project *types.Project, observed *ObservedState) *planExecutor {
+func (s *composeService) newPlanExecutor(project *types.Project, observed *observedState) *planExecutor {
 	return &planExecutor{
 		compose:             s,
 		project:             project,

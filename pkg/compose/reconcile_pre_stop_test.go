@@ -43,13 +43,13 @@ func hookedWebService() types.ServiceConfig {
 }
 
 // runningReplicas observes the replicas 1..n of svc, running and up to date.
-func runningReplicas(t *testing.T, svc types.ServiceConfig, n int) []ObservedContainer {
+func runningReplicas(t *testing.T, svc types.ServiceConfig, n int) []observedContainer {
 	t.Helper()
 	hash := mustServiceHash(t, svc)
-	var replicas []ObservedContainer
+	var replicas []observedContainer
 	for i := 1; i <= n; i++ {
 		id := svc.Name + "-" + strconv.Itoa(i)
-		replicas = append(replicas, ObservedContainer{
+		replicas = append(replicas, observedContainer{
 			ID: id, Number: i, State: container.StateRunning, ConfigHash: hash,
 			Summary: container.Summary{
 				ID: id, Names: []string{"/prj-" + svc.Name + "-" + strconv.Itoa(i)}, State: container.StateRunning,
@@ -60,12 +60,12 @@ func runningReplicas(t *testing.T, svc types.ServiceConfig, n int) []ObservedCon
 	return replicas
 }
 
-func observedOf(project string, containers map[string][]ObservedContainer) *ObservedState {
-	return &ObservedState{
+func observedOf(project string, containers map[string][]observedContainer) *observedState {
+	return &observedState{
 		ProjectName: project,
 		Containers:  containers,
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{},
 	}
 }
 
@@ -103,7 +103,7 @@ func hooksBeforeStop(t *testing.T, plan *planning.Plan, containerID string) (hoo
 func TestReconcileRunsPreStopHooksBeforeAScaleDown(t *testing.T) {
 	svc := hookedWebService()
 	project := &types.Project{Name: "myproject", Services: types.Services{"web": svc}}
-	observed := observedOf("myproject", map[string][]ObservedContainer{"web": runningReplicas(t, svc, 2)})
+	observed := observedOf("myproject", map[string][]observedContainer{"web": runningReplicas(t, svc, 2)})
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
 	assert.NilError(t, err)
@@ -123,7 +123,7 @@ func TestReconcileRunsPreStopHooksOfTheContainerItReplacesBeforeCreatingTheRepla
 	replicas := runningReplicas(t, svc, 1)
 	replicas[0].ConfigHash = "stale"
 	replicas[0].Summary.Labels[api.ConfigHashLabel] = "stale"
-	observed := observedOf("myproject", map[string][]ObservedContainer{"web": replicas})
+	observed := observedOf("myproject", map[string][]observedContainer{"web": replicas})
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
 	assert.NilError(t, err)
@@ -154,7 +154,7 @@ func TestReconcileRecreatesWithoutHooksAsItAlwaysDid(t *testing.T) {
 	replicas := runningReplicas(t, svc, 1)
 	replicas[0].ConfigHash = "stale"
 	replicas[0].Summary.Labels[api.ConfigHashLabel] = "stale"
-	observed := observedOf("myproject", map[string][]ObservedContainer{"web": replicas})
+	observed := observedOf("myproject", map[string][]observedContainer{"web": replicas})
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
 	assert.NilError(t, err)
@@ -176,8 +176,8 @@ func TestReconcileRunsPreStopHooksOfTheContainersOfARecreatedNetwork(t *testing.
 		Networks: types.Networks{"frontend": {Name: "myproject_frontend", Driver: "overlay"}},
 		Services: types.Services{"web": web},
 	}
-	observed := observedOf("myproject", map[string][]ObservedContainer{"web": {networkAttachedContainer(t, web, "web-1")}})
-	observed.Networks["frontend"] = []ObservedNetwork{{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}}
+	observed := observedOf("myproject", map[string][]observedContainer{"web": {networkAttachedContainer(t, web, "web-1")}})
+	observed.Networks["frontend"] = []observedNetwork{{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
 	assert.NilError(t, err)
@@ -251,8 +251,8 @@ func TestReconcileRunsPreStopHooksOnceForAContainerStoppedForTwoReasons(t *testi
 	oc := networkAttachedContainer(t, web, "web-1")
 	oc.ConfigHash = "stale"
 	oc.Summary.Labels[api.ConfigHashLabel] = "stale"
-	observed := observedOf("myproject", map[string][]ObservedContainer{"web": {oc}})
-	observed.Networks["frontend"] = []ObservedNetwork{{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}}
+	observed := observedOf("myproject", map[string][]observedContainer{"web": {oc}})
+	observed.Networks["frontend"] = []observedNetwork{{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
 	assert.NilError(t, err)
@@ -290,8 +290,8 @@ func TestReconcileRunsPreStopHooksOnceForAReplicaScaledDownOnARecreatedNetwork(t
 	second := networkAttachedContainer(t, web, "web-2")
 	second.Number = 2
 	second.Summary.Labels[api.ContainerNumberLabel] = "2"
-	observed := observedOf("myproject", map[string][]ObservedContainer{"web": {first, second}})
-	observed.Networks["frontend"] = []ObservedNetwork{{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}}
+	observed := observedOf("myproject", map[string][]observedContainer{"web": {first, second}})
+	observed.Networks["frontend"] = []observedNetwork{{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
 	assert.NilError(t, err)
@@ -314,8 +314,8 @@ func TestReconcileRunsPreStopHooksOnceForAReplicaLeftForAProviderOnARecreatedNet
 		Networks: types.Networks{"frontend": {Name: "myproject_frontend", Driver: "overlay"}},
 		Services: types.Services{"db": db},
 	}
-	observed := observedOf("myproject", map[string][]ObservedContainer{"db": {networkAttachedContainer(t, types.ServiceConfig{Name: "db"}, "db-1")}})
-	observed.Networks["frontend"] = []ObservedNetwork{{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}}
+	observed := observedOf("myproject", map[string][]observedContainer{"db": {networkAttachedContainer(t, types.ServiceConfig{Name: "db"}, "db-1")}})
+	observed.Networks["frontend"] = []observedNetwork{{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
 	assert.NilError(t, err)
@@ -331,7 +331,7 @@ func TestReconcileAddsNoPreStopNodeWithoutHooksToRun(t *testing.T) {
 	t.Run("a service without hooks", func(t *testing.T) {
 		svc := types.ServiceConfig{Name: "web", Scale: intPtr(1)}
 		project := &types.Project{Name: "myproject", Services: types.Services{"web": svc}}
-		observed := observedOf("myproject", map[string][]ObservedContainer{"web": runningReplicas(t, svc, 2)})
+		observed := observedOf("myproject", map[string][]observedContainer{"web": runningReplicas(t, svc, 2)})
 
 		plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
 		assert.NilError(t, err)
@@ -343,8 +343,8 @@ func TestReconcileAddsNoPreStopNodeWithoutHooksToRun(t *testing.T) {
 
 	t.Run("an orphan, which is not in the model and has no hooks to know", func(t *testing.T) {
 		project := &types.Project{Name: "myproject", Services: types.Services{}}
-		observed := observedOf("myproject", map[string][]ObservedContainer{})
-		observed.Orphans = []ObservedContainer{{
+		observed := observedOf("myproject", map[string][]observedContainer{})
+		observed.Orphans = []observedContainer{{
 			ID: "orphan1", Number: 1, Name: "myproject-old-1",
 			Summary: container.Summary{ID: "orphan1", Labels: map[string]string{api.ServiceLabel: "old"}},
 		}}
@@ -393,7 +393,7 @@ func TestReconcileRunsPreStopHooksOfTheReplicasAServiceLeavesForAProvider(t *tes
 	db := types.ServiceConfig{Name: "db", PreStop: quiesceHook, Provider: &types.ServiceProviderConfig{Type: "test"}}
 	project := &types.Project{Name: "myproject", Services: types.Services{"db": db}}
 	stale := runningReplicas(t, types.ServiceConfig{Name: "db"}, 1)
-	observed := observedOf("myproject", map[string][]ObservedContainer{"db": stale})
+	observed := observedOf("myproject", map[string][]observedContainer{"db": stale})
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
 	assert.NilError(t, err)

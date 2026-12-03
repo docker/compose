@@ -380,24 +380,24 @@ func TestCollectObservedState_AggregatesDuplicateLabels(t *testing.T) {
 }
 
 func TestSelectVolume(t *testing.T) {
-	v1 := ObservedVolume{Name: "pgdata_v1", ConfigHash: "old"}
-	v2 := ObservedVolume{Name: "pgdata_v2", ConfigHash: "new"}
+	v1 := observedVolume{Name: "pgdata_v1", ConfigHash: "old"}
+	v2 := observedVolume{Name: "pgdata_v2", ConfigHash: "new"}
 
 	t.Run("empty", func(t *testing.T) {
-		s := &ObservedState{Volumes: map[string][]ObservedVolume{}}
+		s := &observedState{Volumes: map[string][]observedVolume{}}
 		_, _, ok := s.selectVolume("data", "pgdata_v2")
 		assert.Assert(t, !ok)
 	})
 	t.Run("single", func(t *testing.T) {
-		s := &ObservedState{Volumes: map[string][]ObservedVolume{"data": {v1}}}
+		s := &observedState{Volumes: map[string][]observedVolume{"data": {v1}}}
 		sel, orphans, ok := s.selectVolume("data", "pgdata_v2")
 		assert.Assert(t, ok)
 		assert.Equal(t, sel.Name, "pgdata_v1")
 		assert.Equal(t, len(orphans), 0)
 	})
 	t.Run("prefers exact name match regardless of order", func(t *testing.T) {
-		for _, order := range [][]ObservedVolume{{v1, v2}, {v2, v1}} {
-			s := &ObservedState{Volumes: map[string][]ObservedVolume{"data": order}}
+		for _, order := range [][]observedVolume{{v1, v2}, {v2, v1}} {
+			s := &observedState{Volumes: map[string][]observedVolume{"data": order}}
 			sel, orphans, ok := s.selectVolume("data", "pgdata_v2")
 			assert.Assert(t, ok)
 			assert.Equal(t, sel.Name, "pgdata_v2")
@@ -406,8 +406,8 @@ func TestSelectVolume(t *testing.T) {
 		}
 	})
 	t.Run("no name match picks lexicographically smallest, deterministically", func(t *testing.T) {
-		for _, order := range [][]ObservedVolume{{v1, v2}, {v2, v1}} {
-			s := &ObservedState{Volumes: map[string][]ObservedVolume{"data": order}}
+		for _, order := range [][]observedVolume{{v1, v2}, {v2, v1}} {
+			s := &observedState{Volumes: map[string][]observedVolume{"data": order}}
 			sel, orphans, ok := s.selectVolume("data", "pgdata_v3")
 			assert.Assert(t, ok)
 			assert.Equal(t, sel.Name, "pgdata_v1", "smallest name wins")
@@ -418,10 +418,10 @@ func TestSelectVolume(t *testing.T) {
 }
 
 func TestSelectNetwork(t *testing.T) {
-	n1 := ObservedNetwork{ID: "net1", Name: "front_v1"}
-	n2 := ObservedNetwork{ID: "net2", Name: "front_v2"}
+	n1 := observedNetwork{ID: "net1", Name: "front_v1"}
+	n2 := observedNetwork{ID: "net2", Name: "front_v2"}
 
-	s := &ObservedState{Networks: map[string][]ObservedNetwork{"frontend": {n2, n1}}}
+	s := &observedState{Networks: map[string][]observedNetwork{"frontend": {n2, n1}}}
 	sel, orphans, ok := s.selectNetwork("frontend", "front_v2")
 	assert.Assert(t, ok)
 	assert.Equal(t, sel.Name, "front_v2")
@@ -431,7 +431,7 @@ func TestSelectNetwork(t *testing.T) {
 
 // collectByNameDiscovery mocks empty container/network/volume lists so that only
 // the legacy by-name network/volume discovery is exercised.
-func collectByNameDiscovery(t *testing.T, project *types.Project, inspect func(apiClient *mocks.MockAPIClient)) (*ObservedState, error) {
+func collectByNameDiscovery(t *testing.T, project *types.Project, inspect func(apiClient *mocks.MockAPIClient)) (*observedState, error) {
 	t.Helper()
 	svc, apiClient := newTestService(t)
 	// hook-less projects: getHookContainers is gated off, only getContainers
@@ -551,8 +551,8 @@ func TestWarnUnmanagedNetworks(t *testing.T) {
 			"tocreate": {Name: "myproject_tocreate"},
 		},
 	}
-	observed := &ObservedState{
-		Networks: map[string][]ObservedNetwork{
+	observed := &observedState{
+		Networks: map[string][]observedNetwork{
 			"managed":  {{Name: "myproject_managed", ProjectName: "myproject", ConfigHash: "h"}},
 			"unlabel":  {{Name: "unlabel_net", ProjectName: ""}},
 			"foreign":  {{Name: "foreign_net", ProjectName: "otherproject"}},
@@ -650,8 +650,8 @@ func TestWarnUnmanagedVolumes(t *testing.T) {
 			"tocreate": {Name: "myproject_tocreate"},
 		},
 	}
-	observed := &ObservedState{
-		Volumes: map[string][]ObservedVolume{
+	observed := &observedState{
+		Volumes: map[string][]observedVolume{
 			"managed":  {{Name: "myproject_managed", ProjectName: "myproject", ConfigHash: "h"}},
 			"unlabel":  {{Name: "unlabel_data", ProjectName: ""}},
 			"foreign":  {{Name: "foreign_data", ProjectName: "otherproject"}},
@@ -684,10 +684,10 @@ func (c *capturingEvents) On(events ...api.Resource) {
 }
 
 func TestEmitRunningEvents(t *testing.T) {
-	runningWeb := ObservedContainer{ID: "c-web", Name: "p-web-1", State: container.StateRunning}
-	runningDB := ObservedContainer{ID: "c-db", Name: "p-db-1", State: container.StateRunning}
-	runningDisabled := ObservedContainer{ID: "c-misc", Name: "p-misc-1", State: container.StateRunning}
-	exitedWeb := ObservedContainer{ID: "c-web-old", Name: "p-web-2", State: container.StateExited}
+	runningWeb := observedContainer{ID: "c-web", Name: "p-web-1", State: container.StateRunning}
+	runningDB := observedContainer{ID: "c-db", Name: "p-db-1", State: container.StateRunning}
+	runningDisabled := observedContainer{ID: "c-misc", Name: "p-misc-1", State: container.StateRunning}
+	exitedWeb := observedContainer{ID: "c-web-old", Name: "p-web-2", State: container.StateExited}
 
 	t.Run("emits Running for active services not in plan", func(t *testing.T) {
 		project := &types.Project{
@@ -696,8 +696,8 @@ func TestEmitRunningEvents(t *testing.T) {
 				"db":  {Name: "db"},
 			},
 		}
-		observed := &ObservedState{
-			Containers: map[string][]ObservedContainer{
+		observed := &observedState{
+			Containers: map[string][]observedContainer{
 				"web": {runningWeb},
 				"db":  {runningDB},
 			},
@@ -727,8 +727,8 @@ func TestEmitRunningEvents(t *testing.T) {
 				"db":   {Name: "db"},
 			},
 		}
-		observed := &ObservedState{
-			Containers: map[string][]ObservedContainer{
+		observed := &observedState{
+			Containers: map[string][]observedContainer{
 				"misc": {runningDisabled},
 				"db":   {runningDB},
 			},
@@ -744,8 +744,8 @@ func TestEmitRunningEvents(t *testing.T) {
 		project := &types.Project{
 			Services: types.Services{"web": {Name: "web"}},
 		}
-		observed := &ObservedState{
-			Containers: map[string][]ObservedContainer{"web": {runningWeb}},
+		observed := &observedState{
+			Containers: map[string][]observedContainer{"web": {runningWeb}},
 		}
 		plan := &planning.Plan{}
 		plan.AddNode(planning.Operation{
@@ -763,8 +763,8 @@ func TestEmitRunningEvents(t *testing.T) {
 		project := &types.Project{
 			Services: types.Services{"web": {Name: "web"}},
 		}
-		observed := &ObservedState{
-			Containers: map[string][]ObservedContainer{"web": {exitedWeb}},
+		observed := &observedState{
+			Containers: map[string][]observedContainer{"web": {exitedWeb}},
 		}
 		events := &capturingEvents{}
 

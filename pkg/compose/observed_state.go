@@ -37,28 +37,28 @@ import (
 // container (see the jobsv0 contract); Compose never sets it itself.
 const jobContainerIDLabel = "com.docker.job.id"
 
-// ObservedState captures the current state of all Docker resources belonging to
+// observedState captures the current state of all Docker resources belonging to
 // a Compose project. It is a snapshot taken before reconciliation so that the
 // reconciler can compare desired state (types.Project) with reality without
 // making any further API calls.
-type ObservedState struct {
+type observedState struct {
 	ProjectName string
-	Containers  map[string][]ObservedContainer // service name → containers
-	Orphans     []ObservedContainer            // containers with no matching service
+	Containers  map[string][]observedContainer // service name → containers
+	Orphans     []observedContainer            // containers with no matching service
 	// Networks/Volumes map a compose key to *all* live resources bearing that
 	// compose label. Collection makes no premature choice: when several
 	// resources share a key (e.g. a leftover after a rename), they are all
 	// recorded here and the reconciler selects the right one and reports the
 	// others as orphans (see selectNetwork/selectVolume).
-	Networks map[string][]ObservedNetwork // compose network key → observed
-	Volumes  map[string][]ObservedVolume  // compose volume key → observed
+	Networks map[string][]observedNetwork // compose network key → observed
+	Volumes  map[string][]observedVolume  // compose volume key → observed
 	// HookContainers are ephemeral lifecycle-hook runners (HookLabel set),
 	// per service: fresh runners prepared by a previous plan and not yet
 	// consumed, or leftovers of a run that failed before removing them.
 	// Whenever the hooks are going to run again, the reconciler purges every
 	// observed runner and plans fresh ones (see planPreStartHookRunners), so
 	// the set always converges to the current service definition.
-	HookContainers map[string][]ObservedContainer // service name → hook containers
+	HookContainers map[string][]observedContainer // service name → hook containers
 }
 
 // selectNetwork picks, among the live networks recorded for a compose key, the
@@ -68,10 +68,10 @@ type ObservedState struct {
 // regardless of the daemon's list order.
 //
 //nolint:dupl // mirrors selectVolume over distinct types; a generic version would read worse than the two
-func (s *ObservedState) selectNetwork(key, desiredName string) (ObservedNetwork, []ObservedNetwork, bool) {
+func (s *observedState) selectNetwork(key, desiredName string) (observedNetwork, []observedNetwork, bool) {
 	matches := s.Networks[key]
 	if len(matches) == 0 {
-		return ObservedNetwork{}, nil, false
+		return observedNetwork{}, nil, false
 	}
 	sorted := slices.Clone(matches)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
@@ -82,7 +82,7 @@ func (s *ObservedState) selectNetwork(key, desiredName string) (ObservedNetwork,
 			break
 		}
 	}
-	var orphans []ObservedNetwork
+	var orphans []observedNetwork
 	for _, m := range sorted {
 		if m.Name != selected.Name {
 			orphans = append(orphans, m)
@@ -94,10 +94,10 @@ func (s *ObservedState) selectNetwork(key, desiredName string) (ObservedNetwork,
 // selectVolume is the volume counterpart of selectNetwork.
 //
 //nolint:dupl // mirrors selectNetwork, see there
-func (s *ObservedState) selectVolume(key, desiredName string) (ObservedVolume, []ObservedVolume, bool) {
+func (s *observedState) selectVolume(key, desiredName string) (observedVolume, []observedVolume, bool) {
 	matches := s.Volumes[key]
 	if len(matches) == 0 {
-		return ObservedVolume{}, nil, false
+		return observedVolume{}, nil, false
 	}
 	sorted := slices.Clone(matches)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
@@ -108,7 +108,7 @@ func (s *ObservedState) selectVolume(key, desiredName string) (ObservedVolume, [
 			break
 		}
 	}
-	var orphans []ObservedVolume
+	var orphans []observedVolume
 	for _, m := range sorted {
 		if m.Name != selected.Name {
 			orphans = append(orphans, m)
@@ -117,9 +117,9 @@ func (s *ObservedState) selectVolume(key, desiredName string) (ObservedVolume, [
 	return selected, orphans, true
 }
 
-// ObservedContainer holds the relevant state extracted from a running or stopped
+// observedContainer holds the relevant state extracted from a running or stopped
 // container, with label values pre-parsed for efficient comparison.
-type ObservedContainer struct {
+type observedContainer struct {
 	ID                string
 	Name              string
 	State             container.ContainerState // "running", "exited", "created", "restarting", etc.
@@ -137,18 +137,18 @@ type ObservedContainer struct {
 	Summary container.Summary
 }
 
-// ObservedNetwork holds the state of a Docker network that belongs to the
+// observedNetwork holds the state of a Docker network that belongs to the
 // project, identified by the com.docker.compose.network label.
-type ObservedNetwork struct {
+type observedNetwork struct {
 	ID          string
 	Name        string
 	ConfigHash  string // label com.docker.compose.config-hash
 	ProjectName string // label com.docker.compose.project
 }
 
-// ObservedVolume holds the state of a Docker volume that belongs to the
+// observedVolume holds the state of a Docker volume that belongs to the
 // project, identified by the com.docker.compose.volume label.
-type ObservedVolume struct {
+type observedVolume struct {
 	Name        string
 	ConfigHash  string // label com.docker.compose.config-hash
 	ProjectName string // label com.docker.compose.project
@@ -202,14 +202,14 @@ func (s *composeService) mergeHookContainers(ctx context.Context, project *types
 
 // The project model is used to classify containers by service and to identify
 // orphans, and to scope network/volume queries to declared resources.
-func (s *composeService) collectObservedState(ctx context.Context, project *types.Project, scope ReconcileScope) (*ObservedState, error) {
-	state := &ObservedState{
+func (s *composeService) collectObservedState(ctx context.Context, project *types.Project, scope ReconcileScope) (*observedState, error) {
+	state := &observedState{
 		ProjectName: project.Name,
-		Containers:  map[string][]ObservedContainer{},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{},
+		Containers:  map[string][]observedContainer{},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{},
 
-		HookContainers: map[string][]ObservedContainer{},
+		HookContainers: map[string][]observedContainer{},
 	}
 
 	// --- Containers ---
@@ -291,7 +291,7 @@ func (s *composeService) collectObservedState(ctx context.Context, project *type
 // collectObservedNetworksAndVolumes populates state.Networks/Volumes, split
 // out of collectObservedState to keep cognitive complexity in check (and
 // gated behind scope.plansCreatePhase() there -- see its own comment).
-func (s *composeService) collectObservedNetworksAndVolumes(ctx context.Context, project *types.Project, state *ObservedState) error {
+func (s *composeService) collectObservedNetworksAndVolumes(ctx context.Context, project *types.Project, state *observedState) error {
 	networkList, err := s.apiClient().NetworkList(ctx, client.NetworkListOptions{
 		Filters: naming.ProjectFilter(project.Name),
 	})
@@ -303,7 +303,7 @@ func (s *composeService) collectObservedNetworksAndVolumes(ctx context.Context, 
 		if key == "" {
 			continue
 		}
-		state.Networks[key] = append(state.Networks[key], ObservedNetwork{
+		state.Networks[key] = append(state.Networks[key], observedNetwork{
 			ID:          network.ID,
 			Name:        network.Name,
 			ConfigHash:  network.Labels[api.ConfigHashLabel],
@@ -322,7 +322,7 @@ func (s *composeService) collectObservedNetworksAndVolumes(ctx context.Context, 
 		if key == "" {
 			continue
 		}
-		state.Volumes[key] = append(state.Volumes[key], ObservedVolume{
+		state.Volumes[key] = append(state.Volumes[key], observedVolume{
 			Name:        vol.Name,
 			ConfigHash:  vol.Labels[api.ConfigHashLabel],
 			ProjectName: vol.Labels[api.ProjectLabel],
@@ -343,7 +343,7 @@ func (s *composeService) collectObservedNetworksAndVolumes(ctx context.Context, 
 // recorded as an unmanaged match with an empty ConfigHash: the reconciler then
 // reuses it untouched instead of scheduling a CreateNetwork. See
 // warnUnmanagedNetworks for the accompanying user warning.
-func (s *composeService) discoverUnmanagedNetworks(ctx context.Context, project *types.Project, state *ObservedState) error {
+func (s *composeService) discoverUnmanagedNetworks(ctx context.Context, project *types.Project, state *observedState) error {
 	for _, key := range project.NetworkNames() {
 		networkConfig := project.Networks[key]
 		if networkConfig.External {
@@ -364,7 +364,7 @@ func (s *composeService) discoverUnmanagedNetworks(ctx context.Context, project 
 		if inspected.Network.Name != networkConfig.Name && inspected.Network.ID != networkConfig.Name {
 			continue
 		}
-		state.Networks[key] = append(state.Networks[key], ObservedNetwork{
+		state.Networks[key] = append(state.Networks[key], observedNetwork{
 			ID:          inspected.Network.ID,
 			Name:        inspected.Network.Name,
 			ProjectName: inspected.Network.Labels[api.ProjectLabel],
@@ -395,7 +395,7 @@ func ownedConfigHash(labels map[string]string, projectName string) string {
 // recorded as an unmanaged match with an empty ConfigHash: the reconciler then
 // reuses it untouched instead of scheduling a (possibly failing) VolumeCreate.
 // See warnUnmanagedVolumes for the accompanying user warning.
-func (s *composeService) discoverUnmanagedVolumes(ctx context.Context, project *types.Project, state *ObservedState) error {
+func (s *composeService) discoverUnmanagedVolumes(ctx context.Context, project *types.Project, state *observedState) error {
 	for _, key := range project.VolumeNames() {
 		vol := project.Volumes[key]
 		if vol.External {
@@ -411,7 +411,7 @@ func (s *composeService) discoverUnmanagedVolumes(ctx context.Context, project *
 			}
 			return err
 		}
-		state.Volumes[key] = append(state.Volumes[key], ObservedVolume{
+		state.Volumes[key] = append(state.Volumes[key], observedVolume{
 			Name:        inspected.Volume.Name,
 			ProjectName: inspected.Volume.Labels[api.ProjectLabel],
 			Driver:      inspected.Volume.Driver,
@@ -428,7 +428,7 @@ func (s *composeService) discoverUnmanagedVolumes(ctx context.Context, project *
 
 // toObservedContainer extracts the relevant fields from a container.Summary,
 // parsing labels into typed values.
-func toObservedContainer(c container.Summary) ObservedContainer {
+func toObservedContainer(c container.Summary) observedContainer {
 	number, _ := strconv.Atoi(c.Labels[api.ContainerNumberLabel])
 
 	networks := map[string]string{}
@@ -438,7 +438,7 @@ func toObservedContainer(c container.Summary) ObservedContainer {
 		}
 	}
 
-	return ObservedContainer{
+	return observedContainer{
 		ID:                c.ID,
 		Name:              naming.CanonicalContainerName(c),
 		State:             c.State,
@@ -454,23 +454,23 @@ func toObservedContainer(c container.Summary) ObservedContainer {
 // setResolvedNetworks injects network IDs already resolved by ensureNetworks
 // into the observed state, so the reconciler can compare container connections
 // against actual network IDs.
-func (s *ObservedState) setResolvedNetworks(networks map[string]string, project *types.Project) {
+func (s *observedState) setResolvedNetworks(networks map[string]string, project *types.Project) {
 	// Only external networks are passed here; they carry no compose label and so
 	// are absent from the collected state, hence a plain append.
 	for key, id := range networks {
 		networkConfig := project.Networks[key]
-		s.Networks[key] = append(s.Networks[key], ObservedNetwork{ID: id, Name: networkConfig.Name})
+		s.Networks[key] = append(s.Networks[key], observedNetwork{ID: id, Name: networkConfig.Name})
 	}
 }
 
 // setResolvedVolumes injects volume names already resolved by checkVolumes
 // (external volumes) into the observed state. Managed volumes are discovered
 // directly by collectObservedState, so only external ones need injecting.
-func (s *ObservedState) setResolvedVolumes(volumes map[string]string) {
+func (s *observedState) setResolvedVolumes(volumes map[string]string) {
 	// Only external volumes are passed here; they carry no compose label and so
 	// are absent from the collected state, hence a plain append.
 	for key, id := range volumes {
-		s.Volumes[key] = append(s.Volumes[key], ObservedVolume{Name: id})
+		s.Volumes[key] = append(s.Volumes[key], observedVolume{Name: id})
 	}
 }
 
@@ -482,7 +482,7 @@ func (s *ObservedState) setResolvedVolumes(volumes map[string]string) {
 // Iterates project.Services (not observed.Containers) so that containers of
 // disabled services (e.g. dependencies untouched by `compose run --no-deps`)
 // are not falsely reported as Running — see issue 13882.
-func emitRunningEvents(project *types.Project, observed *ObservedState, plan *planning.Plan, events api.EventProcessor) {
+func emitRunningEvents(project *types.Project, observed *observedState, plan *planning.Plan, events api.EventProcessor) {
 	planned := map[string]bool{}
 	for _, node := range plan.Nodes {
 		if node.Operation.Container != nil {
@@ -491,9 +491,9 @@ func emitRunningEvents(project *types.Project, observed *ObservedState, plan *pl
 	}
 
 	for _, service := range project.Services {
-		for _, observedContainer := range observed.Containers[service.Name] {
-			if observedContainer.State == container.StateRunning && !planned[observedContainer.ID] {
-				events.On(progress.New("Container "+observedContainer.Name, api.Done, api.StatusRunning))
+		for _, oc := range observed.Containers[service.Name] {
+			if oc.State == container.StateRunning && !planned[oc.ID] {
+				events.On(progress.New("Container "+oc.Name, api.Done, api.StatusRunning))
 			}
 		}
 	}
@@ -501,15 +501,15 @@ func emitRunningEvents(project *types.Project, observed *ObservedState, plan *pl
 
 // containersByService flattens the observed containers into the shape
 // resolveServiceReferences expects: project service name → raw Summaries.
-func (s *ObservedState) containersByService() map[string]Containers {
+func (s *observedState) containersByService() map[string]Containers {
 	if s == nil {
 		return map[string]Containers{}
 	}
 	result := make(map[string]Containers, len(s.Containers))
 	for serviceName, observedContainers := range s.Containers {
 		summaries := make(Containers, len(observedContainers))
-		for i, observedContainer := range observedContainers {
-			summaries[i] = observedContainer.Summary
+		for i, oc := range observedContainers {
+			summaries[i] = oc.Summary
 		}
 		result[serviceName] = summaries
 	}
