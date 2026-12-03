@@ -18,7 +18,7 @@ package prompt
 
 import (
 	"bufio"
-	"errors"
+	"context"
 	"fmt"
 	"io"
 	"strings"
@@ -26,16 +26,19 @@ import (
 
 	"github.com/docker/cli/cli/streams"
 
+	"github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/compose/v5/pkg/utils"
 )
 
 //go:generate mockgen -destination=./prompt_mock.go -self_package "github.com/docker/compose/v5/pkg/prompt" -package=prompt . UI
 
-var errInterrupt = errors.New("interrupt")
+// errInterrupt is a Ctrl+C typed at the prompt. It is a cancellation, like the
+// SIGINT it replaces while the terminal is in raw mode.
+var errInterrupt = fmt.Errorf("interrupt: %w", api.ErrCanceled)
 
 // UI - prompt user input
 type UI interface {
-	Confirm(message string, defaultValue bool) (bool, error)
+	Confirm(ctx context.Context, message string, defaultValue bool) (bool, error)
 }
 
 func NewPrompt(stdin *streams.In, stdout *streams.Out) UI {
@@ -52,8 +55,9 @@ type User struct {
 	reader *bufio.Reader
 }
 
-// Confirm asks for yes or no input
-func (u User) Confirm(message string, defaultValue bool) (bool, error) {
+// Confirm asks for yes or no input. It returns ctx.Err() as soon as ctx is
+// canceled, restoring the terminal on the way out.
+func (u User) Confirm(ctx context.Context, message string, defaultValue bool) (bool, error) {
 	if err := u.stdin.SetRawTerminal(); err != nil {
 		return false, err
 	}
@@ -67,7 +71,9 @@ func (u User) Confirm(message string, defaultValue bool) (bool, error) {
 	for {
 		_, _ = fmt.Fprint(u.stdout, message+prompt)
 
-		answer, err := readLine(u.reader, u.stdout)
+		answer, err := readOrCancel(ctx, u.stdout, "\r\n", func() (string, error) {
+			return readLine(u.reader, u.stdout)
+		})
 		if err != nil {
 			return false, err
 		}
@@ -126,10 +132,40 @@ type Pipe struct {
 	stdin  io.Reader
 }
 
-// Confirm asks for yes or no input
-func (u Pipe) Confirm(message string, defaultValue bool) (bool, error) {
+// Confirm asks for yes or no input. It returns ctx.Err() as soon as ctx is canceled.
+func (u Pipe) Confirm(ctx context.Context, message string, defaultValue bool) (bool, error) {
 	_, _ = fmt.Fprint(u.stdout, message)
-	var answer string
-	_, _ = fmt.Fscanln(u.stdin, &answer)
+	answer, err := readOrCancel(ctx, u.stdout, "\n", func() (string, error) {
+		var answer string
+		_, _ = fmt.Fscanln(u.stdin, &answer)
+		return answer, nil
+	})
+	if err != nil {
+		return false, err
+	}
 	return utils.StringToBool(answer), nil
+}
+
+// readOrCancel runs read, which blocks on stdin and cannot be interrupted, and
+// stops waiting for it as soon as ctx is canceled, ending the prompt line with
+// newline. The abandoned read keeps running until stdin delivers something or
+// the process exits.
+func readOrCancel(ctx context.Context, out io.Writer, newline string, read func() (string, error)) (string, error) {
+	type result struct {
+		answer string
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		answer, err := read()
+		done <- result{answer, err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		_, _ = fmt.Fprint(out, newline)
+		return "", ctx.Err()
+	case r := <-done:
+		return r.answer, r.err
+	}
 }

@@ -64,8 +64,8 @@ func (b publishBackend) DryRun() bool {
 	return b.s.dryRun
 }
 
-func (b publishBackend) Prompt(message string, defaultValue bool) (bool, error) {
-	return b.s.prompt(message, defaultValue)
+func (b publishBackend) Prompt(ctx context.Context, message string, defaultValue bool) (bool, error) {
+	return b.s.prompt(ctx, message, defaultValue)
 }
 
 // Push must stay the unexported push: Publish already runs inside the "publish"

@@ -17,6 +17,7 @@
 package bridge
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -76,7 +77,7 @@ func TestIsEmptyOrMissingDir(t *testing.T) {
 
 func failIfCalled(t *testing.T) Confirm {
 	t.Helper()
-	return func(string, bool) (bool, error) {
+	return func(context.Context, string, bool) (bool, error) {
 		t.Fatal("Confirm should not be called")
 		return false, nil
 	}
@@ -88,7 +89,7 @@ func TestPrepareOutputDir_EmptyOrMissingDirNeedsNoConfirmation(t *testing.T) {
 		"empty":   t.TempDir(),
 	} {
 		t.Run(name, func(t *testing.T) {
-			assert.NilError(t, prepareOutputDir(ConvertOptions{Output: dir, Confirm: failIfCalled(t)}))
+			assert.NilError(t, prepareOutputDir(t.Context(), ConvertOptions{Output: dir, Confirm: failIfCalled(t)}))
 
 			info, err := os.Stat(dir)
 			assert.NilError(t, err)
@@ -101,7 +102,7 @@ func TestPrepareOutputDir_NilConfirmRefusesNonEmptyDir(t *testing.T) {
 	dir := t.TempDir()
 	assert.NilError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("do not delete me"), 0o600))
 
-	err := prepareOutputDir(ConvertOptions{Output: dir})
+	err := prepareOutputDir(t.Context(), ConvertOptions{Output: dir})
 	assert.ErrorContains(t, err, "not confirmed")
 
 	_, statErr := os.Stat(filepath.Join(dir, "README.md"))
@@ -111,9 +112,9 @@ func TestPrepareOutputDir_NilConfirmRefusesNonEmptyDir(t *testing.T) {
 func TestPrepareOutputDir_ConfirmedWipesNonEmptyDir(t *testing.T) {
 	dir := t.TempDir()
 	assert.NilError(t, os.WriteFile(filepath.Join(dir, "stale.yaml"), []byte("stale"), 0o600))
-	confirm := func(string, bool) (bool, error) { return true, nil }
+	confirm := func(context.Context, string, bool) (bool, error) { return true, nil }
 
-	assert.NilError(t, prepareOutputDir(ConvertOptions{Output: dir, Confirm: confirm}))
+	assert.NilError(t, prepareOutputDir(t.Context(), ConvertOptions{Output: dir, Confirm: confirm}))
 
 	_, err := os.Stat(filepath.Join(dir, "stale.yaml"))
 	assert.Assert(t, os.IsNotExist(err))
@@ -122,9 +123,9 @@ func TestPrepareOutputDir_ConfirmedWipesNonEmptyDir(t *testing.T) {
 func TestPrepareOutputDir_DeclinedPreservesFiles(t *testing.T) {
 	dir := t.TempDir()
 	assert.NilError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("do not delete me"), 0o600))
-	confirm := func(string, bool) (bool, error) { return false, nil }
+	confirm := func(context.Context, string, bool) (bool, error) { return false, nil }
 
-	err := prepareOutputDir(ConvertOptions{Output: dir, Confirm: confirm})
+	err := prepareOutputDir(t.Context(), ConvertOptions{Output: dir, Confirm: confirm})
 	assert.ErrorContains(t, err, "not confirmed")
 
 	_, statErr := os.Stat(filepath.Join(dir, "README.md"))

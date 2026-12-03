@@ -49,7 +49,7 @@ import (
 // the given function, serves its API client and auth, and ignores the events.
 type fakeBackend struct {
 	apiClient client.APIClient
-	prompt    func(message string, defaultValue bool) (bool, error)
+	prompt    func(ctx context.Context, message string, defaultValue bool) (bool, error)
 	auth      registry.AuthProvider
 }
 
@@ -59,8 +59,8 @@ func (f *fakeBackend) AuthProvider() registry.AuthProvider           { return f.
 func (f *fakeBackend) Events() api.EventProcessor                    { return progress.Noop{} }
 func (f *fakeBackend) DryRun() bool                                  { return false }
 
-func (f *fakeBackend) Prompt(message string, defaultValue bool) (bool, error) {
-	return f.prompt(message, defaultValue)
+func (f *fakeBackend) Prompt(ctx context.Context, message string, defaultValue bool) (bool, error) {
+	return f.prompt(ctx, message, defaultValue)
 }
 
 func (f *fakeBackend) Push(context.Context, *types.Project, api.PushOptions) error {
@@ -158,7 +158,7 @@ func Test_preChecks_sensitive_data_detected_decline(t *testing.T) {
 		},
 	}
 
-	declined := func(message string, defaultValue bool) (bool, error) {
+	declined := func(_ context.Context, message string, defaultValue bool) (bool, error) {
 		return false, nil
 	}
 	svc := &Service{backend: &fakeBackend{prompt: declined}}
@@ -630,7 +630,7 @@ type fakePrompt struct {
 	prompts []string // captured prompt messages
 }
 
-func (p *fakePrompt) handler(message string, _ bool) (bool, error) {
+func (p *fakePrompt) handler(_ context.Context, message string, _ bool) (bool, error) {
 	p.prompts = append(p.prompts, message)
 	if len(p.answers) == 0 {
 		return true, nil
@@ -772,7 +772,7 @@ func Test_publish_decline_returns_ErrCanceled(t *testing.T) {
 		},
 	}
 
-	declined := func(message string, defaultValue bool) (bool, error) {
+	declined := func(_ context.Context, message string, defaultValue bool) (bool, error) {
 		return false, nil
 	}
 	svc := &Service{backend: &fakeBackend{prompt: declined}}

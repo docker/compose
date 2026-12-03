@@ -126,7 +126,7 @@ func checksForRemoteStack(ctx context.Context, dockerCli command.Cli, project *t
 		return nil
 	}
 	if metrics, ok := ctx.Value(tracing.MetricsKey{}).(tracing.Metrics); ok && metrics.CountIncludesRemote > 0 {
-		if err := confirmRemoteIncludes(dockerCli, options, assumeYes); err != nil {
+		if err := confirmRemoteIncludes(ctx, dockerCli, options, assumeYes); err != nil {
 			return err
 		}
 	}
@@ -164,7 +164,7 @@ func promptForInterpolatedVariables(ctx context.Context, dockerCli command.Cli, 
 	// Prompt for confirmation
 	userInput := prompt.NewPrompt(dockerCli.In(), dockerCli.Out())
 	msg := "\nDo you want to proceed with these variables?"
-	confirmed, err := userInput.Confirm(msg, true)
+	confirmed, err := userInput.Confirm(ctx, msg, true)
 	if err != nil {
 		return err
 	}
@@ -261,7 +261,7 @@ func displayLocationRemoteStack(dockerCli command.Cli, project *types.Project, o
 	}
 }
 
-func confirmRemoteIncludes(dockerCli command.Cli, options buildOptions, assumeYes bool) error {
+func confirmRemoteIncludes(ctx context.Context, dockerCli command.Cli, options buildOptions, assumeYes bool) error {
 	if assumeYes {
 		return nil
 	}
@@ -288,7 +288,7 @@ func confirmRemoteIncludes(dockerCli command.Cli, options buildOptions, assumeYe
 	_, _ = fmt.Fprintln(dockerCli.Out(), "\nRemote includes could potentially be malicious. Make sure you trust the source.")
 
 	msg := "Do you want to continue?"
-	confirmed, err := prompt.NewPrompt(dockerCli.In(), dockerCli.Out()).Confirm(msg, false)
+	confirmed, err := prompt.NewPrompt(dockerCli.In(), dockerCli.Out()).Confirm(ctx, msg, false)
 	if err != nil {
 		return err
 	}

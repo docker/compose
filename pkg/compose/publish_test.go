@@ -17,6 +17,7 @@
 package compose
 
 import (
+	"context"
 	"testing"
 
 	"github.com/compose-spec/compose-go/v2/types"
@@ -57,11 +58,11 @@ func TestPublishBackendWiring(t *testing.T) {
 	t.Run("a refused prompt stays refused", func(t *testing.T) {
 		var asked string
 		var asDefault bool
-		s.prompt = func(message string, defaultValue bool) (bool, error) {
+		s.prompt = func(_ context.Context, message string, defaultValue bool) (bool, error) {
 			asked, asDefault = message, defaultValue
 			return false, nil
 		}
-		answer, err := b.Prompt("publish?", true)
+		answer, err := b.Prompt(t.Context(), "publish?", true)
 		assert.NilError(t, err)
 		assert.Assert(t, !answer)
 		assert.Equal(t, asked, "publish?")

@@ -84,7 +84,7 @@ func NewComposeService(dockerCli command.Cli, options ...Option) (api.Compose, e
 		}
 	}
 	if s.prompt == nil {
-		s.prompt = func(message string, defaultValue bool) (bool, error) {
+		s.prompt = func(_ context.Context, message string, defaultValue bool) (bool, error) {
 			fmt.Println(message)
 			logrus.Warning("Compose is running without a 'prompt' component to interact with user")
 			return defaultValue, nil
@@ -197,11 +197,13 @@ func WithDryRun(s *composeService) error {
 	return nil
 }
 
-type Prompt func(message string, defaultValue bool) (bool, error)
+// Prompt asks the user to confirm an action. An implementation that blocks on
+// user input must return ctx.Err() as soon as ctx is canceled.
+type Prompt func(ctx context.Context, message string, defaultValue bool) (bool, error)
 
 // AlwaysOkPrompt returns a Prompt implementation that always returns true without user interaction.
 func AlwaysOkPrompt() Prompt {
-	return func(message string, defaultValue bool) (bool, error) {
+	return func(context.Context, string, bool) (bool, error) {
 		return true, nil
 	}
 }

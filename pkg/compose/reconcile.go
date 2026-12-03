@@ -171,7 +171,7 @@ type reconciler struct {
 // reconcile is the main entry point: it builds a Plan from desired vs observed state.
 // The prompt function is consulted while planning to confirm destructive
 // decisions (see the reconciler.prompt field).
-func reconcile(_ context.Context, project *types.Project, observed *ObservedState, options ReconcileOptions, prompt Prompt) (*planning.Plan, error) {
+func reconcile(ctx context.Context, project *types.Project, observed *ObservedState, options ReconcileOptions, prompt Prompt) (*planning.Plan, error) {
 	r := &reconciler{
 		project:                     project,
 		observed:                    observed,
@@ -199,7 +199,7 @@ func reconcile(_ context.Context, project *types.Project, observed *ObservedStat
 			return nil, err
 		}
 
-		if err := r.reconcileVolumes(); err != nil {
+		if err := r.reconcileVolumes(ctx); err != nil {
 			return nil, err
 		}
 
@@ -431,7 +431,7 @@ func (r *reconciler) planRecreateNetworks(keys []string) {
 // hash (e.g. created by an older Compose) is left untouched: without a
 // recorded hash there is no reliable way to tell configuration drift apart
 // from deliberate manual setup, and volumes carry data.
-func (r *reconciler) reconcileVolumes() error {
+func (r *reconciler) reconcileVolumes(ctx context.Context) error {
 	var diverged []string
 	for _, key := range slices.Sorted(maps.Keys(r.project.Volumes)) {
 		desired := r.project.Volumes[key]
@@ -474,6 +474,7 @@ func (r *reconciler) reconcileVolumes() error {
 			continue
 		}
 		confirmed, err := r.prompt(
+			ctx,
 			fmt.Sprintf("Volume %q exists but doesn't match configuration in compose file. Recreate (data will be lost)?", desired.Name),
 			false)
 		if err != nil {
