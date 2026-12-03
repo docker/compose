@@ -48,7 +48,10 @@ type buildOptions struct {
 	check      bool
 	sbom       string
 	provenance string
+	policy     []string
 }
+
+const policyFlagUsage = `(experimental) Build policy evaluation options (format: "[disabled=true|false][,strict=true|false][,log-level=level]")`
 
 func (opts buildOptions) toAPIBuildOptions(services []string) (api.BuildOptions, error) {
 	var SSHKeys []types.SSHKey
@@ -97,6 +100,7 @@ func (opts buildOptions) toAPIBuildOptions(services []string) (api.BuildOptions,
 		Builder:    builderName,
 		SBOM:       opts.sbom,
 		Provenance: opts.provenance,
+		Policy:     opts.policy,
 	}, nil
 }
 
@@ -139,6 +143,7 @@ func buildCommand(p *ProjectOptions, dockerCli command.Cli, backendOptions *Back
 	flags.BoolVar(&opts.deps, "with-dependencies", false, "Also build dependencies (transitively)")
 	flags.StringVar(&opts.provenance, "provenance", "", `Add a provenance attestation`)
 	flags.StringVar(&opts.sbom, "sbom", "", `Add a SBOM attestation`)
+	flags.StringArrayVar(&opts.policy, "policy", nil, policyFlagUsage)
 
 	flags.Bool("parallel", true, "Build images in parallel. DEPRECATED")
 	flags.MarkHidden("parallel") //nolint:errcheck
