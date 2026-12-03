@@ -157,7 +157,7 @@ func convert(ctx context.Context, dockerCli command.Cli, model map[string]any, o
 		return err
 	}
 	binds := []string{
-		fmt.Sprintf("%s:%s", dir, "/in"),
+		fmt.Sprintf("%s:%s:ro", dir, "/in"),
 		fmt.Sprintf("%s:%s", out, "/out"),
 	}
 	if opts.Templates != "" {
@@ -165,7 +165,7 @@ func convert(ctx context.Context, dockerCli command.Cli, model map[string]any, o
 		if err != nil {
 			return err
 		}
-		binds = append(binds, fmt.Sprintf("%s:%s", templateDir, "/templates"))
+		binds = append(binds, fmt.Sprintf("%s:%s:ro", templateDir, "/templates"))
 	}
 
 	for _, transformation := range opts.Transformations {
