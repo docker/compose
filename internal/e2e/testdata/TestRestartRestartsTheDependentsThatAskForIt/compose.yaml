@@ -1,0 +1,20 @@
+services:
+  db:
+    image: alpine
+    init: true
+    command: sleep infinity
+  web:
+    image: alpine
+    init: true
+    command: sleep infinity
+    depends_on:
+      db:
+        condition: service_started
+        restart: true
+  batch:
+    image: alpine
+    init: true
+    command: sleep infinity
+    depends_on:
+      db:
+        condition: service_started

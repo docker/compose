@@ -40,14 +40,17 @@ func TestStopTimeout(t *testing.T) {
 	tested, err := NewComposeService(cli)
 	assert.NilError(t, err)
 
-	api.EXPECT().ContainerList(gomock.Any(), projectFilterListOpt(false)).Return(
-		client.ContainerListResult{
-			Items: []container.Summary{
-				testContainer("service1", "123", false),
-				testContainer("service1", "456", false),
-				testContainer("service2", "789", false),
-			},
-		}, nil)
+	// the containers are listed to rebuild the project, then to observe the state
+	// the stop plan starts from
+	containers := client.ContainerListResult{
+		Items: []container.Summary{
+			testContainer("service1", "123", false),
+			testContainer("service1", "456", false),
+			testContainer("service2", "789", false),
+		},
+	}
+	api.EXPECT().ContainerList(gomock.Any(), projectFilterListOpt(false)).Return(containers, nil)
+	api.EXPECT().ContainerList(gomock.Any(), projectFilterListOpt(true)).Return(containers, nil)
 	api.EXPECT().VolumeList(
 		gomock.Any(),
 		client.VolumeListOptions{

@@ -47,6 +47,8 @@ type planExecutor struct {
 	// done. nil leaves hook execution silent, matching detached behavior. The
 	// pre_stop hooks of the Create phase (a recreation, a scale down) run before
 	// it is set: their output is only kept for the error of a hook that fails.
+	// A caller that has one from the start (the stop of an interactive up) sets
+	// it before run, which hands it on to runStart.
 	listener api.ContainerEventListener
 
 	// containersByService is a live view used to resolve service references
@@ -132,7 +134,7 @@ func (exec *planExecutor) run(ctx context.Context, plan *planning.Plan) error {
 	if err := pr.runCreate(ctx); err != nil {
 		return err
 	}
-	return pr.runStart(ctx, nil)
+	return pr.runStart(ctx, exec.listener)
 }
 
 // planRun is one execution of a Plan, split at the boundary between its two
@@ -283,11 +285,12 @@ func (r *planRun) runCreate(ctx context.Context) error {
 }
 
 // runStart dispatches the Start phase and waits for it. It refuses to run
-// before a successful Create phase, and to run twice. This is the only way to
-// give the executor a listener: it receives the pre_start/post_start hook
-// logs, and nil leaves them unstreamed. It is given here because an attached
-// caller only has one once it has set up its session, which happens after the
-// Create phase. It is set before any Start-phase node is dispatched, and the
+// before a successful Create phase, and to run twice. It is the way to give the
+// executor a listener once the Create phase is done (run, which has no phase
+// to act between, hands on the one set before it): it receives the
+// pre_start/post_start hook logs, and nil leaves them unstreamed. It is given
+// here because an attached caller only has one once it has set up its session,
+// which happens after the Create phase. It is set before any Start-phase node is dispatched, and the
 // operations of the Start phase that read it (pre_start, post_start) only run
 // after it is. The Create phase, whose pre_stop hooks read it and see nil, has
 // ended with all its goroutines by the time it is written.
@@ -612,6 +615,8 @@ func (exec *planExecutor) executeNode(ctx context.Context, node *planning.PlanNo
 		return exec.execRunPreStop(ctx, op)
 	case planning.OpStopContainer:
 		return exec.execStopContainer(ctx, op)
+	case planning.OpRestartContainer:
+		return exec.execRestartContainer(ctx, op)
 	case planning.OpRemoveContainer:
 		return exec.execRemoveContainer(ctx, op)
 	case planning.OpRenameContainer:
@@ -626,6 +631,8 @@ func (exec *planExecutor) executeNode(ctx context.Context, node *planning.PlanNo
 		return exec.execRunPostStart(ctx, op)
 	case planning.OpRunProvider:
 		return exec.compose.runPlugin(ctx, exec.project, *op.Service, "up")
+	case planning.OpStopProvider:
+		return exec.compose.runPlugin(ctx, exec.project, *op.Service, "stop")
 	default:
 		return fmt.Errorf("unknown operation type: %s", op.Type)
 	}

@@ -20,6 +20,7 @@ package compose
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"testing"
@@ -33,13 +34,24 @@ import (
 	"gotest.tools/v3/assert"
 
 	"github.com/docker/compose/v5/pkg/api"
+	"github.com/docker/compose/v5/pkg/mocks"
 )
 
-// These tests characterize the restart path: which depends_on relations
-// survive project preparation, and the per-container sequence (pre_stop →
-// ContainerRestart → post_start) with its events. restart still walks the
-// dependency order itself (InDependencyOrder) but shares the hook/wait
-// primitives with the plan.
+// These tests characterize the restart: which depends_on relations survive
+// project preparation, and the per-container sequence (pre_stop →
+// ContainerRestart → post_start) with its events, as the plan runs it. The shape
+// of the plan itself is in reconcile_restart_test.go.
+
+// restartOf runs a restart of project, whose containers the engine lists, and
+// returns its error.
+func restartOf(t *testing.T, svc *composeService, apiClient *mocks.MockAPIClient, project *types.Project, options api.RestartOptions, containers ...container.Summary) error {
+	t.Helper()
+	// listed twice: to resolve the project, then to observe what it runs
+	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
+		Return(client.ContainerListResult{Items: containers}, nil).Times(2)
+	options.Project = project
+	return svc.restart(t.Context(), project.Name, options)
+}
 
 // TestPrepareRestartProject locks the selection semantics: only depends_on
 // relations declaring restart:true are kept, and naming services includes
@@ -143,7 +155,8 @@ func TestRestartContainer_Order(t *testing.T) {
 	apiClient.EXPECT().ExecInspect(gomock.Any(), "exec-start", gomock.Any()).
 		Return(client.ExecInspectResult{ExitCode: 0}, nil).After(postStartAttach)
 
-	err := svc.restartContainer(t.Context(), service, ctr, api.RestartOptions{})
+	project := &types.Project{Name: "prj", Services: types.Services{"web": service}}
+	err := restartOf(t, svc, apiClient, project, api.RestartOptions{}, ctr)
 	assert.NilError(t, err)
 
 	assert.DeepEqual(t, rec.summary(), []string{
@@ -170,7 +183,8 @@ func TestRestartContainerSkipsHooksForRelay(t *testing.T) {
 	apiClient.EXPECT().ContainerRestart(gomock.Any(), relay.ID, gomock.Any()).
 		Return(client.ContainerRestartResult{}, nil)
 
-	err := svc.restartContainer(t.Context(), service, relay, api.RestartOptions{})
+	project := &types.Project{Name: "prj", Services: types.Services{"db": service}}
+	err := restartOf(t, svc, apiClient, project, api.RestartOptions{}, relay)
 	assert.NilError(t, err)
 }
 
@@ -191,7 +205,8 @@ func TestRestartContainerSkipsHooksInDryRun(t *testing.T) {
 	apiClient.EXPECT().ContainerRestart(gomock.Any(), ctr.ID, gomock.Any()).
 		Return(client.ContainerRestartResult{}, nil)
 
-	err := svc.restartContainer(t.Context(), service, ctr, api.RestartOptions{})
+	project := &types.Project{Name: "prj", Services: types.Services{"web": service}}
+	err := restartOf(t, svc, apiClient, project, api.RestartOptions{}, ctr)
 	assert.NilError(t, err)
 }
 
@@ -212,7 +227,8 @@ func TestRestartContainerRestartsWhenPreStopConflicts(t *testing.T) {
 	apiClient.EXPECT().ContainerRestart(gomock.Any(), ctr.ID, gomock.Any()).
 		Return(client.ContainerRestartResult{}, nil)
 
-	err := svc.restartContainer(t.Context(), service, ctr, api.RestartOptions{})
+	project := &types.Project{Name: "prj", Services: types.Services{"web": service}}
+	err := restartOf(t, svc, apiClient, project, api.RestartOptions{}, ctr)
 	assert.NilError(t, err)
 }
 
@@ -238,7 +254,7 @@ func TestRestart_ConcurrencyIsBoundedAcrossServices(t *testing.T) {
 	}
 
 	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
-		Return(client.ContainerListResult{Items: containers}, nil)
+		Return(client.ContainerListResult{Items: containers}, nil).Times(2)
 
 	tracker := &peakConcurrencyTracker{}
 	apiClient.EXPECT().ContainerRestart(gomock.Any(), gomock.Any(), gomock.Any()).
@@ -270,7 +286,7 @@ func TestRestart_WaitsForADependencyBeforeRestartingItsDependent(t *testing.T) {
 	webCtr := stoppedServiceContainer("web", 1, container.StateRunning)
 
 	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
-		Return(client.ContainerListResult{Items: []container.Summary{dbCtr, webCtr}}, nil)
+		Return(client.ContainerListResult{Items: []container.Summary{dbCtr, webCtr}}, nil).Times(2)
 	dbRestart := apiClient.EXPECT().ContainerRestart(gomock.Any(), dbCtr.ID, gomock.Any()).
 		Return(client.ContainerRestartResult{}, nil)
 	dbHealthy := apiClient.EXPECT().ContainerInspect(gomock.Any(), dbCtr.ID, gomock.Any()).
@@ -311,10 +327,94 @@ func TestRestartContainer_PassesTheTimeoutInWholeSeconds(t *testing.T) {
 					return client.ContainerRestartResult{}, nil
 				})
 
-			err := svc.restartContainer(t.Context(), types.ServiceConfig{Name: "web"}, ctr, api.RestartOptions{Timeout: tt.timeout})
+			project := &types.Project{Name: "prj", Services: types.Services{"web": {Name: "web"}}}
+			err := restartOf(t, svc, apiClient, project, api.RestartOptions{Timeout: tt.timeout}, ctr)
 
 			assert.NilError(t, err)
 			assert.DeepEqual(t, got.Timeout, tt.want)
 		})
 	}
+}
+
+// TestRestart_FailedRestartStopsItsDependents pins what a failure of the
+// restart of a dependency does: the error is returned, its row ends on it, and
+// the services that follow it are not restarted.
+func TestRestart_FailedRestartStopsItsDependents(t *testing.T) {
+	svc, apiClient, rec := newStartTestService(t)
+
+	db := types.ServiceConfig{Name: "db"}
+	web := types.ServiceConfig{Name: "web"}
+	web.DependsOn = types.DependsOnConfig{"db": {Condition: types.ServiceConditionStarted, Restart: true, Required: true}}
+	project := &types.Project{Name: "prj", Services: types.Services{"db": db, "web": web}}
+	dbCtr := serviceContainer("db")
+	webCtr := serviceContainer("web")
+
+	// no restart is expected for web: gomock fails the test if one is made
+	apiClient.EXPECT().ContainerRestart(gomock.Any(), dbCtr.ID, gomock.Any()).
+		Return(client.ContainerRestartResult{}, errors.New("cannot restart"))
+
+	err := restartOf(t, svc, apiClient, project, api.RestartOptions{}, dbCtr, webCtr)
+
+	assert.ErrorContains(t, err, "cannot restart")
+	assert.Assert(t, rec.contains("Container prj-db-1: Restarting"))
+	assert.Assert(t, !rec.contains("Container prj-web-1: Restarting"), rec.summary())
+}
+
+// A condition that cannot hold because its dependency has no container fails the
+// restart before anything is restarted, as an unmet required dependency does.
+func TestRestart_RequiredDependencyWithoutContainerFails(t *testing.T) {
+	svc, apiClient, _ := newStartTestService(t)
+
+	web := types.ServiceConfig{Name: "web"}
+	web.DependsOn = types.DependsOnConfig{"db": {Condition: types.ServiceConditionHealthy, Restart: true, Required: true}}
+	project := &types.Project{Name: "prj", Services: types.Services{"db": {Name: "db"}, "web": web}}
+
+	// no restart is expected: gomock fails the test if one is made
+	err := restartOf(t, svc, apiClient, project, api.RestartOptions{}, serviceContainer("web"))
+
+	assert.ErrorContains(t, err, "missing dependency db")
+}
+
+// The row of a container says Started once the engine restarted it, before the
+// post_start hooks run, and a failing hook is reported by the error of the restart.
+func TestRestart_StartedBeforePostStartHooks(t *testing.T) {
+	svc, apiClient, rec := newStartTestService(t)
+
+	web := types.ServiceConfig{Name: "web"}
+	web.PostStart = []types.ServiceHook{{Command: types.ShellCommand{"warmup"}}}
+	project := &types.Project{Name: "prj", Services: types.Services{"web": web}}
+	ctr := serviceContainer("web")
+
+	restart := apiClient.EXPECT().ContainerRestart(gomock.Any(), ctr.ID, gomock.Any()).
+		Return(client.ContainerRestartResult{}, nil)
+	apiClient.EXPECT().ExecCreate(gomock.Any(), ctr.ID, gomock.Any()).
+		DoAndReturn(func(context.Context, string, client.ExecCreateOptions) (client.ExecCreateResult, error) {
+			assert.Assert(t, rec.contains("Container prj-web-1: Started"), "Started comes before the hooks: %v", rec.summary())
+			return client.ExecCreateResult{}, errors.New("hook failed")
+		}).After(restart)
+
+	err := restartOf(t, svc, apiClient, project, api.RestartOptions{}, ctr)
+
+	assert.ErrorContains(t, err, "hook failed")
+}
+
+// A failing pre_stop hook ends the row on the error and leaves the container
+// as it is: nothing is restarted.
+func TestRestart_FailedPreStopHookDoesNotRestart(t *testing.T) {
+	svc, apiClient, rec := newStartTestService(t)
+
+	web := types.ServiceConfig{Name: "web"}
+	web.PreStop = []types.ServiceHook{{Command: types.ShellCommand{"quiesce"}}}
+	project := &types.Project{Name: "prj", Services: types.Services{"web": web}}
+	ctr := serviceContainer("web")
+
+	// no restart is expected: gomock fails the test if one is made
+	apiClient.EXPECT().ExecCreate(gomock.Any(), ctr.ID, gomock.Any()).
+		Return(client.ExecCreateResult{}, errors.New("hook failed"))
+
+	err := restartOf(t, svc, apiClient, project, api.RestartOptions{}, ctr)
+
+	assert.ErrorContains(t, err, "hook failed")
+	assert.Assert(t, rec.contains("Container prj-web-1: Restarting"), rec.summary())
+	assert.Assert(t, !rec.contains("Container prj-web-1: Started"), rec.summary())
 }
