@@ -17,6 +17,7 @@
 package compose
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -35,18 +36,18 @@ import (
 )
 
 // noPrompt is a Prompt that should never be called in tests that don't expect it.
-func noPrompt(msg string, _ bool) (bool, error) {
+func noPrompt(_ context.Context, msg string, _ bool) (bool, error) {
 	panic("unexpected prompt call: " + msg)
 }
 
 // yesPrompt confirms every prompt (equivalent to `--yes`).
-func yesPrompt(_ string, _ bool) (bool, error) {
+func yesPrompt(_ context.Context, _ string, _ bool) (bool, error) {
 	return true, nil
 }
 
 // declinePrompt rejects every prompt (the default answer for a non-interactive
 // session with no input).
-func declinePrompt(_ string, _ bool) (bool, error) {
+func declinePrompt(_ context.Context, _ string, _ bool) (bool, error) {
 	return false, nil
 }
 
@@ -55,7 +56,7 @@ type recordingPrompt struct {
 	messages []string
 }
 
-func (p *recordingPrompt) confirm(msg string, _ bool) (bool, error) {
+func (p *recordingPrompt) confirm(_ context.Context, msg string, _ bool) (bool, error) {
 	p.messages = append(p.messages, msg)
 	return true, nil
 }
@@ -615,7 +616,7 @@ func TestReconcileVolumes_DivergedPromptMessage(t *testing.T) {
 func TestReconcileVolumes_DivergedPromptError(t *testing.T) {
 	project, observed := divergedVolumeProject(t, 1, 1)
 
-	boom := func(_ string, _ bool) (bool, error) { return false, errors.New("boom") }
+	boom := func(_ context.Context, _ string, _ bool) (bool, error) { return false, errors.New("boom") }
 	_, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), boom)
 	assert.ErrorContains(t, err, "boom")
 }
@@ -755,7 +756,7 @@ func TestReconcileVolumes_DivergedPartialConfirm(t *testing.T) {
 
 	// Confirm data1 only (sorted order: data1 prompted first).
 	first := true
-	prompt := func(_ string, _ bool) (bool, error) {
+	prompt := func(_ context.Context, _ string, _ bool) (bool, error) {
 		if first {
 			first = false
 			return true, nil

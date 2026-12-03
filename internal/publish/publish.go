@@ -65,7 +65,7 @@ type Backend interface {
 	// DryRun tells whether the operation only reports what it would do.
 	DryRun() bool
 	// Prompt asks the user a yes/no question.
-	Prompt(message string, defaultValue bool) (bool, error)
+	Prompt(ctx context.Context, message string, defaultValue bool) (bool, error)
 	// Push pushes the images built for the project, as part of the operation
 	// already running: it opens no progress bracket of its own.
 	Push(ctx context.Context, project *types.Project, options api.PushOptions) error
@@ -401,7 +401,7 @@ func (s *Service) preChecks(ctx context.Context, project *types.Project, options
 			}
 		}
 		b.WriteString("Are you ok to publish these bind mount declarations?")
-		confirm, err := s.backend.Prompt(b.String(), false)
+		confirm, err := s.backend.Prompt(ctx, b.String(), false)
 		if err != nil || !confirm {
 			return false, err
 		}
@@ -420,7 +420,7 @@ func (s *Service) preChecks(ctx context.Context, project *types.Project, options
 			fmt.Fprintf(&b, "%q: %s\n", val.Key, val.Value)
 		}
 		b.WriteString("Are you ok to publish these sensitive data?")
-		confirm, err := s.backend.Prompt(b.String(), false)
+		confirm, err := s.backend.Prompt(ctx, b.String(), false)
 		if err != nil || !confirm {
 			return false, err
 		}
@@ -495,13 +495,13 @@ func (s *Service) checkEnvironmentVariables(ctx context.Context, project *types.
 	}
 
 	if !options.WithEnvironment && findings.hasEnvFinding() {
-		if err := s.confirmOrCancel(buildEnvPromptMessage(findings.services)); err != nil {
+		if err := s.confirmOrCancel(ctx, buildEnvPromptMessage(findings.services)); err != nil {
 			return err
 		}
 	}
 
 	if len(findings.configsLiteralContent) > 0 {
-		if err := s.confirmOrCancel(buildConfigContentPromptMessage(findings.configsLiteralContent)); err != nil {
+		if err := s.confirmOrCancel(ctx, buildConfigContentPromptMessage(findings.configsLiteralContent)); err != nil {
 			return err
 		}
 	}
@@ -513,8 +513,8 @@ func (s *Service) checkEnvironmentVariables(ctx context.Context, project *types.
 //   - the prompt's error verbatim, if it failed;
 //   - api.ErrCanceled if the user declined;
 //   - nil if the user accepted.
-func (s *Service) confirmOrCancel(message string) error {
-	confirm, err := s.backend.Prompt(message, false)
+func (s *Service) confirmOrCancel(ctx context.Context, message string) error {
+	confirm, err := s.backend.Prompt(ctx, message, false)
 	if err != nil {
 		return err
 	}

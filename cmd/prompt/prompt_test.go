@@ -19,6 +19,7 @@ package prompt
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"strings"
@@ -28,6 +29,8 @@ import (
 	"github.com/creack/pty"
 	"github.com/docker/cli/cli/streams"
 	"gotest.tools/v3/assert"
+
+	"github.com/docker/compose/v5/pkg/api"
 )
 
 // TestPipeConfirmSequential verifies consecutive piped confirmations consume
@@ -39,13 +42,66 @@ func TestPipeConfirmSequential(t *testing.T) {
 		stdout: &stdout,
 	}
 
-	got, err := pipe.Confirm("first? ", false)
+	got, err := pipe.Confirm(t.Context(), "first? ", false)
 	assert.NilError(t, err)
 	assert.Assert(t, got)
 
-	got, err = pipe.Confirm("second? ", true)
+	got, err = pipe.Confirm(t.Context(), "second? ", true)
 	assert.NilError(t, err)
 	assert.Assert(t, !got)
+}
+
+// TestPipeConfirmCancel verifies that a piped confirmation stops waiting for
+// input as soon as its context is canceled.
+func TestPipeConfirmCancel(t *testing.T) {
+	stdin, writer := io.Pipe() // never written to: Confirm would block forever
+	t.Cleanup(func() { _ = writer.Close() })
+	pipe := Pipe{stdin: stdin, stdout: io.Discard}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := pipe.Confirm(ctx, "continue? ", false)
+		done <- err
+	}()
+
+	cancel()
+
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for the prompt to return after cancellation")
+	}
+}
+
+// TestUserConfirmCancel verifies that an interactive confirmation stops
+// waiting for input when its context is canceled, and gives the terminal back
+// in cooked mode.
+func TestUserConfirmCancel(t *testing.T) {
+	ptmx, user := newTestUser(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := user.Confirm(ctx, "Continue?", false)
+		done <- err
+	}()
+
+	readUntil(t, ptmx, "Continue? [y/N]: ")
+	cancel()
+
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for the prompt to return after cancellation")
+	}
+
+	// A terminal back in cooked mode echoes what it receives; in raw mode it doesn't.
+	_, err := ptmx.Write([]byte("z"))
+	assert.NilError(t, err)
+	readUntil(t, ptmx, "z")
 }
 
 // TestUserConfirm verifies that an interactive terminal confirmation returns
@@ -59,7 +115,7 @@ func TestUserConfirm(t *testing.T) {
 	}, 1)
 
 	go func() {
-		answer, err := user.Confirm("Continue?", false)
+		answer, err := user.Confirm(t.Context(), "Continue?", false)
 		done <- struct {
 			answer bool
 			err    error
@@ -96,7 +152,7 @@ func TestUserConfirmDefault(t *testing.T) {
 	}, 1)
 
 	go func() {
-		answer, err := user.Confirm("Continue?", true)
+		answer, err := user.Confirm(t.Context(), "Continue?", true)
 		done <- struct {
 			answer bool
 			err    error
@@ -127,7 +183,7 @@ func TestUserConfirmSequential(t *testing.T) {
 		err           error
 	}, 1)
 	go func() {
-		first, err := user.Confirm("first?", false)
+		first, err := user.Confirm(t.Context(), "first?", false)
 		if err != nil {
 			done <- struct {
 				first, second bool
@@ -135,7 +191,7 @@ func TestUserConfirmSequential(t *testing.T) {
 			}{err: err}
 			return
 		}
-		second, err := user.Confirm("second?", true)
+		second, err := user.Confirm(t.Context(), "second?", true)
 		done <- struct {
 			first, second bool
 			err           error
@@ -169,6 +225,8 @@ func TestReadLineInterrupt(t *testing.T) {
 	)
 
 	assert.ErrorIs(t, err, errInterrupt)
+	// AdaptCmd turns a canceled command into exit code 130, as for SIGINT.
+	assert.Assert(t, api.IsErrCanceled(err))
 	assert.Equal(t, stdout.String(), "\r\n")
 }
 

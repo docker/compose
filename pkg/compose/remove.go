@@ -86,7 +86,7 @@ func (s *composeService) Remove(ctx context.Context, projectName string, options
 	if options.Force {
 		_, _ = fmt.Fprintln(s.stdout(), msg)
 	} else {
-		confirm, err := s.prompt(msg, false)
+		confirm, err := s.prompt(ctx, msg, false)
 		if err != nil {
 			return err
 		}

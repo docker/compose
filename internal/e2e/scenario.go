@@ -31,6 +31,7 @@ import (
 	"github.com/moby/moby/client"
 	"github.com/moby/moby/client/pkg/versions"
 	"gotest.tools/v3/icmd"
+	"gotest.tools/v3/poll"
 )
 
 // Scenario is a thin declarative layer over the e2e CLI helpers: a test reads
@@ -329,7 +330,7 @@ func (s *Scenario) Step(name string, action Action, checks ...Check) *Scenario {
 	t.Logf("step: %s — %s", name, strings.Join(cmd.Command, " "))
 
 	begin := time.Now()
-	res := icmd.RunCmd(cmd)
+	res := s.run(action, cmd)
 	rec := stepRecord{name: name, command: strings.Join(cmd.Command, " "), result: res, duration: time.Since(begin)}
 	s.steps = append(s.steps, rec)
 
@@ -350,6 +351,45 @@ func (s *Scenario) Step(name string, action Action, checks ...Check) *Scenario {
 		}
 	}
 	return s
+}
+
+// run executes the command and waits for it. An action signaled on output
+// gets an open standard input — a prompt waiting on it never sees EOF — and
+// its signal as soon as the output shows the expected text.
+func (s *Scenario) run(action Action, cmd icmd.Cmd) *icmd.Result {
+	s.t.Helper()
+	if action.signalOn == "" {
+		return icmd.RunCmd(cmd)
+	}
+	if action.timeout == 0 {
+		s.t.Fatal("SignaledOnOutput requires Within: a command that never prints the expected text would hang")
+	}
+	// held is the write end, kept open so the command never sees EOF on stdin.
+	stdin, held, err := os.Pipe()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		_ = held.Close()
+	}()
+	cmd.Stdin = stdin
+
+	res := icmd.StartCmd(cmd)
+	if res.Error != nil {
+		return res
+	}
+	// poll.WaitOn fails the test without returning: signal the command then
+	// too, as the docker CLI relays it to the compose plugin it runs.
+	s.t.Cleanup(func() { _ = res.Cmd.Process.Signal(action.signal) })
+	poll.WaitOn(s.t, func(poll.LogT) poll.Result {
+		if strings.Contains(res.Combined(), action.signalOn) {
+			return poll.Success()
+		}
+		return poll.Continue("waiting for %q in the output", action.signalOn)
+	}, poll.WithDelay(20*time.Millisecond), poll.WithTimeout(action.timeout))
+	_ = res.Cmd.Process.Signal(action.signal)
+	return icmd.WaitOnCmd(action.timeout, res)
 }
 
 // command materializes an action into a runnable command, layering scenario
@@ -608,6 +648,9 @@ type Action struct {
 	stdin   string
 	mayFail bool
 	timeout time.Duration
+
+	signal   os.Signal
+	signalOn string
 }
 
 // ComposeCmd runs `docker compose <args>` against the scenario's compose
@@ -656,6 +699,16 @@ func (a Action) WithStdin(input string) Action {
 // step.
 func (a Action) Within(timeout time.Duration) Action {
 	a.timeout = timeout
+	return a
+}
+
+// SignaledOnOutput holds the command's standard input open and sends it sig as
+// soon as its output contains text, e.g. to terminate an interactive prompt the
+// way `timeout` does. It requires Within, which bounds a command that ignores
+// the signal.
+func (a Action) SignaledOnOutput(sig os.Signal, text string) Action {
+	a.signal = sig
+	a.signalOn = text
 	return a
 }
 

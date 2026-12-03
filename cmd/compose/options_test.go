@@ -433,7 +433,7 @@ func TestConfirmRemoteIncludes(t *testing.T) {
 				cli.EXPECT().In().Return(streams.NewIn(inbuf)).AnyTimes()
 			}
 
-			err := confirmRemoteIncludes(cli, tt.opts, tt.assumeYes)
+			err := confirmRemoteIncludes(t.Context(), cli, tt.opts, tt.assumeYes)
 
 			if tt.wantErr {
 				assert.Error(t, err, tt.errMessage)

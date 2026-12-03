@@ -44,7 +44,7 @@ import (
 
 // Confirm asks the user to confirm a destructive action described by
 // message, returning defaultValue when no explicit answer can be read.
-type Confirm func(message string, defaultValue bool) (bool, error)
+type Confirm func(ctx context.Context, message string, defaultValue bool) (bool, error)
 
 type ConvertOptions struct {
 	Output          string
@@ -77,7 +77,7 @@ func Convert(ctx context.Context, dockerCli command.Cli, project *types.Project,
 	}
 
 	if opts.Output != "" {
-		if err := prepareOutputDir(opts); err != nil {
+		if err := prepareOutputDir(ctx, opts); err != nil {
 			return err
 		}
 	}
@@ -88,7 +88,7 @@ func Convert(ctx context.Context, dockerCli command.Cli, project *types.Project,
 // prepareOutputDir makes sure output exists and is empty. If it already
 // contains files, it asks for confirmation before deleting them, so a typo
 // or misuse (e.g. -o . or -o $HOME) doesn't silently destroy user data.
-func prepareOutputDir(opts ConvertOptions) error {
+func prepareOutputDir(ctx context.Context, opts ConvertOptions) error {
 	empty, err := isEmptyOrMissingDir(opts.Output)
 	if err != nil {
 		return err
@@ -100,6 +100,7 @@ func prepareOutputDir(opts ConvertOptions) error {
 	confirmed := false
 	if opts.Confirm != nil {
 		confirmed, err = opts.Confirm(
+			ctx,
 			fmt.Sprintf("Output directory '%s' is not empty, all its content will be permanently deleted. Continue?", opts.Output),
 			false)
 		if err != nil {

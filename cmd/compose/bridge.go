@@ -83,7 +83,7 @@ func convertCommand(p *ProjectOptions, dockerCli command.Cli) *cobra.Command {
 		PreRunE: rejectDryRun,
 		RunE: Adapt(func(ctx context.Context, args []string) error {
 			if assumeYes {
-				convertOpts.Confirm = func(string, bool) (bool, error) { return true, nil }
+				convertOpts.Confirm = func(context.Context, string, bool) (bool, error) { return true, nil }
 			} else {
 				convertOpts.Confirm = prompt.NewPrompt(dockerCli.In(), dockerCli.Out()).Confirm
 			}

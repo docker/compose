@@ -1,0 +1,11 @@
+services:
+  app:
+    image: alpine
+    command: sleep infinity
+    volumes:
+      - data:/data
+
+volumes:
+  data:
+    labels:
+      version: "1"
