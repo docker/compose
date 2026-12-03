@@ -20,15 +20,19 @@ import (
 	"context"
 
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/distribution/reference"
+	"github.com/docker/cli/cli/config/configfile"
 	"github.com/moby/moby/client"
+	godigest "github.com/opencontainers/go-digest"
 	"github.com/sirupsen/logrus"
 
 	"github.com/docker/compose/v5/internal/images"
+	"github.com/docker/compose/v5/internal/registry"
 	"github.com/docker/compose/v5/pkg/api"
 )
 
-// The images command, the identity of a local image and the removal of images
-// live in internal/images: composeService serves them by handing that package
+// The pull and the push, the images command, the identity of a local image and
+// the removal of images live in internal/images: composeService serves them by handing that package
 // the engine they act on. What follows are the forwarders the rest of this
 // package still calls, and serviceImageDigest, which depends on the
 // pinnedImageDigest type of build.go.
@@ -39,6 +43,43 @@ func (s *composeService) images() *images.Service {
 
 func (s *composeService) Images(ctx context.Context, projectName string, options api.ImagesOptions) (map[string]api.ImageSummary, error) {
 	return s.images().Images(ctx, projectName, options)
+}
+
+func (s *composeService) Pull(ctx context.Context, project *types.Project, options api.PullOptions) error {
+	return Run(ctx, func(ctx context.Context) error {
+		return s.pull(ctx, project, options)
+	}, "pull", s.events)
+}
+
+func (s *composeService) pull(ctx context.Context, project *types.Project, options api.PullOptions) error {
+	return s.images().Pull(ctx, project, options)
+}
+
+func (s *composeService) pullRequiredImages(ctx context.Context, project *types.Project, local map[string]api.ImageSummary, quietPull bool) error {
+	return s.images().PullRequired(ctx, project, local, quietPull)
+}
+
+func (s *composeService) Push(ctx context.Context, project *types.Project, options api.PushOptions) error {
+	if options.Quiet {
+		return s.push(ctx, project, options)
+	}
+	return Run(ctx, func(ctx context.Context) error {
+		return s.push(ctx, project, options)
+	}, "push", s.events)
+}
+
+func (s *composeService) push(ctx context.Context, project *types.Project, options api.PushOptions) error {
+	return s.images().Push(ctx, project, options)
+}
+
+// ImageDigestResolver creates a func able to resolve image digest from a
+// docker ref, for pinning image references in a reproducible compose model
+// (`config --resolve-image-digests`). It delegates to
+// registry.ImageDigestResolver, which documents which digest kind it returns.
+//
+// Docker Hub credentials come from the Docker Desktop session first.
+func ImageDigestResolver(ctx context.Context, file *configfile.ConfigFile, apiClient client.APIClient) func(named reference.Named) (godigest.Digest, error) {
+	return registry.ImageDigestResolver(ctx, registry.NewDesktopAuthProvider(file), apiClient)
 }
 
 func (s *composeService) inspectLocalImages(ctx context.Context, repoTags []string) (map[string]client.ImageInspectResult, error) {
@@ -113,4 +154,25 @@ func (b imagesBackend) RuntimeAPIVersion(ctx context.Context) (string, error) {
 
 func (b imagesBackend) ClassifyRemovalError(err error) (stillInUse, alreadyGone bool) {
 	return classifyRemovalError(err)
+}
+
+func (b imagesBackend) Events() api.EventProcessor {
+	return b.s.events
+}
+
+func (b imagesBackend) DryRun() bool {
+	return b.s.dryRun
+}
+
+func (b imagesBackend) AuthProvider() registry.AuthProvider {
+	return b.s.authProvider()
+}
+
+func (b imagesBackend) LocalImages(ctx context.Context, project *types.Project) (map[string]api.ImageSummary, error) {
+	imgs, _, err := b.s.getLocalImagesDigests(ctx, project)
+	return imgs, err
+}
+
+func (b imagesBackend) EnsureProviderImages(ctx context.Context, project *types.Project) error {
+	return b.s.ensureProviderImages(ctx, project, nil, providerPullPolicyAlways)
 }

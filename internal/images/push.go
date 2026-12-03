@@ -14,7 +14,7 @@
    limitations under the License.
 */
 
-package compose
+package images
 
 import (
 	"context"
@@ -34,24 +34,18 @@ import (
 	"github.com/docker/compose/v5/pkg/api"
 )
 
-func (s *composeService) Push(ctx context.Context, project *types.Project, options api.PushOptions) error {
-	if options.Quiet {
-		return s.push(ctx, project, options)
-	}
-	return Run(ctx, func(ctx context.Context) error {
-		return s.push(ctx, project, options)
-	}, "push", s.events)
-}
-
-func (s *composeService) push(ctx context.Context, project *types.Project, options api.PushOptions) error {
-	eg, ctx := concurrency.NewErrgroup(ctx, s.maxConcurrency)
+// Push pushes the images the services of a project build, with the tags the
+// build gives them.
+func (s *Service) Push(ctx context.Context, project *types.Project, options api.PushOptions) error {
+	eg, ctx := concurrency.NewErrgroup(ctx, s.backend.MaxConcurrency())
+	events := s.backend.Events()
 
 	for _, service := range project.Services {
 		if service.Build == nil || service.Image == "" {
 			if options.ImageMandatory && service.Image == "" && service.Provider == nil {
 				return fmt.Errorf("%q attribute is mandatory to push an image for service %q", "service.image", service.Name)
 			}
-			s.events.On(api.Resource{
+			events.On(api.Resource{
 				ID:     service.Name,
 				Status: api.Done,
 				Text:   "Skipped",
@@ -66,19 +60,19 @@ func (s *composeService) push(ctx context.Context, project *types.Project, optio
 		for _, tag := range tags {
 			eg.Go(func() error {
 				if options.IgnoreMissing && s.isMissingLocally(ctx, tag) {
-					s.events.On(progress.New(tag, api.Done, "Skipped", "No local image"))
+					events.On(progress.New(tag, api.Done, "Skipped", "No local image"))
 					return nil
 				}
-				s.events.On(progress.New(tag, api.Working, "Pushing"))
+				events.On(progress.New(tag, api.Working, "Pushing"))
 				err := s.pushServiceImage(ctx, tag, options.Quiet)
 				if err != nil {
 					if !options.IgnoreFailures {
-						s.events.On(progress.New(tag, api.Error, err.Error()))
+						events.On(progress.New(tag, api.Error, err.Error()))
 						return err
 					}
-					s.events.On(progress.New(tag, api.Warning, err.Error()))
+					events.On(progress.New(tag, api.Warning, err.Error()))
 				} else {
-					s.events.On(progress.New(tag, api.Done, "Pushed"))
+					events.On(progress.New(tag, api.Done, "Pushed"))
 				}
 				return nil
 			})
@@ -89,23 +83,23 @@ func (s *composeService) push(ctx context.Context, project *types.Project, optio
 
 // isMissingLocally tells whether the image is known to be absent from the local image store; any other failure
 // to look it up is left to the push to report.
-func (s *composeService) isMissingLocally(ctx context.Context, tag string) bool {
-	_, err := s.apiClient().ImageInspect(ctx, tag)
+func (s *Service) isMissingLocally(ctx context.Context, tag string) bool {
+	_, err := s.backend.ImageAPI().ImageInspect(ctx, tag)
 	return errdefs.IsNotFound(err)
 }
 
-func (s *composeService) pushServiceImage(ctx context.Context, tag string, quietPush bool) error {
+func (s *Service) pushServiceImage(ctx context.Context, tag string, quietPush bool) error {
 	ref, err := reference.ParseNormalizedNamed(tag)
 	if err != nil {
 		return err
 	}
 
-	encodedAuth, err := registry.EncodedAuth(ref, s.authProvider())
+	encodedAuth, err := registry.EncodedAuth(ref, s.backend.AuthProvider())
 	if err != nil {
 		return err
 	}
 
-	stream, err := s.apiClient().ImagePush(ctx, tag, client.ImagePushOptions{
+	stream, err := s.backend.ImageAPI().ImagePush(ctx, tag, client.ImagePushOptions{
 		RegistryAuth: encodedAuth,
 	})
 	if err != nil {
@@ -113,7 +107,7 @@ func (s *composeService) pushServiceImage(ctx context.Context, tag string, quiet
 	}
 	return decodeProgressStream(stream, func(jm jsonstream.Message) {
 		if !quietPush {
-			toPushProgressEvent(tag, jm, s.events)
+			toPushProgressEvent(tag, jm, s.backend.Events())
 		}
 	})
 }
