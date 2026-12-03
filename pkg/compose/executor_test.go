@@ -202,14 +202,14 @@ func TestExecutePlanStopRemoveContainer(t *testing.T) {
 	assert.NilError(t, err)
 }
 
-// emptyObservedState returns an ObservedState with no containers/networks/volumes,
+// emptyObservedState returns an observedState with no containers/networks/volumes,
 // suitable for executor tests that don't exercise service-reference resolution.
-func emptyObservedState(project string) *ObservedState {
-	return &ObservedState{
+func emptyObservedState(project string) *observedState {
+	return &observedState{
 		ProjectName: project,
-		Containers:  map[string][]ObservedContainer{},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{},
+		Containers:  map[string][]observedContainer{},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{},
 	}
 }
 
@@ -270,13 +270,13 @@ func TestExecutePlanRemoveContainerDropsFromCache(t *testing.T) {
 	apiClient.EXPECT().ContainerRemove(gomock.Any(), "old-id", gomock.Any()).
 		Return(client.ContainerRemoveResult{}, nil)
 
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "test",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"web": {{ID: "old-id", Summary: oldCtr}},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	plan := &planning.Plan{}
@@ -330,15 +330,15 @@ func TestExecutePlanConcurrentRemovesCacheCoherence(t *testing.T) {
 			Return(client.ContainerRemoveResult{}, nil)
 	}
 
-	webContainers := make([]ObservedContainer, replicas)
+	webContainers := make([]observedContainer, replicas)
 	for i := range ctrs {
-		webContainers[i] = ObservedContainer{ID: ctrs[i].ID, Summary: ctrs[i]}
+		webContainers[i] = observedContainer{ID: ctrs[i].ID, Summary: ctrs[i]}
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "test",
-		Containers:  map[string][]ObservedContainer{"web": webContainers},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{},
+		Containers:  map[string][]observedContainer{"web": webContainers},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{},
 	}
 
 	// Build N independent Stop→Remove chains. The errgroup will fan them out
@@ -758,17 +758,17 @@ func TestExecutePlanCreateHookContainer(t *testing.T) {
 			{ContainerSpec: types.ContainerSpec{Command: types.ShellCommand{"init"}}},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "test",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"web": {
 				// Deliberately listed out of order: replica 2 first.
 				{ID: "c2", Summary: container.Summary{ID: "c2", Labels: map[string]string{api.ContainerNumberLabel: "2"}}},
 				{ID: "c1", Summary: container.Summary{ID: "c1", Labels: map[string]string{api.ContainerNumberLabel: "1"}}},
 			},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	var gotOpts client.ContainerCreateOptions
