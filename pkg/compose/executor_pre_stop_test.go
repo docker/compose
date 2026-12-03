@@ -201,16 +201,19 @@ func TestExecutePlanStopsRunningHooksAtTheFirstFailure(t *testing.T) {
 	assert.ErrorContains(t, err, "exited with status 1")
 }
 
-// A container removed since it was listed: the hook finds nothing and the stop
-// reports it, as it does for a container without hooks.
-func TestExecutePlanLeavesAGoneContainerToTheStop(t *testing.T) {
+// A container removed since it was listed: the hook finds nothing, the stop
+// finds it already stopped and the removal reports it, as it does for a
+// container without hooks.
+func TestExecutePlanLeavesAGoneContainerToTheRemoval(t *testing.T) {
 	svc, apiClient, _ := newStartTestService(t)
 	ctr := serviceContainer("web")
 
 	hooks := apiClient.EXPECT().ExecCreate(gomock.Any(), ctr.ID, gomock.Any()).
 		Return(client.ExecCreateResult{}, errdefs.ErrNotFound.WithMessage("No such container"))
-	apiClient.EXPECT().ContainerStop(gomock.Any(), ctr.ID, gomock.Any()).
+	stopped := apiClient.EXPECT().ContainerStop(gomock.Any(), ctr.ID, gomock.Any()).
 		Return(client.ContainerStopResult{}, errdefs.ErrNotFound.WithMessage("No such container")).After(hooks)
+	apiClient.EXPECT().ContainerRemove(gomock.Any(), ctr.ID, gomock.Any()).
+		Return(client.ContainerRemoveResult{}, errdefs.ErrNotFound.WithMessage("No such container")).After(stopped)
 
 	err := svc.executePlan(t.Context(), &types.Project{Name: "prj"}, emptyObservedState("prj"), preStopPlan(&ctr, hookedWeb("quiesce"), ""))
 	assert.Assert(t, errdefs.IsNotFound(err), "%v", err)
