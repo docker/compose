@@ -224,3 +224,14 @@ func TestPlanStop_PlansNothingButStops(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Assert(t, plan.IsEmpty(), plan.String())
 }
+
+// A container removed since it was listed is already stopped: the stop tolerates it.
+func TestPlanStop_ToleratesAGoneContainer(t *testing.T) {
+	project := &types.Project{Name: "myproject", Services: types.Services{"db": {Name: "db"}}}
+
+	plan, err := reconcile(t.Context(), project, observedRunning("db"), stopScopeOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, len(plan.Nodes), 1)
+	assert.Assert(t, plan.Nodes[0].Operation.IgnoreGone)
+}

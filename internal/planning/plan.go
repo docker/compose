@@ -162,11 +162,13 @@ type Operation struct {
 	// for purging stale pre_start hook runners (a failed removal only warns:
 	// it leaves the container visible, never blocks).
 	BestEffort bool
-	// IgnoreGone makes OpStopContainer and OpRemoveContainer accept a container
-	// that is gone by the time they run (not found), or already being removed
-	// (conflict, for the removal): the state they were asked to reach is reached
-	// either way. It is what tearing a project down has always tolerated, as the
-	// containers are listed some time before they are acted on.
+	// IgnoreGone makes OpStopContainer, OpRestartContainer and OpRemoveContainer
+	// accept a container that is gone by the time they run (not found), or already
+	// being removed (conflict, for the removal): the state they were asked to reach
+	// is reached either way (a restart finds nothing left to restart, and its
+	// post_start hooks are skipped). It is what stopping, restarting and tearing
+	// a project down tolerate, as the containers are listed some time before
+	// they are acted on; creating or recreating containers does not.
 	IgnoreGone bool
 }
 

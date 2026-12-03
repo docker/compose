@@ -60,6 +60,10 @@ type planExecutor struct {
 	// one warning per service, not one per replica or hook node.
 	optionalWarned sync.Map
 
+	// gone holds the IDs of the containers a stop or a restart found already
+	// removed: nothing is left to run their hooks in.
+	gone sync.Map
+
 	// waitTimeout, when non-zero, bounds OpWaitCondition nodes only (see
 	// executeNode) -- not the rest of the plan, and with its OWN fresh
 	// window per wait node rather than a single shared deadline counted
