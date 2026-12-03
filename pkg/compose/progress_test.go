@@ -19,10 +19,8 @@ package compose
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
-	"github.com/moby/moby/api/types/jsonstream"
 	"gotest.tools/v3/assert"
 
 	"github.com/docker/compose/v5/pkg/api"
@@ -65,23 +63,4 @@ func TestRunReportsSuccessToDone(t *testing.T) {
 			assert.Equal(t, rec.success, tt.success)
 		})
 	}
-}
-
-func TestDecodeProgressStream(t *testing.T) {
-	var ids []string
-	err := decodeProgressStream(strings.NewReader(`{"id":"a"}{"id":"b"}`), func(jm jsonstream.Message) { ids = append(ids, jm.ID) })
-	assert.NilError(t, err)
-	assert.DeepEqual(t, ids, []string{"a", "b"})
-
-	ids = nil
-	err = decodeProgressStream(strings.NewReader(`{"id":"a"}{"errorDetail":{"message":"boom"}}{"id":"c"}`), func(jm jsonstream.Message) { ids = append(ids, jm.ID) })
-	assert.Error(t, err, "boom")
-	assert.DeepEqual(t, ids, []string{"a"})
-
-	assert.Assert(t, decodeProgressStream(strings.NewReader(`{"id":`), func(jsonstream.Message) {}) != nil)
-}
-
-func TestProgressPercent(t *testing.T) {
-	assert.Equal(t, progressPercent(50, 200), 25)
-	assert.Equal(t, progressPercent(300, 200), 100)
 }

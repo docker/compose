@@ -14,13 +14,14 @@
    limitations under the License.
 */
 
-package compose
+package images
 
 import (
 	"context"
 	"errors"
 	"io"
 	"iter"
+	"maps"
 	"slices"
 	"sort"
 	"sync"
@@ -37,6 +38,7 @@ import (
 	"gotest.tools/v3/assert"
 
 	"github.com/docker/compose/v5/pkg/api"
+	"github.com/docker/compose/v5/pkg/mocks"
 )
 
 // scheduledDependentImages runs addDependentImagePulls and returns the dependent
@@ -46,7 +48,7 @@ func scheduledDependentImages(t *testing.T, project *types.Project, present map[
 	t.Helper()
 	needPull := map[string]types.ServiceConfig{}
 	schedule := newPullSchedule(project)
-	// Seed the schedule with the service images, as pullRequiredImages does
+	// Seed the schedule with the service images, as PullRequired does
 	// before calling addDependentImagePulls.
 	for _, service := range project.Services {
 		schedule.claim(service)
@@ -154,7 +156,7 @@ func (fakePullResponse) JSONMessages(context.Context) iter.Seq2[jsonstream.Messa
 func TestPullRequiredImagesUsesContentDigest(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
-	mockAPI, tested := newTestComposeService(t, mockCtrl, "1.48")
+	mockAPI, tested := newTestService(t, mockCtrl, "1.48")
 
 	ref := "foo:1@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	// two services pull the same image (e.g. for different platforms): the
@@ -184,12 +186,12 @@ func TestPullRequiredImagesUsesContentDigest(t *testing.T) {
 		},
 	}
 	images := map[string]api.ImageSummary{}
-	err := tested.pullRequiredImages(t.Context(), project, images, true)
+	err := tested.PullRequired(t.Context(), project, images, true)
 	assert.NilError(t, err)
 	assert.Equal(t, images[ref].ID, "sha256:image")
 }
 
-// pullRequestsOf runs the pull of a project, through `up` (pullRequiredImages)
+// pullRequestsOf runs the pull of a project, through `up` (PullRequired)
 // or through `compose pull`, against an engine which has none of its images,
 // and returns the pull requests it sent, as `image` or `image@platform`.
 func pullRequestsOf(t *testing.T, command string, project *types.Project) []string {
@@ -267,7 +269,7 @@ func TestPullRequestsOfUpAndPullAreTheSame(t *testing.T) {
 	}
 }
 
-// pullWith runs a project's pull, through `up` (pullRequiredImages) or through
+// pullWith runs a project's pull, through `up` (PullRequired) or through
 // `compose pull`, against an engine which holds the `present` images, and the
 // ones it pulls, and refuses to pull the `failing` ones. It returns the pull
 // requests it sent, sorted, as `image` or `image@platform`, and the error of
@@ -276,7 +278,12 @@ func pullWith(t *testing.T, command string, project *types.Project, present, fai
 	t.Helper()
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
-	mockAPI, tested := newTestComposeService(t, mockCtrl, "1.48")
+	local := map[string]api.ImageSummary{}
+	for _, ref := range present {
+		local[ref] = api.ImageSummary{ID: "sha256:image", Repository: ref, LastTagTime: time.Now()}
+	}
+	mockAPI := mocks.NewMockAPIClient(mockCtrl)
+	tested := New(&fakeBackend{apiClient: mockAPI, version: "1.48", local: local})
 
 	var (
 		mu     sync.Mutex
@@ -318,14 +325,10 @@ func pullWith(t *testing.T, command string, project *types.Project, present, fai
 	var err error
 	switch command {
 	case "up":
-		images := map[string]api.ImageSummary{}
-		for _, ref := range present {
-			images[ref] = api.ImageSummary{ID: "sha256:image", Repository: ref, LastTagTime: time.Now()}
-		}
-		err = tested.pullRequiredImages(t.Context(), project, images, true)
+		err = tested.PullRequired(t.Context(), project, maps.Clone(local), true)
 	case "pull":
 		opts.Quiet = true
-		err = tested.pull(t.Context(), project, opts)
+		err = tested.Pull(t.Context(), project, opts)
 	default:
 		t.Fatalf("unknown command %q", command)
 	}
