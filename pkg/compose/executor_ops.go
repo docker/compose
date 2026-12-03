@@ -304,6 +304,12 @@ func (exec *planExecutor) execRunPostStart(ctx context.Context, op planning.Oper
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// the restart of this replica found it removed: no process to run the hooks in
+	if op.Container != nil {
+		if _, gone := exec.gone.Load(op.Container.ID); gone {
+			return nil
+		}
+	}
 
 	ctr, err := exec.resolveContainerSummary(op)
 	if err != nil {
@@ -329,10 +335,31 @@ func (exec *planExecutor) execRunPreStop(ctx context.Context, op planning.Operat
 	return err
 }
 
+// execStopContainer stops a container. One that was removed since it was listed
+// is already stopped: that is not an error.
 func (exec *planExecutor) execStopContainer(ctx context.Context, op planning.Operation) error {
 	_, err := exec.compose.apiClient().ContainerStop(ctx, op.Container.ID, client.ContainerStopOptions{
 		Timeout: utils.DurationSecondToInt(op.Timeout),
 	})
+	if errdefs.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// execRestartContainer restarts a container with the engine's own restart: the
+// container is stopped, with the timeout it is given, and started again, which
+// keeps it (its filesystem, its networks) as it is. A container removed since it
+// was listed has nothing left to restart: that is not an error, and its
+// post_start hooks are skipped.
+func (exec *planExecutor) execRestartContainer(ctx context.Context, op planning.Operation) error {
+	_, err := exec.compose.apiClient().ContainerRestart(ctx, op.Container.ID, client.ContainerRestartOptions{
+		Timeout: utils.DurationSecondToInt(op.Timeout),
+	})
+	if errdefs.IsNotFound(err) {
+		exec.gone.Store(op.Container.ID, struct{}{})
+		return nil
+	}
 	return err
 }
 

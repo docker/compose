@@ -46,6 +46,9 @@ type groupKind int
 const (
 	groupRecreate groupKind = iota
 	groupStart
+	// groupRestart is the restart of a replica: its pre_stop hooks, the restart
+	// itself and its post_start hooks, folded into one line.
+	groupRestart
 )
 
 func groupKindOf(t planning.OperationType) groupKind {
@@ -58,14 +61,19 @@ func groupKindOf(t planning.OperationType) groupKind {
 }
 
 func (k groupKind) workingText() string {
-	if k == groupStart {
+	switch k {
+	case groupStart:
 		return api.StatusStarting
+	case groupRestart:
+		return api.StatusRestarting
 	}
 	return "Recreate"
 }
 
+// doneText of a restart is Started, not Restarted: what the row has always said.
 func (k groupKind) doneText() string {
-	if k == groupStart {
+	switch k {
+	case groupStart, groupRestart:
 		return api.StatusStarted
 	}
 	return "Recreated"
@@ -93,6 +101,11 @@ func (exec *planExecutor) buildGroupTracker(plan *planning.Plan) *groupTracker {
 			gt.groups[node.Group] = gs
 		}
 		gs.total++
+		// the kind of a group follows its first node, except for a restart: its
+		// first node is the pre_stop hooks, which a recreation has too
+		if node.Operation.Type == planning.OpRestartContainer {
+			gs.kind = groupRestart
+		}
 		// Pick the event name from a node that has the existing container
 		// reference. A start group's first node may still be a plan-created
 		// replica with no Summary yet — its name resolves lazily, once
