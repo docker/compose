@@ -846,7 +846,8 @@ func TestShouldWaitForDependency(t *testing.T) {
 // healthcheck reads for service_healthy: healthy is the only way to satisfy
 // the condition, starting means keep polling, and anything else -- exited,
 // unhealthy, no health state at all, a status the daemon should not report --
-// is a definitive failure naming the container.
+// is a definitive failure naming the container, and unhealthy also reports the
+// last probe.
 func TestIsServiceHealthyStatuses(t *testing.T) {
 	check := &container.HealthConfig{Test: []string{"CMD", "true"}}
 	tests := []struct {
@@ -858,6 +859,28 @@ func TestIsServiceHealthyStatuses(t *testing.T) {
 		{name: "healthy", inspect: inspectResultOf("db-id", "test-db-1", container.StateRunning, 0, &container.Health{Status: container.Healthy}, check), healthy: true},
 		{name: "still starting", inspect: inspectResultOf("db-id", "test-db-1", container.StateRunning, 0, &container.Health{Status: container.Starting}, check)},
 		{name: "unhealthy", inspect: inspectResultOf("db-id", "test-db-1", container.StateRunning, 0, &container.Health{Status: container.Unhealthy}, check), err: "container test-db-1 is unhealthy"},
+		{
+			name: "unhealthy reports the last probe",
+			inspect: inspectResultOf("db-id", "test-db-1", container.StateRunning, 0, &container.Health{Status: container.Unhealthy, Log: []*container.HealthcheckResult{
+				{ExitCode: 1, Output: "an older probe\n"},
+				{ExitCode: 1, Output: "wget: can't connect to remote host: Connection refused\n"},
+			}}, check),
+			err: "container test-db-1 is unhealthy: health check exited with status 1: wget: can't connect to remote host: Connection refused",
+		},
+		{
+			name: "unhealthy with a silent probe",
+			inspect: inspectResultOf("db-id", "test-db-1", container.StateRunning, 0, &container.Health{Status: container.Unhealthy, Log: []*container.HealthcheckResult{
+				{ExitCode: 1},
+			}}, check),
+			err: "container test-db-1 is unhealthy: health check exited with status 1",
+		},
+		{
+			name: "unhealthy with a probe that did not complete",
+			inspect: inspectResultOf("db-id", "test-db-1", container.StateRunning, 0, &container.Health{Status: container.Unhealthy, Log: []*container.HealthcheckResult{
+				{ExitCode: -1, Output: "Health check exceeded timeout (2s)"},
+			}}, check),
+			err: "container test-db-1 is unhealthy: Health check exceeded timeout (2s)",
+		},
 		{name: "exited", inspect: inspectResultOf("db-id", "test-db-1", container.StateExited, 3, nil, check), err: "container test-db-1 exited (3)"},
 		{name: "no health state", inspect: inspectResultOf("db-id", "test-db-1", container.StateRunning, 0, nil, check), err: "container test-db-1 has no healthcheck configured"},
 		{

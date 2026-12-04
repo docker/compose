@@ -1,0 +1,9 @@
+services:
+  app:
+    image: alpine
+    init: true
+    command: sleep infinity
+    healthcheck:
+      test: ["CMD-SHELL", "echo database is not reachable >&2; exit 1"]
+      interval: 1s
+      retries: 2
