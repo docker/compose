@@ -14,7 +14,7 @@
    limitations under the License.
 */
 
-package compose
+package images
 
 import (
 	"context"
@@ -27,11 +27,9 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/platforms"
 	"github.com/distribution/reference"
-	"github.com/docker/cli/cli/config/configfile"
 	"github.com/docker/go-units"
 	"github.com/moby/moby/api/types/jsonstream"
 	"github.com/moby/moby/client"
-	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
@@ -41,12 +39,6 @@ import (
 	"github.com/docker/compose/v5/internal/registry"
 	"github.com/docker/compose/v5/pkg/api"
 )
-
-func (s *composeService) Pull(ctx context.Context, project *types.Project, options api.PullOptions) error {
-	return Run(ctx, func(ctx context.Context) error {
-		return s.pull(ctx, project, options)
-	}, "pull", s.events)
-}
 
 // pullKey identifies what a pull fetches: an image reference for a platform.
 // The same reference pulled for two platforms is two pulls.
@@ -95,7 +87,7 @@ func pullPlatform(service types.ServiceConfig, defaultPlatform string) string {
 // scheduled (a same image may back several services), per-service pull
 // failures, and services whose image must be built as a fallback.
 type imagePuller struct {
-	*composeService
+	*Service
 	project    *types.Project
 	opts       api.PullOptions
 	images     map[string]api.ImageSummary
@@ -106,23 +98,25 @@ type imagePuller struct {
 	mustBuild  []string
 }
 
-func (s *composeService) pull(ctx context.Context, project *types.Project, opts api.PullOptions) error {
+// Pull pulls the images of the services of a project, and those of their
+// pre_start hooks, then gives the provider-backed services their turn.
+func (s *Service) Pull(ctx context.Context, project *types.Project, opts api.PullOptions) error {
 	rootCtx := ctx
-	images, _, err := s.getLocalImagesDigests(ctx, project)
+	images, err := s.backend.LocalImages(ctx, project)
 	if err != nil {
 		return err
 	}
 
-	eg, ctx := concurrency.NewErrgroup(ctx, s.maxConcurrency)
+	eg, ctx := concurrency.NewErrgroup(ctx, s.backend.MaxConcurrency())
 
 	p := &imagePuller{
-		composeService: s,
-		project:        project,
-		opts:           opts,
-		images:         images,
-		eg:             eg,
-		schedule:       newPullSchedule(project),
-		pullErrors:     make([]error, len(project.Services)),
+		Service:    s,
+		project:    project,
+		opts:       opts,
+		images:     images,
+		eg:         eg,
+		schedule:   newPullSchedule(project),
+		pullErrors: make([]error, len(project.Services)),
 	}
 
 	err = p.pullServiceImages(ctx)
@@ -149,7 +143,7 @@ func (s *composeService) pull(ctx context.Context, project *types.Project, opts 
 	// their exact regime — reported below, suppressed by IgnoreFailures.
 	// rootCtx, not ctx: the errgroup context above is canceled once Wait
 	// returns, and would kill the provider on the spot.
-	p.pullErrors = append(p.pullErrors, s.ensureProviderImages(rootCtx, project, nil, providerPullPolicyAlways))
+	p.pullErrors = append(p.pullErrors, s.backend.EnsureProviderImages(rootCtx, project))
 
 	if err != nil {
 		// fatal errgroup error: report it with whatever per-service context
@@ -211,9 +205,9 @@ func (p *imagePuller) runServicePull(ctx context.Context, idx int, service types
 		p.mu.Unlock()
 	}
 	if !p.opts.IgnoreFailures && service.Build == nil {
-		if p.dryRun {
-			p.events.On(errorEventf("Image "+service.Image,
-				"error pulling image: %s", service.Image))
+		if p.backend.DryRun() {
+			p.backend.Events().On(progress.Error("Image "+service.Image,
+				"error pulling image: "+service.Image))
 		}
 		// fail fast if image can't be pulled nor built
 		return err
@@ -262,7 +256,7 @@ func (p *imagePuller) pullHookImages(ctx context.Context) error {
 }
 
 func (p *imagePuller) eventSkippedPull(id, details string) {
-	p.events.On(api.Resource{
+	p.backend.Events().On(api.Resource{
 		ID:      id,
 		Status:  api.Done,
 		Text:    "Skipped",
@@ -337,15 +331,15 @@ func getUnwrappedErrorMessage(err error) string {
 	return err.Error()
 }
 
-func (s *composeService) pullServiceImage(ctx context.Context, service types.ServiceConfig, quietPull bool, defaultPlatform string) error {
+func (s *Service) pullServiceImage(ctx context.Context, service types.ServiceConfig, quietPull bool, defaultPlatform string) error {
 	resource := "Image " + service.Image
-	s.events.On(progress.New(resource, api.Working, api.StatusPulling))
+	s.backend.Events().On(progress.New(resource, api.Working, api.StatusPulling))
 	ref, err := reference.ParseNormalizedNamed(service.Image)
 	if err != nil {
 		return err
 	}
 
-	encodedAuth, err := registry.EncodedAuth(ref, s.authProvider())
+	encodedAuth, err := registry.EncodedAuth(ref, s.backend.AuthProvider())
 	if err != nil {
 		return err
 	}
@@ -361,13 +355,13 @@ func (s *composeService) pullServiceImage(ctx context.Context, service types.Ser
 		ociPlatforms = append(ociPlatforms, p)
 	}
 
-	stream, err := s.apiClient().ImagePull(ctx, service.Image, client.ImagePullOptions{
+	stream, err := s.backend.ImageAPI().ImagePull(ctx, service.Image, client.ImagePullOptions{
 		RegistryAuth: encodedAuth,
 		Platforms:    ociPlatforms,
 	})
 
 	if ctx.Err() != nil {
-		s.events.On(api.Resource{
+		s.backend.Events().On(api.Resource{
 			ID:     resource,
 			Status: api.Warning,
 			Text:   "Interrupted",
@@ -378,7 +372,7 @@ func (s *composeService) pullServiceImage(ctx context.Context, service types.Ser
 	// check if it has an error and the service has a build section
 	// then the status should be warning instead of error
 	if err != nil && service.Build != nil {
-		s.events.On(api.Resource{
+		s.backend.Events().On(api.Resource{
 			ID:     resource,
 			Status: api.Warning,
 			Text:   getUnwrappedErrorMessage(err),
@@ -387,33 +381,26 @@ func (s *composeService) pullServiceImage(ctx context.Context, service types.Ser
 	}
 
 	if err != nil {
-		s.events.On(progress.Error(resource, getUnwrappedErrorMessage(err)))
+		s.backend.Events().On(progress.Error(resource, getUnwrappedErrorMessage(err)))
 		return err
 	}
 
 	if err := decodeProgressStream(stream, func(jm jsonstream.Message) {
 		if !quietPull {
-			toPullProgressEvent(resource, jm, s.events)
+			toPullProgressEvent(resource, jm, s.backend.Events())
 		}
 	}); err != nil {
 		return err
 	}
-	s.events.On(progress.New(resource, api.Done, api.StatusPulled))
+	s.backend.Events().On(progress.New(resource, api.Done, api.StatusPulled))
 
 	return nil
 }
 
-// ImageDigestResolver creates a func able to resolve image digest from a
-// docker ref, for pinning image references in a reproducible compose model
-// (`config --resolve-image-digests`). It delegates to
-// registry.ImageDigestResolver, which documents which digest kind it returns.
-//
-// Docker Hub credentials come from the Docker Desktop session first.
-func ImageDigestResolver(ctx context.Context, file *configfile.ConfigFile, apiClient client.APIClient) func(named reference.Named) (digest.Digest, error) {
-	return registry.ImageDigestResolver(ctx, registry.NewDesktopAuthProvider(file), apiClient)
-}
-
-func (s *composeService) pullRequiredImages(ctx context.Context, project *types.Project, images map[string]api.ImageSummary, quietPull bool) error {
+// PullRequired pulls the images of project that are not local yet, or that their
+// pull_policy asks to refresh, and records in images what it pulled. It is the
+// pull of `up`, which `compose pull` shares its scheduling with.
+func (s *Service) PullRequired(ctx context.Context, project *types.Project, images map[string]api.ImageSummary, quietPull bool) error {
 	needPull := map[string]types.ServiceConfig{}
 	// an image is pulled once, however many services, volumes and hooks use it,
 	// as `compose pull` does: see pullSchedule
@@ -453,7 +440,7 @@ func (s *composeService) pullRequiredImages(ctx context.Context, project *types.
 
 	// the errgroup context is canceled as soon as Wait returns; the post-pull
 	// resolution below needs the caller's context
-	eg, pullCtx := concurrency.NewErrgroup(ctx, s.maxConcurrency)
+	eg, pullCtx := concurrency.NewErrgroup(ctx, s.backend.MaxConcurrency())
 	pulled := map[string]bool{}
 	var mutex sync.Mutex
 	for name, service := range needPull {
@@ -482,7 +469,7 @@ func (s *composeService) pullRequiredImages(ctx context.Context, project *types.
 // services pull the same tag for different platforms. Platform-pinned
 // services get the digest of their own platform's manifest from
 // serviceImageDigest when the label is written.
-func (s *composeService) resolvePulledImages(ctx context.Context, needPull map[string]types.ServiceConfig, pulled map[string]bool, images map[string]api.ImageSummary) error {
+func (s *Service) resolvePulledImages(ctx context.Context, needPull map[string]types.ServiceConfig, pulled map[string]bool, images map[string]api.ImageSummary) error {
 	var errs error
 	resolved := map[string]bool{}
 	for name, service := range needPull {
@@ -491,11 +478,11 @@ func (s *composeService) resolvePulledImages(ctx context.Context, needPull map[s
 		}
 		resolved[service.Image] = true
 		id := "dryRunId"
-		if !s.dryRun {
+		if !s.backend.DryRun() {
 			// in dry-run the image was never actually pulled, so there is
 			// nothing to inspect locally
 			var ierr error
-			id, _, ierr = s.inspectLocalContent(ctx, service.Image, "")
+			id, _, ierr = s.InspectLocalContent(ctx, service.Image, "")
 			if ierr != nil {
 				errs = errors.Join(errs, ierr)
 				continue
@@ -600,15 +587,15 @@ func isServiceImageToBuild(service types.ServiceConfig, services types.Services)
 }
 
 const (
-	PreparingPhase         = "Preparing"
-	WaitingPhase           = "waiting"
-	PullingFsPhase         = "Pulling fs layer"
-	DownloadingPhase       = "Downloading"
-	DownloadCompletePhase  = "Download complete"
-	ExtractingPhase        = "Extracting"
-	VerifyingChecksumPhase = "Verifying Checksum"
-	AlreadyExistsPhase     = "Already exists"
-	PullCompletePhase      = "Pull complete"
+	preparingPhase         = "Preparing"
+	waitingPhase           = "waiting"
+	pullingFsPhase         = "Pulling fs layer"
+	downloadingPhase       = "Downloading"
+	downloadCompletePhase  = "Download complete"
+	extractingPhase        = "Extracting"
+	verifyingChecksumPhase = "Verifying Checksum"
+	alreadyExistsPhase     = "Already exists"
+	pullCompletePhase      = "Pull complete"
 )
 
 func toPullProgressEvent(parent string, jm jsonstream.Message, events api.EventProcessor) {
@@ -625,9 +612,9 @@ func toPullProgressEvent(parent string, jm jsonstream.Message, events api.EventP
 	)
 
 	switch jm.Status {
-	case PreparingPhase, WaitingPhase, PullingFsPhase:
+	case preparingPhase, waitingPhase, pullingFsPhase:
 		percent = 0
-	case DownloadingPhase, ExtractingPhase, VerifyingChecksumPhase:
+	case downloadingPhase, extractingPhase, verifyingChecksumPhase:
 		if jm.Progress != nil {
 			current = jm.Progress.Current
 			total = jm.Progress.Total
@@ -635,7 +622,7 @@ func toPullProgressEvent(parent string, jm jsonstream.Message, events api.EventP
 				percent = progressPercent(jm.Progress.Current, jm.Progress.Total)
 			}
 		}
-	case DownloadCompletePhase, AlreadyExistsPhase, PullCompletePhase:
+	case downloadCompletePhase, alreadyExistsPhase, pullCompletePhase:
 		status = api.Done
 		percent = 100
 	}

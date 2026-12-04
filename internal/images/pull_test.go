@@ -14,7 +14,7 @@
    limitations under the License.
 */
 
-package compose
+package images
 
 import (
 	"context"
@@ -140,7 +140,7 @@ func (fakePullResponse) JSONMessages(context.Context) iter.Seq2[jsonstream.Messa
 func TestPullRequiredImagesUsesContentDigest(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
-	mockAPI, tested := newTestComposeService(t, mockCtrl, "1.48")
+	mockAPI, tested := newTestService(t, mockCtrl, "1.48")
 
 	ref := "foo:1@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	// two services pull the same image (e.g. for different platforms): the
@@ -170,19 +170,19 @@ func TestPullRequiredImagesUsesContentDigest(t *testing.T) {
 		},
 	}
 	images := map[string]api.ImageSummary{}
-	err := tested.pullRequiredImages(t.Context(), project, images, true)
+	err := tested.PullRequired(t.Context(), project, images, true)
 	assert.NilError(t, err)
 	assert.Equal(t, images[ref].ID, "sha256:image")
 }
 
-// pullRequestsOf runs the pull of a project, through `up` (pullRequiredImages)
+// pullRequestsOf runs the pull of a project, through `up` (PullRequired)
 // or through `compose pull`, against an engine which has none of its images,
 // and returns the pull requests it sent, as `image` or `image@platform`.
 func pullRequestsOf(t *testing.T, command string, project *types.Project) []string {
 	t.Helper()
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
-	mockAPI, tested := newTestComposeService(t, mockCtrl, "1.48")
+	mockAPI, tested := newTestService(t, mockCtrl, "1.48")
 
 	var (
 		mu       sync.Mutex
@@ -219,9 +219,9 @@ func pullRequestsOf(t *testing.T, command string, project *types.Project) []stri
 
 	switch command {
 	case "up":
-		assert.NilError(t, tested.pullRequiredImages(t.Context(), project, map[string]api.ImageSummary{}, true))
+		assert.NilError(t, tested.PullRequired(t.Context(), project, map[string]api.ImageSummary{}, true))
 	case "pull":
-		assert.NilError(t, tested.pull(t.Context(), project, api.PullOptions{Quiet: true}))
+		assert.NilError(t, tested.Pull(t.Context(), project, api.PullOptions{Quiet: true}))
 	default:
 		t.Fatalf("unknown command %q", command)
 	}

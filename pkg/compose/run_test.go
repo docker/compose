@@ -19,6 +19,8 @@ package compose
 import (
 	"context"
 	"errors"
+	"io"
+	"iter"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -28,12 +30,24 @@ import (
 	"github.com/docker/cli/cli/config/configfile"
 	"github.com/docker/cli/cli/streams"
 	"github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/api/types/jsonstream"
 	"github.com/moby/moby/client"
 	"go.uber.org/mock/gomock"
 	"gotest.tools/v3/assert"
 
 	"github.com/docker/compose/v5/pkg/api"
 )
+
+// fakePullResponse is an empty, already-complete pull stream.
+type fakePullResponse struct{}
+
+func (fakePullResponse) Read([]byte) (int, error)   { return 0, io.EOF }
+func (fakePullResponse) Close() error               { return nil }
+func (fakePullResponse) Wait(context.Context) error { return nil }
+
+func (fakePullResponse) JSONMessages(context.Context) iter.Seq2[jsonstream.Message, error] {
+	return func(func(jsonstream.Message, error) bool) {}
+}
 
 // bracketRecorder records progress events together with the Start/Done
 // bracket boundaries, to tell which events were emitted inside an operation.
