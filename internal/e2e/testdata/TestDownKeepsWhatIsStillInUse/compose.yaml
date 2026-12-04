@@ -1,0 +1,10 @@
+services:
+  app:
+    image: alpine
+    init: true
+    command: sleep infinity
+    volumes:
+      - data:/data
+
+volumes:
+  data:
