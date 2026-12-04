@@ -72,6 +72,18 @@ func TestUpWaitStreamsLogsOnUnhealthy(t *testing.T) {
 			ServiceState("app", "running"))
 }
 
+// The health check output only lives in the container's health state, not in
+// its logs: without it in the error, up -d --wait failed with a bare "is
+// unhealthy" and the reason took a docker inspect to find.
+func TestUpWaitReportsHealthCheckOutput(t *testing.T) {
+	s := NewScenario(t, "up --wait must report the output of the health check that made a service unhealthy")
+	s.Step("up -d --wait fails with the exit code and output of the last probe",
+		ComposeCmd("up", "-d", "--wait").MayFail().Within(60*time.Second),
+		ExitCode(1),
+		OutputContains("container "+s.Project()+"-app-1 is unhealthy: health check exited with status 1: database is not reachable"),
+		ServiceState("app", "running"))
+}
+
 func TestUpWaitTimeout(t *testing.T) {
 	s := NewScenario(t, "up --wait --wait-timeout must fail once the timeout expires instead of silently succeeding")
 	s.Step("up --wait fails after the timeout with the service still starting",

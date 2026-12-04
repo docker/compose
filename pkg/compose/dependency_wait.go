@@ -307,7 +307,7 @@ func (s *composeService) isServiceHealthy(ctx context.Context, containers Contai
 		case container.Healthy:
 			// Continue by checking the next container.
 		case container.Unhealthy:
-			return false, fmt.Errorf("container %s is unhealthy", name)
+			return false, unhealthyError(name, ctr.State.Health)
 		case container.Starting:
 			pending = true
 		default:
@@ -315,6 +315,27 @@ func (s *composeService) isServiceHealthy(ctx context.Context, containers Contai
 		}
 	}
 	return !pending, nil
+}
+
+// unhealthyError reports the last health check result, which is not in the
+// container's logs. Exit code -1 means the probe did not complete: the daemon
+// puts the reason in the output.
+func unhealthyError(name string, health *container.Health) error {
+	if len(health.Log) == 0 || health.Log[len(health.Log)-1] == nil {
+		return fmt.Errorf("container %s is unhealthy", name)
+	}
+	last := health.Log[len(health.Log)-1]
+	tail := newOutputTail(hookOutputTailLines, hookOutputTailBytes)
+	_, _ = tail.Write([]byte(last.Output))
+	output := tail.String()
+	switch {
+	case last.ExitCode < 0 && output != "":
+		return fmt.Errorf("container %s is unhealthy: %s", name, output)
+	case output != "":
+		return fmt.Errorf("container %s is unhealthy: health check exited with status %d: %s", name, last.ExitCode, output)
+	default:
+		return fmt.Errorf("container %s is unhealthy: health check exited with status %d", name, last.ExitCode)
+	}
 }
 
 func (s *composeService) isServiceCompleted(ctx context.Context, containers Containers) (bool, int, error) {
