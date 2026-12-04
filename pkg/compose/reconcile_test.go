@@ -78,11 +78,11 @@ func TestReconcileNetworks_CreateMissing(t *testing.T) {
 			"backend":  {Name: "myproject_backend"},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{},
+		Containers:  map[string][]observedContainer{},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -104,13 +104,13 @@ func TestReconcileNetworks_ExistingMatch(t *testing.T) {
 		Name:     "myproject",
 		Networks: types.Networks{"frontend": nw},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		Networks: map[string][]ObservedNetwork{
+		Containers:  map[string][]observedContainer{},
+		Networks: map[string][]observedNetwork{
 			"frontend": {{ID: "net1", Name: "myproject_frontend", ConfigHash: hash}},
 		},
-		Volumes: map[string][]ObservedVolume{},
+		Volumes: map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -125,11 +125,11 @@ func TestReconcileNetworks_ExternalSkipped(t *testing.T) {
 			"ext": {Name: "external_net", External: true},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{},
+		Containers:  map[string][]observedContainer{},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -140,10 +140,10 @@ func TestReconcileNetworks_ExternalSkipped(t *testing.T) {
 // networkAttachedContainer builds an observed container of `service` connected
 // to `netID` and up to date (its config-hash matches), so a network divergence
 // reconnects it rather than recreating it.
-func networkAttachedContainer(t *testing.T, svc types.ServiceConfig, id string) ObservedContainer {
+func networkAttachedContainer(t *testing.T, svc types.ServiceConfig, id string) observedContainer {
 	t.Helper()
 	hash := mustServiceHash(t, svc)
-	return ObservedContainer{
+	return observedContainer{
 		ID: id, Number: 1, State: container.StateRunning, ConfigHash: hash,
 		ConnectedNetworks: map[string]string{"frontend": "net1"},
 		Summary: container.Summary{
@@ -164,13 +164,13 @@ func TestReconcileNetworks_Diverged(t *testing.T) {
 		Networks: types.Networks{"frontend": {Name: "myproject_frontend", Driver: "overlay"}},
 		Services: types.Services{"web": web},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{"web": {networkAttachedContainer(t, web, "c1aabbccddee")}},
-		Networks: map[string][]ObservedNetwork{
+		Containers:  map[string][]observedContainer{"web": {networkAttachedContainer(t, web, "c1aabbccddee")}},
+		Networks: map[string][]observedNetwork{
 			"frontend": {{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}},
 		},
-		Volumes: map[string][]ObservedVolume{},
+		Volumes: map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -197,7 +197,7 @@ func TestReconcileService_ProviderMigrationRemovesStaleReplicas(t *testing.T) {
 		Name:     "myproject",
 		Services: types.Services{"db": db},
 	}
-	stale := ObservedContainer{
+	stale := observedContainer{
 		ID: "old-db", Number: 1, State: container.StateRunning, ConfigHash: "prehash",
 		Summary: container.Summary{
 			ID: "old-db", State: container.StateRunning,
@@ -208,11 +208,11 @@ func TestReconcileService_ProviderMigrationRemovesStaleReplicas(t *testing.T) {
 			},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{"db": {stale}},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{},
+		Containers:  map[string][]observedContainer{"db": {stale}},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -235,7 +235,7 @@ func TestReconcileService_ProviderRelayLeftAlone(t *testing.T) {
 		Name:     "myproject",
 		Services: types.Services{"db": db},
 	}
-	relay := ObservedContainer{
+	relay := observedContainer{
 		ID: "relay-db", Number: 1, State: container.StateRunning, ConfigHash: "relay-identity",
 		Summary: container.Summary{
 			ID: "relay-db", State: container.StateRunning,
@@ -247,11 +247,11 @@ func TestReconcileService_ProviderRelayLeftAlone(t *testing.T) {
 			},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{"db": {relay}},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{},
+		Containers:  map[string][]observedContainer{"db": {relay}},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -304,13 +304,13 @@ func TestReconcileNetworks_DivergedAlsoRecreatesChangedContainer(t *testing.T) {
 	oc := networkAttachedContainer(t, web, "c1aabbccddee")
 	oc.ConfigHash = "stale" // service config changed too -> reconcileContainers recreates
 	oc.Summary.Labels[api.ConfigHashLabel] = "stale"
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{"web": {oc}},
-		Networks: map[string][]ObservedNetwork{
+		Containers:  map[string][]observedContainer{"web": {oc}},
+		Networks: map[string][]observedNetwork{
 			"frontend": {{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}},
 		},
-		Volumes: map[string][]ObservedVolume{},
+		Volumes: map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -349,16 +349,16 @@ func TestReconcileNetworks_DivergedMultipleServices(t *testing.T) {
 	}
 	apiSvc := project.Services["api"]
 	web := project.Services["web"]
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"web": {networkAttachedContainer(t, web, "c1aabbccddee")},
 			"api": {networkAttachedContainer(t, apiSvc, "c2aabbccddee")},
 		},
-		Networks: map[string][]ObservedNetwork{
+		Networks: map[string][]observedNetwork{
 			"frontend": {{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}},
 		},
-		Volumes: map[string][]ObservedVolume{},
+		Volumes: map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -391,13 +391,13 @@ func TestReconcileNetworks_Renamed(t *testing.T) {
 		Networks: types.Networks{"frontend": {Name: "myproject_frontend_v2", Driver: "overlay"}},
 		Services: types.Services{"web": web},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{"web": {networkAttachedContainer(t, web, "c1aabbccddee")}},
-		Networks: map[string][]ObservedNetwork{
+		Containers:  map[string][]observedContainer{"web": {networkAttachedContainer(t, web, "c1aabbccddee")}},
+		Networks: map[string][]observedNetwork{
 			"frontend": {{ID: "net1", Name: "myproject_frontend", ConfigHash: mustNetworkHash(t, types.NetworkConfig{Name: "myproject_frontend", Driver: "overlay"})}},
 		},
-		Volumes: map[string][]ObservedVolume{},
+		Volumes: map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -438,13 +438,13 @@ func TestReconcileNetworks_UnmanagedMatchReused(t *testing.T) {
 		Name:     "myproject",
 		Networks: types.Networks{"frontend": {Name: "myproject_frontend", Driver: "overlay"}},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		Networks: map[string][]ObservedNetwork{
+		Containers:  map[string][]observedContainer{},
+		Networks: map[string][]observedNetwork{
 			"frontend": {{ID: "net1", Name: "myproject_frontend", ConfigHash: ""}},
 		},
-		Volumes: map[string][]ObservedVolume{},
+		Volumes: map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -459,11 +459,11 @@ func TestReconcileVolumes_CreateMissing(t *testing.T) {
 		Name:    "myproject",
 		Volumes: types.Volumes{"data": {Name: "myproject_data"}},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{},
+		Containers:  map[string][]observedContainer{},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -483,11 +483,11 @@ func TestReconcileVolumes_ExistingMatch(t *testing.T) {
 		Name:    "myproject",
 		Volumes: types.Volumes{"data": vol},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes: map[string][]ObservedVolume{
+		Containers:  map[string][]observedContainer{},
+		Networks:    map[string][]observedNetwork{},
+		Volumes: map[string][]observedVolume{
 			"data": {{Name: "myproject_data", ConfigHash: hash}},
 		},
 	}
@@ -502,11 +502,11 @@ func TestReconcileVolumes_ExternalSkipped(t *testing.T) {
 		Name:    "myproject",
 		Volumes: types.Volumes{"ext": {Name: "external_vol", External: true}},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{},
+		Containers:  map[string][]observedContainer{},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -518,7 +518,7 @@ func TestReconcileVolumes_ExternalSkipped(t *testing.T) {
 // each scaled to `scale` and mounting the shared "data" volume, plus a matching
 // observed state whose volume config-hash is stale ("oldhash"). Service and
 // container config-hashes match, so the only divergence is the volume.
-func divergedVolumeProject(t *testing.T, count, scale int) (*types.Project, *ObservedState) {
+func divergedVolumeProject(t *testing.T, count, scale int) (*types.Project, *observedState) {
 	t.Helper()
 	vol := types.VolumeConfig{Name: "myproject_data", Driver: "local"}
 	project := &types.Project{
@@ -526,11 +526,11 @@ func divergedVolumeProject(t *testing.T, count, scale int) (*types.Project, *Obs
 		Volumes:  types.Volumes{"data": vol},
 		Services: types.Services{},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{"data": {{Name: vol.Name, ConfigHash: "oldhash"}}},
+		Containers:  map[string][]observedContainer{},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{"data": {{Name: vol.Name, ConfigHash: "oldhash"}}},
 	}
 	for s := 0; s < count; s++ {
 		name := fmt.Sprintf("db%d", s)
@@ -542,7 +542,7 @@ func divergedVolumeProject(t *testing.T, count, scale int) (*types.Project, *Obs
 		hash := mustServiceHash(t, svc)
 		for n := 1; n <= scale; n++ {
 			id := fmt.Sprintf("%s-%d", name, n)
-			observed.Containers[name] = append(observed.Containers[name], ObservedContainer{
+			observed.Containers[name] = append(observed.Containers[name], observedContainer{
 				ID: id, Number: n, State: container.StateRunning, ConfigHash: hash,
 				Summary: container.Summary{
 					ID: id, State: container.StateRunning,
@@ -591,7 +591,7 @@ func TestReconcileVolumes_DivergedNoRecordedHash(t *testing.T) {
 	project, observed := divergedVolumeProject(t, 1, 1)
 	obs := observed.Volumes["data"][0]
 	obs.ConfigHash = ""
-	observed.Volumes["data"] = []ObservedVolume{obs}
+	observed.Volumes["data"] = []observedVolume{obs}
 
 	// noPrompt panics if consulted, proving the empty-hash guard short-circuits.
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -683,9 +683,9 @@ func TestReconcileVolumes_DivergedConfirmedSharedContainer(t *testing.T) {
 		Services: types.Services{"db": svc},
 	}
 	hash := mustServiceHash(t, svc)
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"db": {{
 				ID: "c1", Number: 1, State: container.StateRunning, ConfigHash: hash,
 				Summary: container.Summary{
@@ -695,8 +695,8 @@ func TestReconcileVolumes_DivergedConfirmedSharedContainer(t *testing.T) {
 				},
 			}},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes: map[string][]ObservedVolume{
+		Networks: map[string][]observedNetwork{},
+		Volumes: map[string][]observedVolume{
 			"data1": {{Name: vol1.Name, ConfigHash: "oldhash"}},
 			"data2": {{Name: vol2.Name, ConfigHash: "oldhash"}},
 		},
@@ -730,8 +730,8 @@ func TestReconcileVolumes_DivergedPartialConfirm(t *testing.T) {
 		Services: types.Services{"db1": svc1, "db2": svc2},
 	}
 	h1, h2 := mustServiceHash(t, svc1), mustServiceHash(t, svc2)
-	mountedContainer := func(id, service, hash, volName string) ObservedContainer {
-		return ObservedContainer{
+	mountedContainer := func(id, service, hash, volName string) observedContainer {
+		return observedContainer{
 			ID: id, Number: 1, State: container.StateRunning, ConfigHash: hash,
 			Summary: container.Summary{
 				ID: id, State: container.StateRunning,
@@ -740,14 +740,14 @@ func TestReconcileVolumes_DivergedPartialConfirm(t *testing.T) {
 			},
 		}
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"db1": {mountedContainer("c1", "db1", h1, vol1.Name)},
 			"db2": {mountedContainer("c2", "db2", h2, vol2.Name)},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes: map[string][]ObservedVolume{
+		Networks: map[string][]observedNetwork{},
+		Volumes: map[string][]observedVolume{
 			"data1": {{Name: vol1.Name, ConfigHash: "oldhash"}},
 			"data2": {{Name: vol2.Name, ConfigHash: "oldhash"}},
 		},
@@ -812,9 +812,9 @@ func TestReconcileVolumes_DivergedCascadesToDependent(t *testing.T) {
 		Mounts: []container.MountPoint{{Type: "volume", Name: vol.Name}},
 	}
 	dependentHash := mustResolvedServiceHash(t, dependent, map[string]Containers{"owner": {ownerSummary}})
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"owner": {{ID: "owner-1", Number: 1, State: container.StateRunning, ConfigHash: ownerHash, Summary: ownerSummary}},
 			"dependent": {{
 				ID: "dependent-1", Number: 1, State: container.StateRunning, ConfigHash: dependentHash,
@@ -824,8 +824,8 @@ func TestReconcileVolumes_DivergedCascadesToDependent(t *testing.T) {
 				},
 			}},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{"data": {{Name: vol.Name, ConfigHash: "oldhash"}}},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{"data": {{Name: vol.Name, ConfigHash: "oldhash"}}},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), yesPrompt)
@@ -886,9 +886,9 @@ func TestReconcileVolumes_DivergedVolumesFromRemovedBeforeVolume(t *testing.T) {
 		Mounts: []container.MountPoint{{Type: "volume", Name: vol.Name}},
 	}
 	consumerHash := mustResolvedServiceHash(t, consumer, map[string]Containers{"owner": {ownerSummary}})
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"owner": {{ID: "owner-1", Number: 1, State: container.StateRunning, ConfigHash: ownerHash, Summary: ownerSummary}},
 			"consumer": {{
 				ID: "consumer-1", Number: 1, State: container.StateRunning, ConfigHash: consumerHash,
@@ -900,8 +900,8 @@ func TestReconcileVolumes_DivergedVolumesFromRemovedBeforeVolume(t *testing.T) {
 				},
 			}},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{"data": {{Name: vol.Name, ConfigHash: "oldhash"}}},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{"data": {{Name: vol.Name, ConfigHash: "oldhash"}}},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), yesPrompt)
@@ -947,9 +947,9 @@ func TestReconcileVolumes_UnmanagedMatchReused(t *testing.T) {
 		},
 	}
 	dbHash := mustServiceHash(t, project.Services["db"])
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"db": {{
 				ID: "c1", Number: 1, State: container.StateRunning, ConfigHash: dbHash,
 				Summary: container.Summary{
@@ -959,9 +959,9 @@ func TestReconcileVolumes_UnmanagedMatchReused(t *testing.T) {
 				},
 			}},
 		},
-		Networks: map[string][]ObservedNetwork{},
+		Networks: map[string][]observedNetwork{},
 		// Unmanaged match: name resolved, but no config hash recorded.
-		Volumes: map[string][]ObservedVolume{"data": {{Name: "myproject_data", ConfigHash: ""}}},
+		Volumes: map[string][]observedVolume{"data": {{Name: "myproject_data", ConfigHash: ""}}},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -977,12 +977,12 @@ func TestReconcileVolumes_RenamedIsAdditive(t *testing.T) {
 		Name:    "myproject",
 		Volumes: types.Volumes{"data": {Name: "myproject_data_v2", Driver: "local"}},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		Networks:    map[string][]ObservedNetwork{},
+		Containers:  map[string][]observedContainer{},
+		Networks:    map[string][]observedNetwork{},
 		// Same compose key "data", but the live volume still has the old name.
-		Volumes: map[string][]ObservedVolume{
+		Volumes: map[string][]observedVolume{
 			"data": {{Name: "myproject_data", ConfigHash: mustVolumeHash(t, types.VolumeConfig{Name: "myproject_data", Driver: "local"})}},
 		},
 	}
@@ -1010,9 +1010,9 @@ func TestReconcileVolumes_RenamedMigratesContainers(t *testing.T) {
 		},
 	}
 	dbHash := mustServiceHash(t, project.Services["db"])
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"db": {{
 				ID: "c1aabbccddee", Number: 1, State: container.StateRunning, ConfigHash: dbHash,
 				Summary: container.Summary{
@@ -1023,8 +1023,8 @@ func TestReconcileVolumes_RenamedMigratesContainers(t *testing.T) {
 				},
 			}},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes: map[string][]ObservedVolume{
+		Networks: map[string][]observedNetwork{},
+		Volumes: map[string][]observedVolume{
 			"data": {{Name: "myproject_data", ConfigHash: mustVolumeHash(t, types.VolumeConfig{Name: "myproject_data", Driver: "local"})}},
 		},
 	}
@@ -1053,11 +1053,11 @@ func TestReconcileVolumes_DivergedUnmountedVolume(t *testing.T) {
 		Volumes:  types.Volumes{"data": vol},
 		Services: types.Services{},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{"data": {{Name: vol.Name, ConfigHash: "oldhash"}}},
+		Containers:  map[string][]observedContainer{},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{"data": {{Name: vol.Name, ConfigHash: "oldhash"}}},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), yesPrompt)
@@ -1079,15 +1079,15 @@ func TestReconcileVolumes_DuplicateLabelSelectsDesired(t *testing.T) {
 	project := &types.Project{Name: "myproject", Volumes: types.Volumes{"data": desired}}
 
 	// Both orders must yield the same outcome (deterministic selection).
-	current := ObservedVolume{Name: "pgdata_v2", ConfigHash: mustVolumeHash(t, desired)}
-	orphan := ObservedVolume{Name: "pgdata_v1", ConfigHash: "old"}
+	current := observedVolume{Name: "pgdata_v2", ConfigHash: mustVolumeHash(t, desired)}
+	orphan := observedVolume{Name: "pgdata_v1", ConfigHash: "old"}
 
-	for _, order := range [][]ObservedVolume{{orphan, current}, {current, orphan}} {
-		observed := &ObservedState{
+	for _, order := range [][]observedVolume{{orphan, current}, {current, orphan}} {
+		observed := &observedState{
 			ProjectName: "myproject",
-			Containers:  map[string][]ObservedContainer{},
-			Networks:    map[string][]ObservedNetwork{},
-			Volumes:     map[string][]ObservedVolume{"data": order},
+			Containers:  map[string][]observedContainer{},
+			Networks:    map[string][]observedNetwork{},
+			Volumes:     map[string][]observedVolume{"data": order},
 		}
 
 		hook := logrustest.NewGlobal()
@@ -1114,11 +1114,11 @@ func TestReconcileContainers_NewProject(t *testing.T) {
 			"web": {Name: "web", Scale: intPtr(1)},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{"web": {}},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{},
+		Containers:  map[string][]observedContainer{"web": {}},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1137,9 +1137,9 @@ func TestReconcileContainers_AlreadyRunning(t *testing.T) {
 		Name:     "myproject",
 		Services: types.Services{"web": svc},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"web": {{
 				ID: "c1", Number: 1, State: container.StateRunning, ConfigHash: hash,
 				Summary: container.Summary{
@@ -1148,8 +1148,8 @@ func TestReconcileContainers_AlreadyRunning(t *testing.T) {
 				},
 			}},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1164,9 +1164,9 @@ func TestReconcileContainers_ConfigChanged(t *testing.T) {
 			"web": {Name: "web", Scale: intPtr(1)},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"web": {{
 				ID: "c1aabbccddee", Number: 1, State: container.StateRunning, ConfigHash: "oldhash",
 				Summary: container.Summary{
@@ -1175,8 +1175,8 @@ func TestReconcileContainers_ConfigChanged(t *testing.T) {
 				},
 			}},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1198,9 +1198,9 @@ func TestReconcileContainers_ScaleUp(t *testing.T) {
 		Name:     "myproject",
 		Services: types.Services{"web": svc},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"web": {{
 				ID: "c1", Number: 1, State: container.StateRunning, ConfigHash: hash,
 				Summary: container.Summary{
@@ -1209,8 +1209,8 @@ func TestReconcileContainers_ScaleUp(t *testing.T) {
 				},
 			}},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1230,9 +1230,9 @@ func TestReconcileContainers_ScaleDown(t *testing.T) {
 		Name:     "myproject",
 		Services: types.Services{"web": svc},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"web": {
 				{
 					ID: "c1", Number: 1, State: container.StateRunning, ConfigHash: hash,
@@ -1250,8 +1250,8 @@ func TestReconcileContainers_ScaleDown(t *testing.T) {
 				},
 			},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1271,9 +1271,9 @@ func TestReconcileContainers_ForceRecreate(t *testing.T) {
 		Name:     "myproject",
 		Services: types.Services{"web": svc},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"web": {{
 				ID: "c1aabbccddee", Number: 1, State: container.StateRunning, ConfigHash: hash,
 				Summary: container.Summary{
@@ -1282,8 +1282,8 @@ func TestReconcileContainers_ForceRecreate(t *testing.T) {
 				},
 			}},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	opts := defaultReconcileOptions()
@@ -1331,13 +1331,13 @@ func TestReconcileContainers_NetworkMismatchRecreates(t *testing.T) {
 				Networks: types.Networks{"default": {Name: "myproject_default"}},
 				Services: types.Services{"web": svc},
 			}
-			networks := map[string][]ObservedNetwork{"default": {{ID: "net-new", Name: "myproject_default"}}}
+			networks := map[string][]observedNetwork{"default": {{ID: "net-new", Name: "myproject_default"}}}
 			if tc.removed {
-				networks = map[string][]ObservedNetwork{}
+				networks = map[string][]observedNetwork{}
 			}
-			observed := &ObservedState{
+			observed := &observedState{
 				ProjectName: "myproject",
-				Containers: map[string][]ObservedContainer{
+				Containers: map[string][]observedContainer{
 					"web": {{
 						ID: "c1aabbccddee", Number: 1, State: tc.state, ConfigHash: hash,
 						ConnectedNetworks: map[string]string{"myproject_default": tc.networkID},
@@ -1348,7 +1348,7 @@ func TestReconcileContainers_NetworkMismatchRecreates(t *testing.T) {
 					}},
 				},
 				Networks: networks,
-				Volumes:  map[string][]ObservedVolume{},
+				Volumes:  map[string][]observedVolume{},
 			}
 
 			plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1365,9 +1365,9 @@ func TestReconcileContainers_NeverRecreate(t *testing.T) {
 			"web": {Name: "web", Scale: intPtr(1)},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"web": {{
 				ID: "c1", Number: 1, State: container.StateRunning, ConfigHash: "oldhash",
 				Summary: container.Summary{
@@ -1376,8 +1376,8 @@ func TestReconcileContainers_NeverRecreate(t *testing.T) {
 				},
 			}},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	opts := defaultReconcileOptions()
@@ -1396,9 +1396,9 @@ func TestReconcileContainers_ExitedIsNoop(t *testing.T) {
 		Name:     "myproject",
 		Services: types.Services{"web": svc},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"web": {{
 				ID: "c1", Number: 1, State: container.StateExited, ConfigHash: hash,
 				Summary: container.Summary{
@@ -1407,8 +1407,8 @@ func TestReconcileContainers_ExitedIsNoop(t *testing.T) {
 				},
 			}},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1432,18 +1432,18 @@ func TestReconcileContainers_StaleHookRunnersPurged(t *testing.T) {
 			"app": {Name: "app", Scale: intPtr(1), PreStart: []types.PreStartHook{{}}},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		HookContainers: map[string][]ObservedContainer{
+		Containers:  map[string][]observedContainer{},
+		HookContainers: map[string][]observedContainer{
 			"app": {
 				// deliberately out of ID order: the plan sorts for determinism
 				{ID: "stale-b-id", Summary: container.Summary{ID: "stale-b-id"}},
 				{ID: "stale-a-id", Summary: container.Summary{ID: "stale-a-id"}},
 			},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1482,16 +1482,16 @@ func TestReconcileContainers_HooksRemovedStillPurgesStaleRunners(t *testing.T) {
 			"keeper": {Name: "keeper", Scale: intPtr(1), PreStart: []types.PreStartHook{{}}},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		HookContainers: map[string][]ObservedContainer{
+		Containers:  map[string][]observedContainer{},
+		HookContainers: map[string][]observedContainer{
 			"app": {
 				{ID: "stale-app-id", Summary: container.Summary{ID: "stale-app-id"}},
 			},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1521,16 +1521,16 @@ func TestReconcileContainers_ScaleZeroStillPurgesStaleRunners(t *testing.T) {
 			"app": {Name: "app", Scale: intPtr(0), PreStart: []types.PreStartHook{{}}},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		HookContainers: map[string][]ObservedContainer{
+		Containers:  map[string][]observedContainer{},
+		HookContainers: map[string][]observedContainer{
 			"app": {
 				{ID: "stale-app-id", Summary: container.Summary{ID: "stale-app-id"}},
 			},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1560,12 +1560,12 @@ func TestReconcileContainers_HookRunnersPlannedOnColdStart(t *testing.T) {
 			"app": {Name: "app", Scale: intPtr(1), PreStart: []types.PreStartHook{{}, {}}},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName:    "myproject",
-		Containers:     map[string][]ObservedContainer{},
-		HookContainers: map[string][]ObservedContainer{},
-		Networks:       map[string][]ObservedNetwork{},
-		Volumes:        map[string][]ObservedVolume{},
+		Containers:     map[string][]observedContainer{},
+		HookContainers: map[string][]observedContainer{},
+		Networks:       map[string][]observedNetwork{},
+		Volumes:        map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1604,12 +1604,12 @@ func TestReconcileContainers_HookRunnersNotPlannedWhenPerReplica(t *testing.T) {
 			},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName:    "myproject",
-		Containers:     map[string][]ObservedContainer{},
-		HookContainers: map[string][]ObservedContainer{},
-		Networks:       map[string][]ObservedNetwork{},
-		Volumes:        map[string][]ObservedVolume{},
+		Containers:     map[string][]observedContainer{},
+		HookContainers: map[string][]observedContainer{},
+		Networks:       map[string][]observedNetwork{},
+		Volumes:        map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1637,14 +1637,14 @@ func TestReconcileContainers_StaleHookRunnersPurgedEvenWhenPerReplica(t *testing
 			},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		HookContainers: map[string][]ObservedContainer{
+		Containers:  map[string][]observedContainer{},
+		HookContainers: map[string][]observedContainer{
 			"app": {{ID: "stale-id", Summary: container.Summary{ID: "stale-id"}}},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1666,9 +1666,9 @@ func TestReconcileContainers_HookRunnersPlannedOnRecreate(t *testing.T) {
 		Name:     "myproject",
 		Services: types.Services{"app": svc},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"app": {{
 				ID: "c1", Number: 1, State: container.StateRunning, ConfigHash: "outdated",
 				Summary: container.Summary{
@@ -1677,9 +1677,9 @@ func TestReconcileContainers_HookRunnersPlannedOnRecreate(t *testing.T) {
 				},
 			}},
 		},
-		HookContainers: map[string][]ObservedContainer{},
-		Networks:       map[string][]ObservedNetwork{},
-		Volumes:        map[string][]ObservedVolume{},
+		HookContainers: map[string][]observedContainer{},
+		Networks:       map[string][]observedNetwork{},
+		Volumes:        map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1705,9 +1705,9 @@ func TestReconcileContainers_StaleHookRunnersKeptWhenReplicaRunning(t *testing.T
 		Name:     "myproject",
 		Services: types.Services{"app": svc},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"app": {{
 				ID: "c1", Number: 1, State: container.StateRunning, ConfigHash: hash,
 				Summary: container.Summary{
@@ -1716,11 +1716,11 @@ func TestReconcileContainers_StaleHookRunnersKeptWhenReplicaRunning(t *testing.T
 				},
 			}},
 		},
-		HookContainers: map[string][]ObservedContainer{
+		HookContainers: map[string][]observedContainer{
 			"app": {{ID: "stale-a-id", Summary: container.Summary{ID: "stale-a-id"}}},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1741,11 +1741,11 @@ func TestReconcileContainers_DependsOnChain(t *testing.T) {
 			},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{},
+		Containers:  map[string][]observedContainer{},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1778,9 +1778,9 @@ func TestReconcileContainers_DependsOnScaleDown(t *testing.T) {
 			},
 		},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"db": {{
 				ID: "c1", Number: 1, State: container.StateRunning, ConfigHash: hash,
 				Summary: container.Summary{
@@ -1789,8 +1789,8 @@ func TestReconcileContainers_DependsOnScaleDown(t *testing.T) {
 				},
 			}},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
@@ -1811,15 +1811,15 @@ func TestReconcileOrphans(t *testing.T) {
 		Name:     "myproject",
 		Services: types.Services{},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{},
-		Orphans: []ObservedContainer{{
+		Containers:  map[string][]observedContainer{},
+		Orphans: []observedContainer{{
 			ID: "orphan1", Number: 1, Name: "myproject-old-1",
 			Summary: container.Summary{ID: "orphan1"},
 		}},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	opts := defaultReconcileOptions()
@@ -1842,10 +1842,10 @@ func TestReconcileOrphans(t *testing.T) {
 // must hash the same resolved form so that an unchanged config does not appear
 // as a divergence on the next `up`.
 
-// parentDependentObserved builds an ObservedState containing a "parent" container
+// parentDependentObserved builds an observedState containing a "parent" container
 // (running, with its own raw hash) and a "dependent" container whose hash was
 // computed on the resolved form of its service.
-func parentDependentObserved(t *testing.T, parent, dependent types.ServiceConfig) *ObservedState {
+func parentDependentObserved(t *testing.T, parent, dependent types.ServiceConfig) *observedState {
 	t.Helper()
 	const parentID = "parent_container_abc123"
 	parentSummary := container.Summary{
@@ -1856,16 +1856,16 @@ func parentDependentObserved(t *testing.T, parent, dependent types.ServiceConfig
 			api.ConfigHashLabel:      mustServiceHash(t, parent),
 		},
 	}
-	parentObserved := []ObservedContainer{{
+	parentObserved := []observedContainer{{
 		ID: parentID, Number: 1, State: container.StateRunning,
 		ConfigHash: mustServiceHash(t, parent),
 		Summary:    parentSummary,
 	}}
 	containersByService := map[string]Containers{"parent": {parentSummary}}
 	dependentHash := mustResolvedServiceHash(t, dependent, containersByService)
-	return &ObservedState{
+	return &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"parent": parentObserved,
 			"dependent": {{
 				ID: "dependent_container_xyz", Number: 1, State: container.StateRunning,
@@ -1880,8 +1880,8 @@ func parentDependentObserved(t *testing.T, parent, dependent types.ServiceConfig
 				},
 			}},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 }
 
@@ -1976,7 +1976,7 @@ func TestReconcileContainers_HookRunnerPlannedWhenCascadeStopsRunningReplica(t *
 	observed := parentDependentObserved(t, parent, dependent)
 	observed.Containers["parent"][0].ConfigHash = "stale_parent_hash"
 	observed.Containers["parent"][0].Summary.Labels[api.ConfigHashLabel] = "stale_parent_hash"
-	observed.HookContainers = map[string][]ObservedContainer{}
+	observed.HookContainers = map[string][]observedContainer{}
 
 	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
 	assert.NilError(t, err)
@@ -2020,19 +2020,19 @@ func TestReconcileContainers_MultipleParents_EitherTriggersCascade(t *testing.T)
 	}
 	dependentHash := mustResolvedServiceHash(t, dependent, parents)
 
-	makeObserved := func(staleService string) *ObservedState {
-		obs := &ObservedState{
+	makeObserved := func(staleService string) *observedState {
+		obs := &observedState{
 			ProjectName: "myproject",
-			Containers:  map[string][]ObservedContainer{},
-			Networks:    map[string][]ObservedNetwork{},
-			Volumes:     map[string][]ObservedVolume{},
+			Containers:  map[string][]observedContainer{},
+			Networks:    map[string][]observedNetwork{},
+			Volumes:     map[string][]observedVolume{},
 		}
 		for name, svc := range map[string]types.ServiceConfig{"netparent": netParent, "volparent": volParent} {
 			hash := mustServiceHash(t, svc)
 			if name == staleService {
 				hash = "stale"
 			}
-			obs.Containers[name] = []ObservedContainer{{
+			obs.Containers[name] = []observedContainer{{
 				ID: name + "_id", Number: 1, State: container.StateRunning, ConfigHash: hash,
 				Summary: container.Summary{
 					ID: name + "_id", State: container.StateRunning,
@@ -2040,7 +2040,7 @@ func TestReconcileContainers_MultipleParents_EitherTriggersCascade(t *testing.T)
 				},
 			}}
 		}
-		obs.Containers["dependent"] = []ObservedContainer{{
+		obs.Containers["dependent"] = []observedContainer{{
 			ID: "dependent_id", Number: 1, State: container.StateRunning, ConfigHash: dependentHash,
 			Summary: container.Summary{
 				ID: "dependent_id", State: container.StateRunning,
@@ -2110,7 +2110,7 @@ func mustNetworkHash(t *testing.T, nw types.NetworkConfig) string {
 
 // mustResolvedServiceHash mirrors what the executor persists at create time:
 // the service references are resolved before hashing. Use it to seed
-// ObservedContainer.ConfigHash in tests involving network_mode/ipc/pid:
+// observedContainer.ConfigHash in tests involving network_mode/ipc/pid:
 // service:X or volumes_from: serviceName.
 func mustResolvedServiceHash(t *testing.T, svc types.ServiceConfig, containers map[string]Containers) string {
 	t.Helper()
@@ -2130,7 +2130,7 @@ func mustResolvedServiceHash(t *testing.T, svc types.ServiceConfig, containers m
 // restrictedNetworkProject builds a project narrowed to "web" whose "frontend"
 // network (drifted: stale config-hash) is also used by "api", a disabled service
 // that has a live container when apiRunning is set.
-func restrictedNetworkProject(t *testing.T, apiRunning bool) (*types.Project, *ObservedState) {
+func restrictedNetworkProject(t *testing.T, apiRunning bool) (*types.Project, *observedState) {
 	t.Helper()
 	onFrontend := types.ContainerSpec{Networks: map[string]*types.ServiceNetworkConfig{"frontend": {}}}
 	web := types.ServiceConfig{Name: "web", Scale: intPtr(1), ContainerSpec: onFrontend}
@@ -2141,16 +2141,16 @@ func restrictedNetworkProject(t *testing.T, apiRunning bool) (*types.Project, *O
 		Services:         types.Services{"web": web},
 		DisabledServices: types.Services{"api": apiSvc},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{"web": {networkAttachedContainer(t, web, "c1aabbccddee")}},
-		Networks: map[string][]ObservedNetwork{
+		Containers:  map[string][]observedContainer{"web": {networkAttachedContainer(t, web, "c1aabbccddee")}},
+		Networks: map[string][]observedNetwork{
 			"frontend": {{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}},
 		},
-		Volumes: map[string][]ObservedVolume{},
+		Volumes: map[string][]observedVolume{},
 	}
 	if apiRunning {
-		observed.Containers["api"] = []ObservedContainer{networkAttachedContainer(t, apiSvc, "c2aabbccddee")}
+		observed.Containers["api"] = []observedContainer{networkAttachedContainer(t, apiSvc, "c2aabbccddee")}
 	}
 	return project, observed
 }
@@ -2194,7 +2194,7 @@ func TestReconcileNetworks_DivergedDisabledServiceWithoutContainerDoesNotBlock(t
 // (drifted) is also mounted by "worker", a disabled service that has a live
 // container when workerRunning is set. viaVolumesFrom makes worker inherit the
 // mount from web (volumes_from) instead of declaring it.
-func restrictedVolumeProject(t *testing.T, workerRunning, viaVolumesFrom bool) (*types.Project, *ObservedState) {
+func restrictedVolumeProject(t *testing.T, workerRunning, viaVolumesFrom bool) (*types.Project, *observedState) {
 	t.Helper()
 	vol := types.VolumeConfig{Name: "myproject_data", Driver: "local"}
 	mounts := types.ContainerSpec{Volumes: []types.ServiceVolumeConfig{{Source: "data", Type: "volume"}}}
@@ -2209,9 +2209,9 @@ func restrictedVolumeProject(t *testing.T, workerRunning, viaVolumesFrom bool) (
 		Services:         types.Services{"web": web},
 		DisabledServices: types.Services{"worker": worker},
 	}
-	observedContainer := func(svc types.ServiceConfig, id string) ObservedContainer {
+	newObserved := func(svc types.ServiceConfig, id string) observedContainer {
 		hash := mustServiceHash(t, svc)
-		return ObservedContainer{
+		return observedContainer{
 			ID: id, Number: 1, State: container.StateRunning, ConfigHash: hash,
 			Summary: container.Summary{
 				ID: id, State: container.StateRunning,
@@ -2220,14 +2220,14 @@ func restrictedVolumeProject(t *testing.T, workerRunning, viaVolumesFrom bool) (
 			},
 		}
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{"web": {observedContainer(web, "web-1")}},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{"data": {{Name: vol.Name, ConfigHash: "oldhash"}}},
+		Containers:  map[string][]observedContainer{"web": {newObserved(web, "web-1")}},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{"data": {{Name: vol.Name, ConfigHash: "oldhash"}}},
 	}
 	if workerRunning {
-		observed.Containers["worker"] = []ObservedContainer{observedContainer(worker, "worker-1")}
+		observed.Containers["worker"] = []observedContainer{newObserved(worker, "worker-1")}
 	}
 	return project, observed
 }
@@ -2288,15 +2288,15 @@ func TestReconcile_SelectionLeavesOtherServicesUntouched(t *testing.T) {
 	assert.DeepEqual(t, project.ServiceNames(), []string{"web", "worker"})
 	assert.DeepEqual(t, project.DisabledServiceNames(), []string{"api"})
 
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "myproject",
-		Containers: map[string][]ObservedContainer{
+		Containers: map[string][]observedContainer{
 			"web":    {runningContainer(t, web, "c1aabbccddee")},
 			"worker": {runningContainer(t, worker, "c2aabbccddee")},
 			"api":    {runningContainer(t, apiSvc, "c3aabbccddee")},
 		},
-		Networks: map[string][]ObservedNetwork{},
-		Volumes:  map[string][]ObservedVolume{},
+		Networks: map[string][]observedNetwork{},
+		Volumes:  map[string][]observedVolume{},
 	}
 
 	// force recreate rebuilds every service of the plan: api would be
@@ -2317,10 +2317,10 @@ func TestReconcile_SelectionLeavesOtherServicesUntouched(t *testing.T) {
 	assert.Assert(t, recreated["service:worker:1"], "a dependent of the selected service must be recreated too:\n%s", plan.String())
 }
 
-func runningContainer(t *testing.T, svc types.ServiceConfig, id string) ObservedContainer {
+func runningContainer(t *testing.T, svc types.ServiceConfig, id string) observedContainer {
 	t.Helper()
 	hash := mustServiceHash(t, svc)
-	return ObservedContainer{
+	return observedContainer{
 		ID: id, Number: 1, State: container.StateRunning, ConfigHash: hash,
 		Summary: container.Summary{
 			ID: id, State: container.StateRunning,

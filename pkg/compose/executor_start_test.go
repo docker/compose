@@ -125,11 +125,11 @@ func TestExecWaitCondition_HealthyConditionSatisfied(t *testing.T) {
 		Names:  []string{"/test-db-1"},
 		Labels: map[string]string{api.ServiceLabel: "db", api.OneoffLabel: "False"},
 	}
-	observed := &ObservedState{
+	observed := &observedState{
 		ProjectName: "test",
-		Containers:  map[string][]ObservedContainer{},
-		Networks:    map[string][]ObservedNetwork{},
-		Volumes:     map[string][]ObservedVolume{},
+		Containers:  map[string][]observedContainer{},
+		Networks:    map[string][]observedNetwork{},
+		Volumes:     map[string][]observedVolume{},
 	}
 	apiClient.EXPECT().ContainerInspect(gomock.Any(), "db-id", gomock.Any()).Return(client.ContainerInspectResult{
 		Container: container.InspectResponse{

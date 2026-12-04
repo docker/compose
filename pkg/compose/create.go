@@ -122,7 +122,7 @@ func (s *composeService) planAndExecute(ctx context.Context, project *types.Proj
 // how to run it (detached up's single-plan Create+Start, interactive up's
 // phase boundary, #14081) call this directly instead of create with a wider
 // scope; create itself still just chains ScopeCreate with executePlan.
-func (s *composeService) preparePlan(ctx context.Context, project *types.Project, options api.CreateOptions, scope ReconcileScope) (*types.Project, *ObservedState, *planning.Plan, error) {
+func (s *composeService) preparePlan(ctx context.Context, project *types.Project, options api.CreateOptions, scope ReconcileScope) (*types.Project, *observedState, *planning.Plan, error) {
 	if len(options.Services) == 0 {
 		options.Services = project.ServiceNames()
 	}
@@ -243,7 +243,7 @@ func (s *composeService) checkExternalNetworks(ctx context.Context, project *typ
 // or by another project. Such networks are matched by name and reused untouched
 // (see discoverUnmanagedNetworks); the warning tells the user to set
 // `external: true` to make the intent explicit.
-func warnUnmanagedNetworks(project *types.Project, observed *ObservedState) {
+func warnUnmanagedNetworks(project *types.Project, observed *observedState) {
 	for k, networkConfig := range project.Networks {
 		if networkConfig.External {
 			continue
@@ -306,7 +306,7 @@ func (s *composeService) checkExternalVolumes(ctx context.Context, project *type
 // or by another project. Such volumes are matched by name and reused untouched
 // (see collectObservedState); the warning tells the user to set `external: true`
 // to make the intent explicit.
-func warnUnmanagedVolumes(project *types.Project, observed *ObservedState) {
+func warnUnmanagedVolumes(project *types.Project, observed *observedState) {
 	for k, volume := range project.Volumes {
 		if volume.External {
 			continue
