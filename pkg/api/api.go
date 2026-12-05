@@ -254,6 +254,23 @@ type ScaleOptions struct {
 	Services []string
 }
 
+// Validate checks that every requested replica count is non-negative. The
+// compose file loader already rejects a negative `scale:` or `deploy.replicas:`
+// (see checkServiceScale in compose-go), so an operation must not accept
+// through its options what it would reject through a file. Zero is valid and
+// scales a service down to nothing.
+func (o ScaleOptions) Validate() error {
+	for name, replicas := range o.Replicas {
+		if replicas < 0 {
+			return &InvalidOptionError{
+				Option: "Replicas",
+				Reason: fmt.Sprintf("service %q must have a replica count greater than or equal to 0, got %d", name, replicas),
+			}
+		}
+	}
+	return nil
+}
+
 type WaitOptions struct {
 	// Services passed in the command line to be waited
 	Services []string

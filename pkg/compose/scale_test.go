@@ -16,9 +16,12 @@ limitations under the License.
 package compose
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/docker/compose/v5/pkg/api"
 	"gotest.tools/v3/assert"
 )
 
@@ -39,4 +42,32 @@ func TestApplyReplicas(t *testing.T) {
 
 	err = applyReplicas(project, map[string]int{"unknown": 1})
 	assert.ErrorContains(t, err, "no such service: unknown")
+}
+
+// TestScaleRejectsNegativeReplicasBeforeSideEffects asserts the SDK entry point
+// refuses a negative replica count itself, before it mutates the project model
+// or reaches the backend. The CLI parser is not in this path.
+func TestScaleRejectsNegativeReplicasBeforeSideEffects(t *testing.T) {
+	project := &types.Project{
+		Services: types.Services{
+			"web": types.ServiceConfig{Name: "web"},
+		},
+	}
+
+	svc := &composeService{}
+	err := svc.Scale(context.Background(), project, api.ScaleOptions{
+		Replicas: map[string]int{"web": -1},
+	})
+
+	assert.Assert(t, err != nil, "a negative replica count must be refused")
+	assert.Assert(t, errors.Is(err, api.ErrInvalidOption))
+
+	var invalid *api.InvalidOptionError
+	assert.Assert(t, errors.As(err, &invalid))
+	assert.Equal(t, invalid.Option, "Replicas")
+
+	// The project model must be untouched: SetScale must not have run.
+	service, err := project.GetService("web")
+	assert.NilError(t, err)
+	assert.Assert(t, service.Scale == nil, "Scale must not be applied when the options are invalid")
 }

@@ -27,6 +27,9 @@ import (
 )
 
 func (s *composeService) Scale(ctx context.Context, project *types.Project, options api.ScaleOptions) error {
+	if err := options.Validate(); err != nil {
+		return err
+	}
 	return Run(ctx, tracing.SpanWrapFunc("project/scale", tracing.ProjectOptions(ctx, project), func(ctx context.Context) error {
 		if err := applyReplicas(project, options.Replicas); err != nil {
 			return err

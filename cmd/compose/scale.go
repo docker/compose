@@ -116,6 +116,12 @@ func parseServicesReplicasArgs(args []string) (map[string]int, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid scale specifier: can't parse replica value as int: %v", arg)
 		}
+		if intValue < 0 {
+			return nil, &api.InvalidOptionError{
+				Option: "scale",
+				Reason: fmt.Sprintf("%s: replica count must be greater than or equal to 0", arg),
+			}
+		}
 		serviceReplicaTuples[key] = intValue
 	}
 	return serviceReplicaTuples, nil

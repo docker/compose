@@ -213,7 +213,13 @@ func applyScaleOpts(project *types.Project, opts []string) error {
 		}
 		replicas, err := strconv.Atoi(val)
 		if err != nil {
-			return err
+			return fmt.Errorf("invalid --scale option %q: %w", scale, err)
+		}
+		if replicas < 0 {
+			return &api.InvalidOptionError{
+				Option: "scale",
+				Reason: fmt.Sprintf("%s: replica count must be greater than or equal to 0", scale),
+			}
 		}
 		err = setServiceScale(project, name, replicas)
 		if err != nil {

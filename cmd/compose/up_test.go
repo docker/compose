@@ -82,6 +82,9 @@ func TestApplyScaleOpt(t *testing.T) {
 
 	err = applyScaleOpts(&p, []string{"=2"})
 	assert.Error(t, err, `invalid --scale option "=2". Should be SERVICE=NUM`)
+
+	err = applyScaleOpts(&p, []string{"foo=-1"})
+	assert.ErrorContains(t, err, `invalid option (scale): foo=-1: replica count must be greater than or equal to 0`)
 }
 
 func TestUpOptions_OnExit(t *testing.T) {
