@@ -300,6 +300,71 @@ func Test_checkForSensitiveData_required_env_file_missing(t *testing.T) {
 	assert.ErrorContains(t, err, "not found", "required missing env file should fail")
 }
 
+// checkForSensitiveData must scan the local extends parents that publish pushes
+// along with the compose files, transitively: a secret in one of them used to be
+// published without the sensitive data prompt (docker/compose#14589).
+func Test_checkForSensitiveData_extendsParents(t *testing.T) {
+	const base = `services:
+  base:
+    image: alpine
+    labels:
+      ci.token: ghp_1234567890abcdefghijklmnopqrstuvwxyz
+`
+	tests := []struct {
+		name  string
+		files map[string]string
+	}{
+		{
+			name: "parent",
+			files: map[string]string{
+				"compose.yaml": `name: test
+services:
+  app:
+    extends:
+      file: base.yaml
+      service: base
+`,
+				"base.yaml": base,
+			},
+		},
+		{
+			name: "grandparent",
+			files: map[string]string{
+				"compose.yaml": `name: test
+services:
+  app:
+    extends:
+      file: mid.yaml
+      service: mid
+`,
+				"mid.yaml": `services:
+  mid:
+    extends:
+      file: base.yaml
+      service: base
+`,
+				"base.yaml": base,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			project := loadProjectForTest(t, tt.files)
+
+			svc := &Service{}
+			findings, err := svc.checkForSensitiveData(t.Context(), project)
+			assert.NilError(t, err)
+
+			keys := make([]string, 0, len(findings))
+			for _, f := range findings {
+				keys = append(keys, f.Key)
+			}
+			assert.Check(t, slices.Contains(keys, "services.base.labels.ci.token"), "findings: %v", keys)
+		})
+	}
+}
+
 // --- collectEnvCheckFindings: pure detection logic ---
 
 func loadProjectForTest(t *testing.T, files map[string]string) *types.Project {

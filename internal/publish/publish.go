@@ -25,7 +25,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"slices"
@@ -524,16 +523,9 @@ func (s *Service) confirmOrCancel(ctx context.Context, message string) error {
 	return nil
 }
 
-// collectEnvCheckFindings walks every compose file scheduled for publication
-// (top-level files plus any local extends parents discovered along the way)
-// and aggregates per-service and per-config findings. The walk mirrors
-// processExtends so coverage matches what is actually serialized into the OCI
-// artifact.
-func collectEnvCheckFindings(ctx context.Context, project *types.Project) (*envCheckFindings, error) {
-	findings := &envCheckFindings{services: map[string]*serviceEnvFindings{}}
-	literalCfgs := map[string]struct{}{}
-	keywordDetector := keyword.NewDetector("0")
-
+// walkPublishedComposeFiles calls fn on each compose file publish pushes, loaded
+// unresolved: the top-level files and, as processExtends does, their local extends parents.
+func walkPublishedComposeFiles(ctx context.Context, project *types.Project, fn func(file string, unresolved *types.Project) error) error {
 	seen := map[string]struct{}{}
 	queue := slices.Clone(project.ComposeFiles)
 	for len(queue) > 0 {
@@ -546,14 +538,31 @@ func collectEnvCheckFindings(ctx context.Context, project *types.Project) (*envC
 
 		unresolved, err := loadUnresolvedFile(ctx, project, file)
 		if err != nil {
-			return nil, fmt.Errorf("failed to load compose file %s: %w", file, err)
+			return fmt.Errorf("failed to load compose file %s: %w", file, err)
 		}
 
 		for _, service := range unresolved.Services {
-			recordEnvFindings(findings.services, keywordDetector, service.Name, service.ContainerSpec)
 			if parent := localExtendsParent(service); parent != "" {
 				queue = append(queue, parent)
 			}
+		}
+		if err := fn(file, unresolved); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// collectEnvCheckFindings aggregates per-service and per-config findings over
+// the published compose files.
+func collectEnvCheckFindings(ctx context.Context, project *types.Project) (*envCheckFindings, error) {
+	findings := &envCheckFindings{services: map[string]*serviceEnvFindings{}}
+	literalCfgs := map[string]struct{}{}
+	keywordDetector := keyword.NewDetector("0")
+
+	err := walkPublishedComposeFiles(ctx, project, func(_ string, unresolved *types.Project) error {
+		for _, service := range unresolved.Services {
+			recordEnvFindings(findings.services, keywordDetector, service.Name, service.ContainerSpec)
 		}
 		for name, job := range unresolved.Jobs {
 			// jobs carry environment/env_file like services: same leak surface
@@ -571,6 +580,10 @@ func collectEnvCheckFindings(ctx context.Context, project *types.Project) (*envC
 				literalCfgs[name] = struct{}{}
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	if len(literalCfgs) > 0 {
@@ -679,7 +692,7 @@ func buildConfigContentPromptMessage(configs []string) string {
 
 // loadUnresolvedFile loads a single compose file with interpolation and
 // environment resolution skipped, so callers can inspect raw user-provided
-// values. Used by both checkEnvironmentVariables and composeFileAsByteReader.
+// values. Used by walkPublishedComposeFiles.
 func loadUnresolvedFile(ctx context.Context, project *types.Project, filePath string) (*types.Project, error) {
 	return loader.LoadWithContext(ctx, types.ConfigDetails{
 		WorkingDir:  project.WorkingDir,
@@ -763,18 +776,23 @@ func (s *Service) checkForSensitiveData(ctx context.Context, project *types.Proj
 	var allFindings []secrets.DetectedSecret
 	scan := scanner.NewDefaultScanner()
 
-	// Check all compose files
-	for _, file := range project.ComposeFiles {
-		in, err := composeFileAsByteReader(ctx, file, project)
+	// Scan the re-marshalled model, not the raw file: it turns list-form
+	// environment entries into a map the detectors can match.
+	err := walkPublishedComposeFiles(ctx, project, func(file string, unresolved *types.Project) error {
+		in, err := unresolved.MarshalYAML()
 		if err != nil {
-			return nil, err
+			return err
 		}
 
-		findings, err := scan.ScanReader(in)
+		findings, err := scan.ScanReader(bytes.NewReader(in))
 		if err != nil {
-			return nil, fmt.Errorf("failed to scan compose file %s: %w", file, err)
+			return fmt.Errorf("failed to scan compose file %s: %w", file, err)
 		}
 		allFindings = append(allFindings, findings...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	// Check env files — jobs declare env_file like services do
@@ -856,16 +874,4 @@ func scanFiles(scan secrets.Scanner, kind string, paths []string) ([]secrets.Det
 		allFindings = append(allFindings, findings...)
 	}
 	return allFindings, nil
-}
-
-func composeFileAsByteReader(ctx context.Context, filePath string, project *types.Project) (io.Reader, error) {
-	base, err := loadUnresolvedFile(ctx, project, filePath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load compose file %s: %w", filePath, err)
-	}
-	in, err := base.MarshalYAML()
-	if err != nil {
-		return nil, err
-	}
-	return bytes.NewBuffer(in), nil
 }
