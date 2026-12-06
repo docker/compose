@@ -144,6 +144,19 @@ func TestPublishDetectSensitiveData(t *testing.T) {
 			OutputContains("Private Key\n\"\": -----BEGIN DSA PRIVATE KEY-----\nwxyz+ABC=\n-----END DSA PRIVATE KEY-----"))
 }
 
+// Regression test for https://github.com/docker/compose/issues/14589: a secret
+// in a local extends parent was published without the sensitive data prompt,
+// although publish pushes that file as a layer of the artifact.
+func TestPublishDetectSensitiveDataInExtends(t *testing.T) {
+	NewScenario(t, "publish must detect sensitive data in the extends parent files it publishes").
+		Step("a secret in an extends parent is reported before prompting",
+			ComposeCmd("publish", "test/test", "--dry-run").WithStdin("n\n").MayFail(),
+			ExitCode(130),
+			OutputContains("you are about to publish sensitive data within your OCI artifact.\n"),
+			OutputContains("Github authentication\n\"services.base.labels.ci.token\": ghp_1234567890abcdefghijklmnopqrstuvwxyz"),
+			OutputNotContains("test/test published"))
+}
+
 func TestPublish(t *testing.T) {
 	c := NewParallelCLI(t)
 	const projectName = "compose-e2e-publish"

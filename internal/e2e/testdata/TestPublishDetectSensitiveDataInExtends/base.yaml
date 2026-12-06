@@ -1,0 +1,5 @@
+services:
+  base:
+    image: alpine
+    labels:
+      ci.token: ghp_1234567890abcdefghijklmnopqrstuvwxyz
