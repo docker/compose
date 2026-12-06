@@ -526,16 +526,10 @@ func (s *Service) confirmOrCancel(ctx context.Context, message string) error {
 	return nil
 }
 
-// collectEnvCheckFindings walks every compose file scheduled for publication
-// (top-level files plus any local extends parents discovered along the way)
-// and aggregates per-service and per-config findings. The walk mirrors
-// processExtends so coverage matches what is actually serialized into the OCI
-// artifact.
-func collectEnvCheckFindings(ctx context.Context, project *types.Project) (*envCheckFindings, error) {
-	findings := &envCheckFindings{services: map[string]*serviceEnvFindings{}}
-	literalCfgs := map[string]struct{}{}
-	keywordDetector := keyword.NewDetector("0")
-
+// walkPublishedComposeFiles calls fn on each compose file publish pushes, loaded
+// as an unresolved model (see loadUnresolvedModel): the top-level files and, as
+// processExtends does, their local extends parents.
+func walkPublishedComposeFiles(ctx context.Context, project *types.Project, fn func(file string, unresolved map[string]any) error) error {
 	seen := map[string]struct{}{}
 	queue := slices.Clone(project.ComposeFiles)
 	for len(queue) > 0 {
@@ -548,14 +542,31 @@ func collectEnvCheckFindings(ctx context.Context, project *types.Project) (*envC
 
 		unresolved, err := loadUnresolvedModel(ctx, project, file)
 		if err != nil {
-			return nil, fmt.Errorf("failed to load compose file %s: %w", file, err)
+			return fmt.Errorf("failed to load compose file %s: %w", file, err)
 		}
 
-		for name, service := range modelEntries(unresolved, "services") {
-			recordEnvFindings(findings.services, keywordDetector, name, service)
+		for _, service := range modelEntries(unresolved, "services") {
 			if parent := localExtendsParent(service); parent != "" {
 				queue = append(queue, parent)
 			}
+		}
+		if err := fn(file, unresolved); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// collectEnvCheckFindings aggregates per-service and per-config findings over
+// the published compose files.
+func collectEnvCheckFindings(ctx context.Context, project *types.Project) (*envCheckFindings, error) {
+	findings := &envCheckFindings{services: map[string]*serviceEnvFindings{}}
+	literalCfgs := map[string]struct{}{}
+	keywordDetector := keyword.NewDetector("0")
+
+	err := walkPublishedComposeFiles(ctx, project, func(_ string, unresolved map[string]any) error {
+		for name, service := range modelEntries(unresolved, "services") {
+			recordEnvFindings(findings.services, keywordDetector, name, service)
 		}
 		for name, job := range modelEntries(unresolved, "jobs") {
 			// jobs carry environment/env_file like services: same leak surface
@@ -573,6 +584,10 @@ func collectEnvCheckFindings(ctx context.Context, project *types.Project) (*envC
 				literalCfgs[name] = struct{}{}
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	if len(literalCfgs) > 0 {
@@ -693,7 +708,7 @@ func buildConfigContentPromptMessage(configs []string) string {
 // user-provided values. The model is deliberately not converted to a
 // types.Project: a value like "${PORT:-3000}:3000" stays a string until it is
 // interpolated, and cannot be decoded as a port, a size or a number.
-// Used by both checkEnvironmentVariables and composeFileAsByteReader.
+// Used by both walkPublishedComposeFiles and composeFileAsByteReader.
 //
 // The model is canonicalized (see canonicalizeModel), so that the list and
 // string forms ("KEY=value", "cmd --opt") are inspected and scanned like the
@@ -899,18 +914,22 @@ func (s *Service) checkForSensitiveData(ctx context.Context, project *types.Proj
 	var allFindings []secrets.DetectedSecret
 	scan := scanner.NewDefaultScanner()
 
-	// Check all compose files
-	for _, file := range project.ComposeFiles {
+	// Check all compose files publish pushes, extends parents included
+	err := walkPublishedComposeFiles(ctx, project, func(file string, _ map[string]any) error {
 		in, err := composeFileAsByteReader(ctx, file, project)
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		findings, err := scan.ScanReader(in)
 		if err != nil {
-			return nil, fmt.Errorf("failed to scan compose file %s: %w", file, err)
+			return fmt.Errorf("failed to scan compose file %s: %w", file, err)
 		}
 		allFindings = append(allFindings, findings...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	// Check env files — jobs declare env_file like services do
