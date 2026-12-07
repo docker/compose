@@ -1,0 +1,14 @@
+services:
+  whoami:
+    image: "alpine:3.12"
+    ports:
+      - "${DASHBOARD_PORT:-3000}:3000"
+      - "${BIND_IP:-127.0.0.1}:${METRICS_PORT:-9090}:9090/tcp"
+    mem_limit: ${MEM_LIMIT:-1g}
+    pids_limit: ${PIDS_LIMIT:-256}
+    stop_grace_period: ${GRACE_PERIOD:-5s}
+    deploy:
+      replicas: ${REPLICAS:-2}
+    healthcheck:
+      test: ["CMD", "true"]
+      retries: ${RETRIES:-3}

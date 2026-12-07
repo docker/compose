@@ -79,6 +79,16 @@ func TestPublishPromptAggregatesFindings(t *testing.T) {
 			OutputContains("Use --with-env to silence this prompt"))
 }
 
+// https://github.com/docker/compose/issues/13672
+// The compose file is inspected before interpolation, where a value such as
+// "${PORT:-3000}:3000" is not yet a port: publish must keep it symbolic.
+func TestPublishVariablesInTypedFields(t *testing.T) {
+	NewScenario(t, "variables in ports and other typed fields must not prevent publishing").
+		Step("publish succeeds",
+			ComposeCmd("publish", "test/test", "--dry-run"),
+			OutputContains("test/test published"))
+}
+
 func TestPublishWithExtends(t *testing.T) {
 	NewScenario(t, "a model using extends must publish, resolved").
 		Step("publish succeeds",

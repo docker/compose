@@ -28,6 +28,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,6 +45,7 @@ import (
 	"github.com/opencontainers/image-spec/specs-go"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/docker/compose/v5/internal/desktop"
 	"github.com/docker/compose/v5/internal/oci"
@@ -247,12 +249,12 @@ func (s *Service) createLayers(ctx context.Context, project *types.Project, opti
 	}
 
 	if options.ResolveImageDigests {
-		yaml, err := s.generateImageDigestsOverride(ctx, project)
+		override, err := s.generateImageDigestsOverride(ctx, project)
 		if err != nil {
 			return nil, err
 		}
 
-		layerDescriptor := oci.DescriptorForComposeFile("image-digests.yaml", yaml)
+		layerDescriptor := oci.DescriptorForComposeFile("image-digests.yaml", override)
 		layers = append(layers, layerDescriptor)
 	}
 	return layers, nil
@@ -544,30 +546,30 @@ func collectEnvCheckFindings(ctx context.Context, project *types.Project) (*envC
 		}
 		seen[file] = struct{}{}
 
-		unresolved, err := loadUnresolvedFile(ctx, project, file)
+		unresolved, err := loadUnresolvedModel(ctx, project, file)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load compose file %s: %w", file, err)
 		}
 
-		for _, service := range unresolved.Services {
-			recordEnvFindings(findings.services, keywordDetector, service.Name, service.ContainerSpec)
+		for name, service := range modelEntries(unresolved, "services") {
+			recordEnvFindings(findings.services, keywordDetector, name, service)
 			if parent := localExtendsParent(service); parent != "" {
 				queue = append(queue, parent)
 			}
 		}
-		for name, job := range unresolved.Jobs {
+		for name, job := range modelEntries(unresolved, "jobs") {
 			// jobs carry environment/env_file like services: same leak surface
-			recordEnvFindings(findings.services, keywordDetector, name, job.ContainerSpec)
+			recordEnvFindings(findings.services, keywordDetector, name, job)
 		}
-		for name, config := range unresolved.Configs {
-			// config.Environment is a variable *name* (only the name is
+		for name, config := range modelEntries(unresolved, "configs") {
+			// config.environment is a variable *name* (only the name is
 			// published, not its resolved value) so it is not a leak. Inline
-			// config.Content is what ends up in the artifact. compose-go
+			// config.content is what ends up in the artifact. compose-go
 			// enforces that file, environment, and content are mutually
 			// exclusive. The map key is the name as written in the compose
-			// file; config.Name is the project-namespaced version, which is
-			// less helpful when surfaced to the user.
-			if config.Content != "" && configContentLooksLiteral(config.Content, keywordDetector) {
+			// file, which is more helpful than the project-namespaced one
+			// when surfaced to the user.
+			if content, _ := config["content"].(string); content != "" && configContentLooksLiteral(content, keywordDetector) {
 				literalCfgs[name] = struct{}{}
 			}
 		}
@@ -579,17 +581,24 @@ func collectEnvCheckFindings(ctx context.Context, project *types.Project) (*envC
 	return findings, nil
 }
 
-func recordEnvFindings(services map[string]*serviceEnvFindings, detector secrets.Detector, name string, spec types.ContainerSpec) {
+// recordEnvFindings records the env_file declaration and the suspicious
+// environment values of a service or job, as found in the unresolved model.
+// The spec must come from loadUnresolvedModel: it relies on canonicalizeModel
+// having decoded its environment, and on compose-go having canonicalized its
+// env_file. A raw spec would be read as empty, hiding every finding.
+func recordEnvFindings(services map[string]*serviceEnvFindings, detector secrets.Detector, name string, spec map[string]any) {
+	environment, _ := spec["environment"].(types.MappingWithEquals)
 	envValues := map[string]string{}
-	for key, value := range spec.Environment {
+	for key, value := range environment {
 		if value == nil {
 			continue
 		}
 		envValues[key] = replaceDollarEscape(*value)
 	}
+	envFiles, _ := spec["env_file"].([]any)
 
 	hits, _ := detector.ScanMap(envValues)
-	if len(hits) == 0 && len(spec.EnvFiles) == 0 {
+	if len(hits) == 0 && len(envFiles) == 0 {
 		return
 	}
 
@@ -598,7 +607,7 @@ func recordEnvFindings(services map[string]*serviceEnvFindings, detector secrets
 		f = &serviceEnvFindings{suspiciousKeys: map[string]struct{}{}}
 		services[name] = f
 	}
-	if len(spec.EnvFiles) > 0 {
+	if len(envFiles) > 0 {
 		f.hasEnvFile = true
 	}
 	for _, hit := range hits {
@@ -633,14 +642,16 @@ func replaceDollarEscape(value string) string {
 
 // localExtendsParent returns the path of an extends parent file that exists on
 // disk, or "" when the service does not extend or extends a remote resource.
-func localExtendsParent(service types.ServiceConfig) string {
-	if service.Extends == nil || service.Extends.File == "" {
+func localExtendsParent(service map[string]any) string {
+	extends, _ := service["extends"].(map[string]any)
+	file, _ := extends["file"].(string)
+	if file == "" {
 		return ""
 	}
-	if _, err := os.Stat(service.Extends.File); err != nil {
+	if _, err := os.Stat(file); err != nil {
 		return ""
 	}
-	return service.Extends.File
+	return file
 }
 
 func buildEnvPromptMessage(services map[string]*serviceEnvFindings) string {
@@ -677,11 +688,18 @@ func buildConfigContentPromptMessage(configs []string) string {
 	return b.String()
 }
 
-// loadUnresolvedFile loads a single compose file with interpolation and
-// environment resolution skipped, so callers can inspect raw user-provided
-// values. Used by both checkEnvironmentVariables and composeFileAsByteReader.
-func loadUnresolvedFile(ctx context.Context, project *types.Project, filePath string) (*types.Project, error) {
-	return loader.LoadWithContext(ctx, types.ConfigDetails{
+// loadUnresolvedModel loads a single compose file as a raw model, with
+// interpolation and environment resolution skipped, so callers can inspect raw
+// user-provided values. The model is deliberately not converted to a
+// types.Project: a value like "${PORT:-3000}:3000" stays a string until it is
+// interpolated, and cannot be decoded as a port, a size or a number.
+// Used by both checkEnvironmentVariables and composeFileAsByteReader.
+//
+// The model is canonicalized (see canonicalizeModel), so that the list and
+// string forms ("KEY=value", "cmd --opt") are inspected and scanned like the
+// map and argv forms.
+func loadUnresolvedModel(ctx context.Context, project *types.Project, filePath string) (map[string]any, error) {
+	model, err := loader.LoadModelWithContext(ctx, types.ConfigDetails{
 		WorkingDir:  project.WorkingDir,
 		Environment: project.Environment,
 		ConfigFiles: []types.ConfigFile{{Filename: filePath}},
@@ -698,6 +716,124 @@ func loadUnresolvedFile(ctx context.Context, project *types.Project, filePath st
 		options.SkipResolveEnvironment = true
 		options.Profiles = project.Profiles
 	})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := canonicalizeModel(model, reflect.TypeFor[types.Project]()); err != nil {
+		return nil, err
+	}
+	return model, nil
+}
+
+// canonicalTypes are the compose-go types whose list ("KEY=value") and string
+// ("cmd --opt") forms the secret scanner cannot read: it only matches key/value
+// pairs and command tokens. They are decoded with compose-go's own decoders.
+// Any other type is left as written, as decoding it would fail on a value that
+// is still a variable.
+var canonicalTypes = []reflect.Type{
+	reflect.TypeFor[types.Mapping](),
+	reflect.TypeFor[types.MappingWithEquals](),
+	reflect.TypeFor[types.Labels](),
+	reflect.TypeFor[types.ShellCommand](),
+}
+
+// canonicalizeModel walks a raw model along the compose-go type that describes
+// it, and rewrites in place the fields of canonicalTypes to their canonical
+// form. Following the types rather than key names keeps what users name
+// (services, labels, extensions...) from being mistaken for fields.
+func canonicalizeModel(node any, t reflect.Type) (any, error) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if slices.Contains(canonicalTypes, t) {
+		return decodeCanonical(node, t)
+	}
+	switch n := node.(type) {
+	case map[string]any:
+		return node, canonicalizeFields(n, t)
+	case []any:
+		if t.Kind() != reflect.Slice {
+			break
+		}
+		for i, item := range n {
+			canonical, err := canonicalizeModel(item, t.Elem())
+			if err != nil {
+				return nil, err
+			}
+			n[i] = canonical
+		}
+	}
+	return node, nil
+}
+
+// canonicalizeFields canonicalizes the values of a mapping, typed either as a
+// struct (one type per field) or as a map (one type for all the values).
+func canonicalizeFields(node map[string]any, t reflect.Type) error {
+	var fields map[string]reflect.Type
+	switch t.Kind() {
+	case reflect.Struct:
+		fields = fieldTypes(t)
+	case reflect.Map:
+	default:
+		return nil
+	}
+	for key, value := range node {
+		field, ok := fields[key]
+		if t.Kind() == reflect.Map {
+			field, ok = t.Elem(), true
+		}
+		if !ok {
+			continue
+		}
+		canonical, err := canonicalizeModel(value, field)
+		if err != nil {
+			return err
+		}
+		node[key] = canonical
+	}
+	return nil
+}
+
+// decodeCanonical decodes a value of one of the canonicalTypes.
+func decodeCanonical(node any, t reflect.Type) (any, error) {
+	switch node.(type) {
+	case string, []any, map[string]any:
+		decoded := reflect.New(t)
+		err := decoded.Interface().(interface{ DecodeMapstructure(any) error }).DecodeMapstructure(node)
+		return decoded.Elem().Interface(), err
+	}
+	return node, nil // a null value (`environment:` left empty)
+}
+
+// fieldTypes maps the YAML key of each field of a compose-go struct to its
+// type, following the inline (embedded) structs.
+func fieldTypes(t reflect.Type) map[string]reflect.Type {
+	fields := map[string]reflect.Type{}
+	for i := range t.NumField() {
+		field := t.Field(i)
+		name, options, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+		switch {
+		case name == "-":
+		case strings.Contains(options, "inline") && field.Type.Kind() == reflect.Struct:
+			maps.Copy(fields, fieldTypes(field.Type))
+		case name != "":
+			fields[name] = field.Type
+		}
+	}
+	return fields
+}
+
+// modelEntries returns the named entries of a top-level section of a raw
+// model (services, jobs, configs, …), ignoring any that is not a mapping.
+func modelEntries(model map[string]any, section string) map[string]map[string]any {
+	entries := map[string]map[string]any{}
+	raw, _ := model[section].(map[string]any)
+	for name, entry := range raw {
+		if spec, ok := entry.(map[string]any); ok {
+			entries[name] = spec
+		}
+	}
+	return entries
 }
 
 func envFileLayers(files map[string]string) []v1.Descriptor {
@@ -859,11 +995,11 @@ func scanFiles(scan secrets.Scanner, kind string, paths []string) ([]secrets.Det
 }
 
 func composeFileAsByteReader(ctx context.Context, filePath string, project *types.Project) (io.Reader, error) {
-	base, err := loadUnresolvedFile(ctx, project, filePath)
+	base, err := loadUnresolvedModel(ctx, project, filePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load compose file %s: %w", filePath, err)
 	}
-	in, err := base.MarshalYAML()
+	in, err := yaml.Marshal(base)
 	if err != nil {
 		return nil, err
 	}
