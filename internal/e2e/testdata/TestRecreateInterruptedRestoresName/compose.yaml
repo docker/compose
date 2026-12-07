@@ -1,0 +1,7 @@
+services:
+  app:
+    image: alpine:3.22
+    command: sleep 3600
+    stop_grace_period: 20s
+    environment:
+      V: ${V:-1}
