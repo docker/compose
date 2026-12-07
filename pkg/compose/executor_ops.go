@@ -60,9 +60,30 @@ func (exec *planExecutor) execDisconnectNetwork(ctx context.Context, op planning
 	return err
 }
 
+// execConnectNetwork reconnects a container kept across a network recreate. The
+// endpoint on the removed network is gone, so the container gets the endpoint
+// settings it got at creation (aliases, fixed addresses, mac_address, ...).
 func (exec *planExecutor) execConnectNetwork(ctx context.Context, op planning.Operation) error {
-	_, err := exec.compose.apiClient().NetworkConnect(ctx, op.Name, client.NetworkConnectOptions{
-		Container: op.Container.ID,
+	service := *op.Service
+	var networkKey string
+	for key := range service.Networks {
+		if exec.project.Networks[key].Name == op.Name {
+			networkKey = key
+			break
+		}
+	}
+	links, err := exec.compose.getLinks(ctx, exec.project.Name, service, op.Number)
+	if err != nil {
+		return err
+	}
+	// Network aliases are always used, as in execCreateContainer.
+	endpoint, err := createEndpointSettings(exec.project, service, op.Number, networkKey, links, true)
+	if err != nil {
+		return err
+	}
+	_, err = exec.compose.apiClient().NetworkConnect(ctx, op.Name, client.NetworkConnectOptions{
+		Container:      op.Container.ID,
+		EndpointConfig: endpoint,
 	})
 	return err
 }

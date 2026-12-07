@@ -591,12 +591,30 @@ func TestExecutePlanRecreateNetwork(t *testing.T) {
 		Return(client.NetworkRemoveResult{}, nil)
 	apiClient.EXPECT().NetworkCreate(gomock.Any(), "recreate_frontend", gomock.Any()).
 		Return(client.NetworkCreateResult{ID: "net2"}, nil)
+	// The reconnected endpoint gets the settings the container got at creation.
 	apiClient.EXPECT().NetworkConnect(gomock.Any(), "recreate_frontend", gomock.Any()).
-		Return(client.NetworkConnectResult{}, nil)
+		DoAndReturn(func(_ context.Context, _ string, opts client.NetworkConnectOptions) (client.NetworkConnectResult, error) {
+			assert.Equal(t, opts.Container, "c1")
+			assert.Assert(t, opts.EndpointConfig != nil, "reconnected without endpoint settings")
+			assert.DeepEqual(t, opts.EndpointConfig.Aliases, []string{"recreate-web-1", "web", "web-alias"})
+			assert.Equal(t, opts.EndpointConfig.IPAMConfig.IPv4Address.String(), "10.5.0.10")
+			assert.Equal(t, opts.EndpointConfig.MacAddress.String(), "02:00:00:00:00:01")
+			return client.NetworkConnectResult{}, nil
+		})
 
 	nw := types.NetworkConfig{Name: "recreate_frontend", Driver: "overlay"}
+	web := types.ServiceConfig{
+		Name: "web",
+		ContainerSpec: types.ContainerSpec{
+			MacAddress: "02:00:00:00:00:01",
+			Networks: map[string]*types.ServiceNetworkConfig{
+				"frontend": {Aliases: []string{"web-alias"}, Ipv4Address: "10.5.0.10"},
+			},
+		},
+	}
 	project := &types.Project{
 		Name:     "recreate",
+		Services: types.Services{"web": web},
 		Networks: types.Networks{"frontend": nw},
 	}
 
@@ -631,7 +649,9 @@ func TestExecutePlanRecreateNetwork(t *testing.T) {
 		Type:       planning.OpConnectNetwork,
 		ResourceID: "service:web:1",
 		Cause:      "network frontend recreate",
+		Service:    &web,
 		Container:  &ctr,
+		Number:     1,
 		Name:       nw.Name,
 	}, "", createNode)
 
