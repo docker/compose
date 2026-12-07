@@ -411,6 +411,33 @@ func TestCreateEndpointSettings(t *testing.T) {
 	}, cmpopts.EquateComparable(netip.Addr{})))
 }
 
+// TestCreateEndpointSettingsServiceMacAddress verifies that the service-level
+// mac_address goes to the primary network only, and that a mac_address set on
+// the network wins.
+func TestCreateEndpointSettingsServiceMacAddress(t *testing.T) {
+	project := &composetypes.Project{Name: "projName"}
+	service := composetypes.ServiceConfig{
+		Name: "serviceName",
+		ContainerSpec: composetypes.ContainerSpec{
+			MacAddress: "02:00:00:00:00:01",
+			Networks: map[string]*composetypes.ServiceNetworkConfig{
+				"primary":   {Priority: 100},
+				"secondary": nil,
+				"withMac":   {MacAddress: "02:00:00:00:00:02"},
+			},
+		},
+	}
+	for networkKey, expected := range map[string]string{
+		"primary":   "02:00:00:00:00:01",
+		"secondary": "",
+		"withMac":   "02:00:00:00:00:02",
+	} {
+		eps, err := createEndpointSettings(project, service, 1, networkKey, nil, true)
+		assert.NilError(t, err)
+		assert.Check(t, cmp.Equal(eps.MacAddress.String(), expected), networkKey)
+	}
+}
+
 func TestGetAliases(t *testing.T) {
 	enabled, disabled := true, false
 	tests := []struct {

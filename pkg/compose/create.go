@@ -577,6 +577,14 @@ func createEndpointSettings(p *types.Project, service types.ServiceConfig, servi
 		driverOpts = endpointDriverOpts(service, networkKey, config)
 		gwPriority = config.GatewayPriority
 	}
+	if macAddress == "" {
+		// The service-level mac_address applies to the primary network (the
+		// first by priority, the default one if none), unless the network
+		// config sets one.
+		if networks := service.NetworksByPriority(); len(networks) == 0 || networks[0] == networkKey {
+			macAddress = service.MacAddress
+		}
+	}
 	var ma network.HardwareAddr
 	if macAddress != "" {
 		var err error
@@ -725,12 +733,6 @@ func defaultNetworkSettings(project *types.Project,
 	primaryNetworkEndpoint, err := createEndpointSettings(project, service, serviceIndex, primaryNetworkKey, links, useNetworkAliases)
 	if err != nil {
 		return "", nil, err
-	}
-	if primaryNetworkEndpoint.MacAddress.String() == "" {
-		primaryNetworkEndpoint.MacAddress, err = parseMACAddr(service.MacAddress)
-		if err != nil {
-			return "", nil, err
-		}
 	}
 
 	primaryNetworkMobyNetworkName := project.Networks[primaryNetworkKey].Name

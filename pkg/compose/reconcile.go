@@ -418,10 +418,12 @@ func (r *reconciler) planRecreateNetworks(keys []string) {
 		// Reconnect every attached container to the fresh network. On a rename the
 		// reconnect also waits for the container to be disconnected from the old
 		// network first (on a same-name recreate that ordering already holds
-		// transitively through remove → create).
+		// transitively through remove → create). The service and replica number
+		// let the executor give the endpoint the settings it got at creation.
 		for i := range containers {
 			oc := &containers[i]
 			resID := serviceReplicaID(oc.Summary.Labels[api.ServiceLabel], oc.Number)
+			serviceCopy := r.project.Services[oc.Summary.Labels[api.ServiceLabel]]
 			deps := []*planning.PlanNode{createNode}
 			if rename {
 				deps = append(deps, disconnectNodes[i])
@@ -430,7 +432,9 @@ func (r *reconciler) planRecreateNetworks(keys []string) {
 				Type:       planning.OpConnectNetwork,
 				ResourceID: resID,
 				Cause:      fmt.Sprintf("network %s recreate", key),
+				Service:    &serviceCopy,
 				Container:  &oc.Summary,
+				Number:     oc.Number,
 				Name:       desired.Name,
 			}, "", deps...)
 			r.connectNodes[oc.ID] = append(r.connectNodes[oc.ID], connectNode)

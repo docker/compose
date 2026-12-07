@@ -1,0 +1,24 @@
+services:
+  app:
+    image: alpine
+    init: true
+    command: sleep infinity
+    networks:
+      edge:
+        ipv4_address: 172.98.0.10
+        aliases:
+          - app-alias
+  client:
+    image: alpine
+    init: true
+    command: sleep infinity
+    networks:
+      - edge
+
+networks:
+  edge:
+    labels:
+      example: ${NETWORK_LABEL-initial}
+    ipam:
+      config:
+        - subnet: 172.98.0.0/24

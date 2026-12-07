@@ -125,6 +125,29 @@ func TestNetworkConfigChanged(t *testing.T) {
 			OutputContains("192.168.0."))
 }
 
+// https://github.com/docker/compose/issues/14584: containers kept across a
+// network recreate were reconnected without their endpoint settings, losing
+// their fixed address and their aliases (the service name included).
+func TestNetworkRecreateKeepsEndpointSettings(t *testing.T) {
+	s := NewScenario(t, "a network recreate must reconnect the kept containers with their declared address and aliases")
+	s.Step("up gives app its fixed address, resolvable by service name and alias",
+		ComposeCmd("up", "-d"),
+		ServiceState("app", "running"),
+		ExecOutputContains("client", "getent hosts app", "172.98.0.10"),
+		ExecOutputContains("client", "getent hosts app-alias", "172.98.0.10")).
+		Step("a network label change recreates the network, reconnecting the same containers",
+			ComposeCmd("up", "-d").WithEnv("NETWORK_LABEL=changed"),
+			ServiceState("app", "running"),
+			NotRecreated("app", "client")).
+		Step("the network was replaced by one carrying the new label",
+			DockerCmd("network", "inspect", s.Project()+"_edge", "-f", `{{ index .Labels "example" }}`),
+			OutputContains("changed")).
+		Step("app keeps its fixed address, service name and alias on the new network",
+			ComposeCmd("exec", "-T", "client", "getent", "hosts", "app"),
+			OutputContains("172.98.0.10"),
+			ExecOutputContains("client", "getent hosts app-alias", "172.98.0.10"))
+}
+
 func TestMacAddress(t *testing.T) {
 	s := NewScenario(t, "a declared mac_address must be applied to the container's network endpoint")
 	s.Step("up starts the service",
