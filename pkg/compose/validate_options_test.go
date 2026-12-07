@@ -40,4 +40,13 @@ func TestOperationsRejectInvalidOptions(t *testing.T) {
 
 	err = s.Publish(t.Context(), &types.Project{Name: "test"}, "example.com/test", api.PublishOptions{OCIVersion: "1.2"})
 	assert.Assert(t, errors.Is(err, api.ErrInvalidOption), "publish: got %v", err)
+
+	project := &types.Project{
+		Name:     "test",
+		Services: types.Services{"web": types.ServiceConfig{Name: "web"}},
+	}
+	err = s.Scale(t.Context(), project, api.ScaleOptions{Replicas: map[string]int{"web": -1}})
+	assert.Assert(t, errors.Is(err, api.ErrInvalidOption), "scale: got %v", err)
+	web := project.Services["web"]
+	assert.Equal(t, web.GetScale(), 1, "the project is left untouched")
 }

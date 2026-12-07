@@ -44,16 +44,4 @@ func TestApplyReplicas(t *testing.T) {
 
 	err = applyReplicas(project, map[string]int{"unknown": 1})
 	assert.ErrorContains(t, err, "no such service: unknown")
-
-	err = applyReplicas(project, map[string]int{"web": -1})
-	assert.ErrorContains(t, err, "must be a non-negative integer")
-
-	err = applyReplicas(project, map[string]int{"unknown": -1})
-	assert.ErrorContains(t, err, "must be a non-negative integer")
-
-	// Ensure atomic behavior: no mutations occur if validation fails
-	err = applyReplicas(project, map[string]int{"web": 5, "unknown": -1})
-	assert.ErrorContains(t, err, "must be a non-negative integer")
-	web = project.Services["web"]
-	assert.Equal(t, web.GetScale(), 0)
 }
