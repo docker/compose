@@ -18,6 +18,7 @@ package api
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 )
 
@@ -62,6 +63,20 @@ func (o PublishOptions) Validate() error {
 func (o DownOptions) Validate() error {
 	if !o.Images.Valid() {
 		return &InvalidOptionError{Option: "Images", Value: string(o.Images), Allowed: []string{string(ImagePruneNone), string(ImagePruneLocal), string(ImagePruneAll)}}
+	}
+	return nil
+}
+
+// Validate checks the options of Scale: no entry of Replicas may be negative.
+// It is a pure function, called by Scale before it does anything, and can also
+// be called by integrators to fail early. It returns nil, or an error matching
+// ErrInvalidOption naming the first negative count, services being checked in
+// alphabetical order so that the one reported is deterministic.
+func (o ScaleOptions) Validate() error {
+	for _, name := range slices.Sorted(maps.Keys(o.Replicas)) {
+		if n := o.Replicas[name]; n < 0 {
+			return &InvalidOptionError{Option: fmt.Sprintf("Replicas[%q]", name), Reason: fmt.Sprintf("must not be negative, got %d", n)}
+		}
 	}
 	return nil
 }
