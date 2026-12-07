@@ -298,6 +298,25 @@ func ReplicaNumbers(service string, numbers ...int) Check {
 	}
 }
 
+// CanonicalNames expects every container of the service to go by its default
+// <project>-<service>-<number> name, whatever its state: none is left under a
+// temporary name by an interrupted recreate. It does not apply to a service
+// that sets container_name.
+func CanonicalNames(service string) Check {
+	return Check{
+		name: fmt.Sprintf("service %q containers have their canonical names", service),
+		fn: func(ctx *CheckContext) error {
+			for _, c := range ctx.curr.service(service) {
+				want := fmt.Sprintf("%s-%s-%s", c.Labels["com.docker.compose.project"], service, c.Labels["com.docker.compose.container-number"])
+				if c.Name != want {
+					return fmt.Errorf("container %s should be named %s", c.Name, want)
+				}
+			}
+			return nil
+		},
+	}
+}
+
 // ServiceNotCreated expects the service to have no container at all — one-off
 // containers included — e.g. after an action that must leave unrelated
 // services untouched.

@@ -137,7 +137,7 @@ type Operation struct {
 
 	// Resource-specific data (only the relevant fields are set per operation type)
 	Service      *types.ServiceConfig // for container operations and OpConnectNetwork
-	Container    *container.Summary   // existing container (for stop/remove)
+	Container    *container.Summary   // existing container (for stop/remove/rename)
 	Inherited    *container.Summary   // container to inherit anonymous volumes from (for create-as-replacement)
 	Number       int                  // container replica number (for create/connect)
 	Name         string               // target container/resource name
@@ -145,7 +145,7 @@ type Operation struct {
 	NetworkKey   string               // for OpConnectNetwork: compose key of the network, to build the endpoint settings
 	Volume       *types.VolumeConfig  // for volume operations
 	Timeout      *time.Duration       // for stop operations
-	CreateNodeID int                  // for OpRenameContainer/start-phase ops: ID of the CreateContainer node whose result to target
+	CreateNodeID int                  // for OpRenameContainer/start-phase ops: ID of the CreateContainer node whose result to target (0 with Container set: rename that existing container)
 	Condition    string               // for OpWaitCondition: depends_on condition to wait for (service_healthy, ...)
 	HookIndex    int                  // for OpCreateHookContainer: position of the hook in the service's hook list
 	// RemoveVolumes asks OpRemoveContainer to also remove the container's
@@ -156,7 +156,8 @@ type Operation struct {
 	// network is still in use by non-Compose containers the removal is skipped
 	// with a warning — the new network already carries a different name), and
 	// for purging stale pre_start hook runners (a failed removal only warns:
-	// it leaves the container visible, never blocks).
+	// it leaves the container visible, never blocks), and for renaming a
+	// replacement left under its temporary name (a conflict only warns).
 	BestEffort bool
 }
 

@@ -19,6 +19,7 @@ package compose
 import (
 	"cmp"
 	"context"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
@@ -916,6 +917,10 @@ func (r *reconciler) reconcileService(service types.ServiceConfig) error {
 	// untouched — the start phase will then skip pre_start, so no hook
 	// runner is needed.
 	keptRunning := false
+	// removedByID maps the containers the scale-down below removes to their
+	// remove node; upToDate lists the containers kept as they are.
+	removedByID := map[string]*planning.PlanNode{}
+	var upToDate []*ObservedContainer
 
 	// Process existing containers
 	for i, oc := range containers {
@@ -938,6 +943,7 @@ func (r *reconciler) reconcileService(service types.ServiceConfig) error {
 				Container:  &containers[i].Summary,
 			}, "", stopNode)
 			r.removedByPlan[resID] = true
+			removedByID[oc.ID] = lastNode
 			containerNodes = append(containerNodes, lastNode)
 			continue
 		}
@@ -951,6 +957,7 @@ func (r *reconciler) reconcileService(service types.ServiceConfig) error {
 		}
 
 		// Container is up-to-date
+		upToDate = append(upToDate, &containers[i])
 		switch oc.State {
 		case container.StateRunning, container.StateCreated, container.StateRestarting, container.StateExited:
 			// Nothing to plan. Starting created/exited containers is NOT the
@@ -984,6 +991,8 @@ func (r *reconciler) reconcileService(service types.ServiceConfig) error {
 			keptRunning = true
 		}
 	}
+
+	r.planRestoreNames(service, containers, upToDate, removedByID)
 
 	// Scale up: create new containers
 	nextNum := nextContainerNumber(r.observedSummaries(service.Name))
@@ -1903,7 +1912,7 @@ func (r *reconciler) serviceWithPreStopHooks(ctr *container.Summary) (types.Serv
 func (r *reconciler) planRecreateContainer(service types.ServiceConfig, oc *ObservedContainer, infraDeps []*planning.PlanNode) *planning.PlanNode {
 	resID := serviceReplicaID(service.Name, oc.Number)
 	group := fmt.Sprintf("recreate:%s:%d", service.Name, oc.Number)
-	tmpName := fmt.Sprintf("%s_%s", oc.ID[:min(12, len(oc.ID))], naming.ContainerName(r.project.Name, service, oc.Number))
+	tmpName := recreateTmpName(oc.ID, naming.ContainerName(r.project.Name, service, oc.Number))
 	serviceCopy := service // copy for pointer stability
 
 	// Stop dependents first
@@ -2004,6 +2013,78 @@ func (r *reconciler) planRecreateContainer(service types.ServiceConfig, oc *Obse
 	}, group, removeNode)
 
 	return renameNode
+}
+
+// recreateTmpIDLen is the length of the short ID of the replaced container that
+// prefixes the temporary name of its replacement.
+const recreateTmpIDLen = 12
+
+// recreateTmpName is the name a replacement container goes by until the old one
+// is gone: the short ID of the container it replaces, then the canonical name.
+func recreateTmpName(oldID, canonicalName string) string {
+	return fmt.Sprintf("%s_%s", oldID[:min(recreateTmpIDLen, len(oldID))], canonicalName)
+}
+
+// isRecreateTmpName reports whether name is what recreateTmpName gives the
+// replacement of a container of canonicalName.
+func isRecreateTmpName(name, canonicalName string) bool {
+	prefix, rest, ok := strings.Cut(name, "_")
+	if !ok || rest != canonicalName || len(prefix) != recreateTmpIDLen {
+		return false
+	}
+	_, err := hex.DecodeString(prefix)
+	return err == nil
+}
+
+// planRestoreNames plans the rename of the up-to-date containers an interrupted
+// recreate left under their temporary name to the canonical one
+// (docker/compose#13611).
+//
+// The rename waits for the containers of the service holding the canonical name
+// to be removed by the scale-down. It is skipped when one of them stays, kept or
+// recreated: the name is not free. Only a name conflict is tolerated, as a
+// container Compose does not know of may hold the name.
+//
+// The node is registered nowhere: the start phase reaches the container by its
+// ID, whatever its name.
+func (r *reconciler) planRestoreNames(service types.ServiceConfig, containers []ObservedContainer, upToDate []*ObservedContainer, removedByID map[string]*planning.PlanNode) {
+	for _, oc := range upToDate {
+		canonical := naming.ContainerName(r.project.Name, service, oc.Number)
+		if !isRecreateTmpName(oc.Name, canonical) {
+			continue
+		}
+		deps, free := nodesFreeingName(containers, canonical, removedByID)
+		if !free {
+			continue
+		}
+		serviceCopy := service // copy for pointer stability
+		r.plan.AddNode(planning.Operation{
+			Type:       planning.OpRenameContainer,
+			ResourceID: serviceReplicaID(service.Name, oc.Number),
+			Cause:      "restore canonical name",
+			Name:       canonical,
+			Service:    &serviceCopy,
+			Container:  &oc.Summary,
+			BestEffort: true,
+		}, "", deps...)
+	}
+}
+
+// nodesFreeingName returns the nodes that remove the containers holding name,
+// and whether the plan frees it: false when one of them is not removed.
+func nodesFreeingName(containers []ObservedContainer, name string, removedByID map[string]*planning.PlanNode) ([]*planning.PlanNode, bool) {
+	var nodes []*planning.PlanNode
+	for _, holder := range containers {
+		if holder.Name != name {
+			continue
+		}
+		node, removed := removedByID[holder.ID]
+		if !removed {
+			return nil, false
+		}
+		nodes = append(nodes, node)
+	}
+	return nodes, true
 }
 
 // planStopDependents plans stop operations for containers of services that
