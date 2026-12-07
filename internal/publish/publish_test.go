@@ -19,15 +19,19 @@ package publish
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/compose-spec/compose-go/v2/loader"
+	"github.com/compose-spec/compose-go/v2/schema"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/distribution/reference"
 	"github.com/docker/cli/cli/config/configfile"
@@ -592,6 +596,24 @@ jobs:
 			},
 			wantEnvFile: []string{"migrate"},
 		},
+		{
+			name: "variables in typed fields do not prevent the scan, and list-form environment is still flagged",
+			files: map[string]string{
+				"compose.yaml": `name: test
+services:
+  db:
+    image: mysql
+    mem_limit: ${M:-1g}
+    ports:
+      - "${P:-3306}:3306"
+    environment:
+      - MYSQL_ROOT_PASSWORD=toto
+`,
+			},
+			wantSuspicious: map[string][]string{
+				"db": {"MYSQL_ROOT_PASSWORD"},
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -970,4 +992,285 @@ func Test_pushApplicationIndex_walksJobImages(t *testing.T) {
 
 	err = pushApplicationIndex(t.Context(), nil, named, v1.Descriptor{}, project)
 	assert.ErrorContains(t, err, "must be lowercase")
+}
+
+// unresolvedProject writes the given files in a temp dir and returns a project
+// carrying only what loadUnresolvedModel reads: publish inspects the compose
+// files as written, before any interpolation, so the project is not loaded.
+func unresolvedProject(t *testing.T, files map[string]string) *types.Project {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		assert.NilError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
+	}
+	return &types.Project{
+		Name:         "test",
+		WorkingDir:   dir,
+		Environment:  types.Mapping{},
+		ComposeFiles: []string{filepath.Join(dir, "compose.yaml")},
+	}
+}
+
+// https://github.com/docker/compose/issues/13672
+// Values that interpolation turns into a typed value (port, size, duration,
+// integer) are still strings while the file is inspected unresolved: publish
+// must keep them symbolic instead of failing to decode them.
+func Test_unresolvedVariablesInTypedFields(t *testing.T) {
+	tests := []struct {
+		name    string
+		service string // appended to the service definition
+		want    string // must survive verbatim in the published file
+	}{
+		{"port with variable host port", `    ports: ["${P}:3000"]`, "${P}:3000"},
+		{"port with default host port", `    ports: ["${P:-3000}:3000"]`, "${P:-3000}:3000"},
+		{"port with default container port", `    ports: ["8080:${T:-3000}"]`, "8080:${T:-3000}"},
+		{"port with ip, protocol and defaults", `    ports: ["${IP:-127.0.0.1}:${P:-3000}:3000/tcp"]`, "${IP:-127.0.0.1}:${P:-3000}:3000/tcp"},
+		{"literal short port", `    ports: ["3000:3000", "3000"]`, "3000"},
+		{"long-form port with variable", "    ports:\n      - target: 3000\n        published: \"${P:-3000}\"", "${P:-3000}"},
+		{"mem_limit", `    mem_limit: ${M:-1g}`, "${M:-1g}"},
+		{"deploy.replicas", "    deploy:\n      replicas: ${R:-2}", "${R:-2}"},
+		{"pids_limit", `    pids_limit: ${P:-256}`, "${P:-256}"},
+		{"stop_grace_period", `    stop_grace_period: ${G:-5s}`, "${G:-5s}"},
+		{"healthcheck.retries", "    healthcheck:\n      test: [\"CMD\", \"true\"]\n      retries: ${R:-3}", "${R:-3}"},
+		{"short-form volume", `    volumes: ["${V:-data}:/data"]`, "${V:-data}"},
+		{"expose", `    expose: ["${E:-3000}"]`, "${E:-3000}"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			project := unresolvedProject(t, map[string]string{
+				"compose.yaml": "services:\n  web:\n    image: alpine\n" + tt.service + "\n",
+			})
+
+			_, err := collectEnvCheckFindings(t.Context(), project)
+			assert.NilError(t, err)
+
+			in, err := composeFileAsByteReader(t.Context(), project.ComposeFiles[0], project)
+			assert.NilError(t, err)
+			out, err := io.ReadAll(in)
+			assert.NilError(t, err)
+			assert.Assert(t, strings.Contains(string(out), tt.want), "published file lost %q:\n%s", tt.want, out)
+		})
+	}
+}
+
+// https://github.com/docker/compose/issues/13672
+// The unresolved files go through the same checks whatever they reference:
+// local extends parents are walked, and includes stay symbolic.
+func Test_unresolvedVariables_extendsAndInclude(t *testing.T) {
+	project := unresolvedProject(t, map[string]string{
+		"compose.yaml": `include:
+  - inc.yaml
+services:
+  web:
+    extends:
+      file: common.yaml
+      service: base
+`,
+		"common.yaml": `services:
+  base:
+    image: alpine
+    mem_limit: ${M:-1g}
+    ports: ["${P:-3000}:3000"]
+    environment:
+      - DB_PASSWORD=toto
+`,
+		"inc.yaml": `services:
+  other:
+    image: alpine
+    ports: ["${P:-3001}:3001"]
+`,
+	})
+
+	findings, err := collectEnvCheckFindings(t.Context(), project)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, findings.services["base"].sortedSuspiciousKeys(), []string{"DB_PASSWORD"})
+
+	in, err := composeFileAsByteReader(t.Context(), project.ComposeFiles[0], project)
+	assert.NilError(t, err)
+	out, err := io.ReadAll(in)
+	assert.NilError(t, err)
+	assert.Assert(t, strings.Contains(string(out), "inc.yaml") && !strings.Contains(string(out), "3001"), "include must stay symbolic:\n%s", out)
+
+	_, err = composeFileAsByteReader(t.Context(), filepath.Join(project.WorkingDir, "common.yaml"), project)
+	assert.NilError(t, err)
+}
+
+// The published file is what the secret scanner reads: whatever the form of
+// the declaration (list or string rather than map or argv), a secret must be
+// found, with or without a variable elsewhere in the file.
+func Test_checkForSensitiveData_canonicalForms(t *testing.T) {
+	const (
+		key   = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+		token = "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+	)
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"map form", `    environment:
+      AWS_SECRET_ACCESS_KEY: "` + key + `"
+`},
+		{"list form", `    environment:
+      - AWS_SECRET_ACCESS_KEY=` + key + `
+`},
+		{"map form next to a variable port", `    ports: ["${P:-3000}:3000"]
+    environment:
+      AWS_SECRET_ACCESS_KEY: "` + key + `"
+`},
+		{"list form next to a variable port", `    ports: ["${P:-3000}:3000"]
+    environment:
+      - AWS_SECRET_ACCESS_KEY=` + key + `
+`},
+		{"labels list form", `    labels:
+      - GITHUB_TOKEN=` + token + `
+`},
+		{"build args list form", `    build:
+      context: .
+      args:
+        - GITHUB_TOKEN=` + token + `
+`},
+		{"command string form", `    command: run --token ` + token + `
+`},
+		{"command string form with a variable", `    command: run ${X:-a b} --token ` + token + `
+`},
+		{"hook command string form", `    post_start:
+      - command: run --token ` + token + `
+`},
+		{"hook environment list form", `    post_start:
+      - command: ["run"]
+        environment:
+          - GITHUB_TOKEN=` + token + `
+`},
+		{"user keys named like fields are left alone", `    labels:
+      command: "echo 'hi"
+    build:
+      context: .
+      additional_contexts:
+        command: "it's"
+      ssh:
+        entrypoint: "/tmp/it's"
+    environment:
+      GITHUB_TOKEN: ` + token + `
+x-foo:
+  entrypoint: "it's"
+`},
+		{"service named like an extension", `  x-ray:
+    image: alpine
+    environment:
+      - GITHUB_TOKEN=` + token + `
+`},
+		{"service named like a field", `  args:
+    image: alpine
+    command: run --token ` + token + `
+`},
+		{"null value of a canonical field", `    environment:
+    labels:
+    command: run --token ` + token + `
+`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			project := unresolvedProject(t, map[string]string{
+				"compose.yaml": "services:\n  web:\n    image: alpine\n" + tt.body,
+			})
+			findings, err := (&Service{}).checkForSensitiveData(t.Context(), project)
+			assert.NilError(t, err)
+			assert.Assert(t, len(findings) > 0, "secret not detected")
+		})
+	}
+}
+
+// canonicalizeModel only decodes the compose-go types of canonicalTypes, and
+// follows the field names of compose-go. Both fail open, silently, when a
+// compose-go bump changes them: the scanner then misses the secrets of the
+// fields concerned. This test makes such a bump fail here instead.
+func Test_canonicalizeModel_followsComposeGo(t *testing.T) {
+	// types with a decoder that canonicalizeModel leaves alone: they either
+	// decode a scalar, which fails while it still is a variable, or the scanner
+	// reads their list and map forms alike.
+	untouched := []reflect.Type{
+		reflect.TypeFor[types.UnitBytes](), reflect.TypeFor[types.NanoCPUs](), reflect.TypeFor[types.DeviceCount](),
+		reflect.TypeFor[types.Duration](), reflect.TypeFor[types.FileMode](), reflect.TypeFor[types.UlimitsConfig](),
+		reflect.TypeFor[types.HostsList](), reflect.TypeFor[types.HealthCheckTest](), reflect.TypeFor[types.SSHConfig](),
+		reflect.TypeFor[types.Options](), reflect.TypeFor[types.MultiOptions](),
+		reflect.TypeFor[types.StringList](), reflect.TypeFor[types.StringOrNumberList](),
+	}
+	decoder := reflect.TypeFor[interface{ DecodeMapstructure(any) error }]()
+	for _, typ := range canonicalTypes {
+		assert.Assert(t, reflect.PointerTo(typ).Implements(decoder), "%v lost its DecodeMapstructure: canonicalizeModel can no longer decode it", typ)
+	}
+	properties := composeSpecProperties(t)
+	reported := map[string]bool{}
+	report := func(format string, args ...any) { // a type or key is reached through many paths: report it once
+		if msg := fmt.Sprintf(format, args...); !reported[msg] {
+			reported[msg] = true
+			t.Error(msg)
+		}
+	}
+
+	walkComposeTypes(reflect.TypeFor[types.Project](), nil, map[reflect.Type]bool{}, func(typ reflect.Type, keys []string) {
+		switch {
+		case slices.Contains(canonicalTypes, typ):
+			for _, key := range keys {
+				if !properties[key] {
+					report("%q, on the way to %v, is not a property of the compose-spec", key, typ)
+				}
+			}
+		case reflect.PointerTo(typ).Implements(decoder) && !slices.Contains(untouched, typ):
+			report("%v has a decoder: add it to canonicalTypes if the scanner reads its list or string form differently, else to this test's untouched types", typ)
+		}
+	})
+}
+
+// walkComposeTypes calls visit for every type reachable from t, with the YAML
+// keys leading to it. onStack stops the walk at recursive types.
+func walkComposeTypes(t reflect.Type, keys []string, onStack map[reflect.Type]bool, visit func(reflect.Type, []string)) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	visit(t, keys)
+	if slices.Contains(canonicalTypes, t) || onStack[t] {
+		return
+	}
+	onStack[t] = true
+	defer delete(onStack, t)
+	switch t.Kind() {
+	case reflect.Struct:
+		for key, field := range fieldTypes(t) {
+			walkComposeTypes(field, append(slices.Clone(keys), key), onStack, visit)
+		}
+	case reflect.Slice, reflect.Map:
+		walkComposeTypes(t.Elem(), keys, onStack, visit)
+	}
+}
+
+// composeSpecProperties returns the name of every property of the compose-spec
+// schema embedded in compose-go.
+func composeSpecProperties(t *testing.T) map[string]bool {
+	t.Helper()
+	var doc any
+	assert.NilError(t, json.Unmarshal([]byte(schema.Schema), &doc))
+	properties := map[string]bool{}
+	var collect func(node any)
+	collect = func(node any) {
+		switch n := node.(type) {
+		case map[string]any:
+			if props, ok := n["properties"].(map[string]any); ok {
+				for name := range props {
+					properties[name] = true
+				}
+			}
+			for _, child := range n {
+				collect(child)
+			}
+		case []any:
+			for _, child := range n {
+				collect(child)
+			}
+		}
+	}
+	collect(doc)
+	return properties
 }
