@@ -254,6 +254,31 @@ func (v *Vertex) GetParents() []*Vertex {
 	return res
 }
 
+// WithDependents returns the given services followed by the services that
+// depend on them, directly or not, each of them once. A service the graph does
+// not know is kept as given.
+func (g *Graph) WithDependents(services []string) []string {
+	var all []string
+	seen := map[string]struct{}{}
+	add := func(name string) {
+		if _, ok := seen[name]; !ok {
+			seen[name] = struct{}{}
+			all = append(all, name)
+		}
+	}
+	for _, name := range services {
+		add(name)
+		vertex, ok := g.Vertices[name]
+		if !ok {
+			continue
+		}
+		for _, v := range getAncestors(vertex) {
+			add(v.Service)
+		}
+	}
+	return all
+}
+
 // getAncestors return all descendents for a vertex, might contain duplicates
 func getAncestors(v *Vertex) []*Vertex {
 	var descendents []*Vertex
