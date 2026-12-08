@@ -481,7 +481,7 @@ func TestLocalBuildContextPaths(t *testing.T) {
 			context: "target:base",
 		},
 		{
-			context: "docker-image:alpine:3.23",
+			context: "docker-image:alpine:3.24",
 		},
 		{
 			context: "https://example.com/project.git",
