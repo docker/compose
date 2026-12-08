@@ -55,6 +55,8 @@ const (
 	OpRunProvider OperationType = 30
 	// OpStopProvider runs the stop action of the plugin of a provider service.
 	OpStopProvider OperationType = 31
+	// OpDownProvider runs the down action of the plugin of a provider service.
+	OpDownProvider OperationType = 32
 
 	// Start-phase operations
 	OpWaitCondition OperationType = 40
@@ -111,6 +113,8 @@ func (o OperationType) String() string {
 		return "RunProvider"
 	case OpStopProvider:
 		return "StopProvider"
+	case OpDownProvider:
+		return "DownProvider"
 	case OpWaitCondition:
 		return "WaitCondition"
 	case OpRunPreStart:
@@ -152,6 +156,12 @@ type Operation struct {
 	// for purging stale pre_start hook runners (a failed removal only warns:
 	// it leaves the container visible, never blocks).
 	BestEffort bool
+	// IgnoreGone makes OpStopContainer and OpRemoveContainer accept a container
+	// that is gone by the time they run (not found), or already being removed
+	// (conflict, for the removal): the state they were asked to reach is reached
+	// either way. It is what tearing a project down has always tolerated, as the
+	// containers are listed some time before they are acted on.
+	IgnoreGone bool
 }
 
 // PlanNode is a single node in the reconciliation DAG. It represents one

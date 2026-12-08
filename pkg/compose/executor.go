@@ -628,6 +628,8 @@ func (exec *planExecutor) executeNode(ctx context.Context, node *planning.PlanNo
 		return exec.compose.runPlugin(ctx, exec.project, *op.Service, "up")
 	case planning.OpStopProvider:
 		return exec.compose.runPlugin(ctx, exec.project, *op.Service, "stop")
+	case planning.OpDownProvider:
+		return exec.compose.runPlugin(ctx, exec.project, *op.Service, "down")
 	default:
 		return fmt.Errorf("unknown operation type: %s", op.Type)
 	}
