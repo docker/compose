@@ -41,6 +41,7 @@ import (
 	"github.com/docker/compose/v5/internal/concurrency"
 	jobsv0 "github.com/docker/compose/v5/internal/jobsapi"
 	"github.com/docker/compose/v5/internal/naming"
+	"github.com/docker/compose/v5/internal/planning"
 	compose "github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/compose/v5/pkg/mocks"
 )
@@ -1675,56 +1676,66 @@ func TestDownHookContainerRemovalFailureIsNonFatal(t *testing.T) {
 	assert.NilError(t, err)
 }
 
+// tearDown runs what `down` does for the containers it was given: the plan of
+// their teardown, in the executor.
+func tearDown(t *testing.T, svc *composeService, project *types.Project, containers ...container.Summary) error {
+	t.Helper()
+	observed := downObservedState(project, containers)
+	plan, err := reconcile(t.Context(), project, observed, ReconcileOptions{Scope: ScopeDown}, noPrompt)
+	assert.NilError(t, err)
+	return svc.newPlanExecutor(project, observed).run(t.Context(), plan)
+}
+
+func projectWithPreStop() *types.Project {
+	return &types.Project{
+		Name: "prj",
+		Services: types.Services{"db": {
+			Name:    "db",
+			PreStop: []types.ServiceHook{{Command: types.ShellCommand{"quiesce"}}},
+		}},
+	}
+}
+
 // A relay stands in for the service on the network but is a shell-less
 // scratch binary: pre_stop has no process inside it to act on. No
 // ExecCreate expectation is set: per newStartTestService, gomock fails the
 // test if the hook still runs.
-func TestStopContainerSkipsPreStopForRelay(t *testing.T) {
+func TestDownSkipsPreStopForRelay(t *testing.T) {
 	svc, apiClient, _ := newStartTestService(t)
 
-	service := types.ServiceConfig{
-		Name:    "db",
-		PreStop: []types.ServiceHook{{Command: types.ShellCommand{"quiesce"}}},
-	}
 	relay := serviceContainer("db")
 	relay.Labels[compose.RelayLabel] = "abc123"
 
 	apiClient.EXPECT().ContainerStop(gomock.Any(), relay.ID, gomock.Any()).
 		Return(client.ContainerStopResult{}, nil)
+	apiClient.EXPECT().ContainerRemove(gomock.Any(), relay.ID, client.ContainerRemoveOptions{Force: true}).
+		Return(client.ContainerRemoveResult{}, nil)
 
-	err := svc.stopContainer(t.Context(), &service, relay, nil)
-	assert.NilError(t, err)
+	assert.NilError(t, tearDown(t, svc, projectWithPreStop(), relay))
 }
 
 // A dry-run must not execute hooks (no side effects) nor fail because the
 // dry-run client cannot attach to an exec. No ExecCreate expectation is set:
 // per newStartTestService, gomock fails the test if the hook still runs.
-func TestStopContainerSkipsPreStopInDryRun(t *testing.T) {
+func TestDownSkipsPreStopInDryRun(t *testing.T) {
 	svc, apiClient, _ := newStartTestService(t)
 	svc.dryRun = true
 
-	service := types.ServiceConfig{
-		Name:    "db",
-		PreStop: []types.ServiceHook{{Command: types.ShellCommand{"quiesce"}}},
-	}
 	ctr := serviceContainer("db")
 
 	apiClient.EXPECT().ContainerStop(gomock.Any(), ctr.ID, gomock.Any()).
 		Return(client.ContainerStopResult{}, nil)
+	apiClient.EXPECT().ContainerRemove(gomock.Any(), ctr.ID, client.ContainerRemoveOptions{Force: true}).
+		Return(client.ContainerRemoveResult{}, nil)
 
-	err := svc.stopContainer(t.Context(), &service, ctr, nil)
-	assert.NilError(t, err)
+	assert.NilError(t, tearDown(t, svc, projectWithPreStop(), ctr))
 }
 
 // A paused container rejects the pre_stop exec with a conflict: the hook has
-// no process to run in, but the container must still be stopped.
-func TestStopContainerStopsWhenPreStopConflicts(t *testing.T) {
+// no process to run in, but the container must still be stopped, and removed.
+func TestDownStopsWhenPreStopConflicts(t *testing.T) {
 	svc, apiClient, _ := newStartTestService(t)
 
-	service := types.ServiceConfig{
-		Name:    "db",
-		PreStop: []types.ServiceHook{{Command: types.ShellCommand{"quiesce"}}},
-	}
 	ctr := serviceContainer("db")
 	ctr.State = container.StatePaused
 
@@ -1732,28 +1743,61 @@ func TestStopContainerStopsWhenPreStopConflicts(t *testing.T) {
 		Return(client.ExecCreateResult{}, errdefs.ErrConflict.WithMessage("container is paused, unpause the container before exec"))
 	apiClient.EXPECT().ContainerStop(gomock.Any(), ctr.ID, gomock.Any()).
 		Return(client.ContainerStopResult{}, nil)
+	apiClient.EXPECT().ContainerRemove(gomock.Any(), ctr.ID, client.ContainerRemoveOptions{Force: true}).
+		Return(client.ContainerRemoveResult{}, nil)
 
-	err := svc.stopContainer(t.Context(), &service, ctr, nil)
-	assert.NilError(t, err)
+	assert.NilError(t, tearDown(t, svc, projectWithPreStop(), ctr))
 }
 
-// A container removed meanwhile has nothing left to stop. No ContainerStop
-// expectation is set: per newStartTestService, gomock fails the test if the
-// stop still runs.
-func TestStopContainerSkipsStopWhenPreStopFindsNoContainer(t *testing.T) {
-	svc, apiClient, _ := newStartTestService(t)
+// A container removed meanwhile has nothing left to stop nor to remove: the
+// engine says so, and that is the state down was after.
+func TestDownTakesAContainerFoundGoneAsRemoved(t *testing.T) {
+	svc, apiClient, rec := newStartTestService(t)
 
-	service := types.ServiceConfig{
-		Name:    "db",
-		PreStop: []types.ServiceHook{{Command: types.ShellCommand{"quiesce"}}},
-	}
 	ctr := serviceContainer("db")
 
 	apiClient.EXPECT().ExecCreate(gomock.Any(), ctr.ID, gomock.Any()).
 		Return(client.ExecCreateResult{}, errdefs.ErrNotFound.WithMessage("No such container"))
+	apiClient.EXPECT().ContainerStop(gomock.Any(), ctr.ID, gomock.Any()).
+		Return(client.ContainerStopResult{}, errdefs.ErrNotFound.WithMessage("No such container"))
+	apiClient.EXPECT().ContainerRemove(gomock.Any(), ctr.ID, client.ContainerRemoveOptions{Force: true}).
+		Return(client.ContainerRemoveResult{}, errdefs.ErrNotFound.WithMessage("No such container"))
 
-	err := svc.stopContainer(t.Context(), &service, ctr, nil)
-	assert.NilError(t, err)
+	assert.NilError(t, tearDown(t, svc, projectWithPreStop(), ctr))
+	assert.DeepEqual(t, rec.summary(), []string{
+		"Container prj-db-1: Stopping",
+		"Container prj-db-1: Stopped",
+		"Container prj-db-1: Removing",
+		"Container prj-db-1: Removed",
+	})
+}
+
+// A container whose removal is already under way (the engine answers with a
+// conflict) is on its way out: that is no failure either.
+func TestDownTakesAContainerBeingRemovedAsRemoved(t *testing.T) {
+	svc, apiClient, _ := newStartTestService(t)
+
+	ctr := serviceContainer("db")
+
+	apiClient.EXPECT().ContainerStop(gomock.Any(), ctr.ID, gomock.Any()).
+		Return(client.ContainerStopResult{}, nil)
+	apiClient.EXPECT().ContainerRemove(gomock.Any(), ctr.ID, client.ContainerRemoveOptions{Force: true}).
+		Return(client.ContainerRemoveResult{}, errdefs.ErrConflict.WithMessage("removal of container is already in progress"))
+
+	assert.NilError(t, tearDown(t, svc, &types.Project{Name: "prj", Services: types.Services{"db": {Name: "db"}}}, ctr))
+}
+
+// Any other failure of the stop is one of down, and nothing is removed.
+func TestDownFailsWhenTheStopFails(t *testing.T) {
+	svc, apiClient, _ := newStartTestService(t)
+
+	ctr := serviceContainer("db")
+
+	apiClient.EXPECT().ContainerStop(gomock.Any(), ctr.ID, gomock.Any()).
+		Return(client.ContainerStopResult{}, errors.New("daemon busy"))
+
+	err := tearDown(t, svc, &types.Project{Name: "prj", Services: types.Services{"db": {Name: "db"}}}, ctr)
+	assert.ErrorContains(t, err, "daemon busy")
 }
 
 // runningOneOff builds a RUNNING `compose run` container of the given service.
@@ -1799,4 +1843,52 @@ func TestRemoveNetworkStillInUseNamesContainers(t *testing.T) {
 	assert.Equal(t, last.Status, compose.Warning)
 	assert.Equal(t, last.Text, "Resource is still in use")
 	assert.Equal(t, last.Details, "by 0123456789ab, other-app-1, reverse-proxy")
+}
+
+// Not finding the container is only accepted from the operations that ask for
+// it: a stop or a removal of any other plan keeps reporting it.
+func TestExecStopAndRemoveContainerGone(t *testing.T) {
+	notFound := errdefs.ErrNotFound.WithMessage("No such container")
+	conflict := errdefs.ErrConflict.WithMessage("removal of container is already in progress")
+	ctr := container.Summary{ID: "web-id", Names: []string{"/test-web-1"}, Labels: map[string]string{compose.ServiceLabel: "web"}}
+
+	tests := []struct {
+		name       string
+		op         planning.OperationType
+		ignoreGone bool
+		err        error
+		wantErr    bool
+	}{
+		{name: "stop, not found, ignored", op: planning.OpStopContainer, ignoreGone: true, err: notFound},
+		{name: "stop, not found", op: planning.OpStopContainer, err: notFound, wantErr: true},
+		{name: "stop, conflict, ignored", op: planning.OpStopContainer, ignoreGone: true, err: conflict, wantErr: true},
+		{name: "stop, other failure, ignored", op: planning.OpStopContainer, ignoreGone: true, err: errors.New("daemon busy"), wantErr: true},
+		{name: "remove, not found, ignored", op: planning.OpRemoveContainer, ignoreGone: true, err: notFound},
+		{name: "remove, conflict, ignored", op: planning.OpRemoveContainer, ignoreGone: true, err: conflict},
+		{name: "remove, not found", op: planning.OpRemoveContainer, err: notFound, wantErr: true},
+		{name: "remove, conflict", op: planning.OpRemoveContainer, err: conflict, wantErr: true},
+		{name: "remove, other failure, ignored", op: planning.OpRemoveContainer, ignoreGone: true, err: errors.New("daemon busy"), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, apiClient, _ := newStartTestService(t)
+			exec := svc.newPlanExecutor(&types.Project{Name: "test"}, emptyObservedState("test"))
+			op := planning.Operation{Type: tt.op, Container: &ctr, IgnoreGone: tt.ignoreGone}
+
+			var err error
+			if tt.op == planning.OpStopContainer {
+				apiClient.EXPECT().ContainerStop(gomock.Any(), ctr.ID, gomock.Any()).Return(client.ContainerStopResult{}, tt.err)
+				err = exec.execStopContainer(t.Context(), op)
+			} else {
+				apiClient.EXPECT().ContainerRemove(gomock.Any(), ctr.ID, gomock.Any()).Return(client.ContainerRemoveResult{}, tt.err)
+				err = exec.execRemoveContainer(t.Context(), op)
+			}
+
+			if tt.wantErr {
+				assert.Assert(t, err != nil)
+			} else {
+				assert.NilError(t, err)
+			}
+		})
+	}
 }

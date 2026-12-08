@@ -42,27 +42,25 @@ const (
 	hookOutputTailBytes = 2048
 )
 
-// runPreStopHooks runs the pre_stop hooks of service in ctr. gone reports that
-// ctr was already removed, so there is nothing left to stop. A stopped or paused
-// container rejects the hooks with a conflict: they have no process to run in,
-// so they are skipped and the caller still stops or restarts the container.
-func (s *composeService) runPreStopHooks(ctx context.Context, ctr container.Summary, service *types.ServiceConfig, listener api.ContainerEventListener) (gone bool, err error) {
+// runPreStopHooks runs the pre_stop hooks of service in ctr. A container already
+// removed, or one that is stopped or paused and rejects the hooks with a
+// conflict, has no process to run them in: they are skipped, and it is left to
+// the caller to stop or restart the container, and to find it gone.
+func (s *composeService) runPreStopHooks(ctx context.Context, ctr container.Summary, service *types.ServiceConfig, listener api.ContainerEventListener) error {
 	if service == nil || isRelayContainer(ctr) {
-		return false, nil
+		return nil
 	}
 	for _, hook := range service.PreStop {
 		err := s.runHook(ctx, ctr, *service, hook, listener)
 		switch {
 		case err == nil:
-		case errdefs.IsNotFound(err):
-			return true, nil
-		case errdefs.IsConflict(err):
-			return false, nil
+		case errdefs.IsNotFound(err), errdefs.IsConflict(err):
+			return nil
 		default:
-			return false, err
+			return err
 		}
 	}
-	return false, nil
+	return nil
 }
 
 func (s *composeService) runHook(ctx context.Context, ctr container.Summary, service types.ServiceConfig, hook types.ServiceHook, listener api.ContainerEventListener) error {
