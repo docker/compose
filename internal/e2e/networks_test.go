@@ -135,17 +135,15 @@ func TestNetworkRecreateKeepsEndpointSettings(t *testing.T) {
 		ServiceState("app", "running"),
 		ExecOutputContains("client", "getent hosts app", "172.98.0.10"),
 		ExecOutputContains("client", "getent hosts app-alias", "172.98.0.10")).
-		Step("a network label change recreates the network, reconnecting the same containers",
+		Step("a network label change reconnects the same containers, app keeping its fixed address, service name and alias",
 			ComposeCmd("up", "-d").WithEnv("NETWORK_LABEL=changed"),
 			ServiceState("app", "running"),
-			NotRecreated("app", "client")).
+			NotRecreated("app", "client"),
+			ExecOutputContains("client", "getent hosts app", "172.98.0.10"),
+			ExecOutputContains("client", "getent hosts app-alias", "172.98.0.10")).
 		Step("the network was replaced by one carrying the new label",
 			DockerCmd("network", "inspect", s.Project()+"_edge", "-f", `{{ index .Labels "example" }}`),
-			OutputContains("changed")).
-		Step("app keeps its fixed address, service name and alias on the new network",
-			ComposeCmd("exec", "-T", "client", "getent", "hosts", "app"),
-			OutputContains("172.98.0.10"),
-			ExecOutputContains("client", "getent hosts app-alias", "172.98.0.10"))
+			OutputContains("changed"))
 }
 
 func TestMacAddress(t *testing.T) {

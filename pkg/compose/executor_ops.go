@@ -65,19 +65,12 @@ func (exec *planExecutor) execDisconnectNetwork(ctx context.Context, op planning
 // settings it got at creation (aliases, fixed addresses, mac_address, ...).
 func (exec *planExecutor) execConnectNetwork(ctx context.Context, op planning.Operation) error {
 	service := *op.Service
-	var networkKey string
-	for key := range service.Networks {
-		if exec.project.Networks[key].Name == op.Name {
-			networkKey = key
-			break
-		}
-	}
 	links, err := exec.compose.getLinks(ctx, exec.project.Name, service, op.Number)
 	if err != nil {
 		return err
 	}
 	// Network aliases are always used, as in execCreateContainer.
-	endpoint, err := createEndpointSettings(exec.project, service, op.Number, networkKey, links, true)
+	endpoint, err := createEndpointSettings(exec.project, service, op.Number, op.NetworkKey, links, true)
 	if err != nil {
 		return err
 	}

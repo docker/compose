@@ -184,6 +184,13 @@ func TestReconcileNetworks_Diverged(t *testing.T) {
 [3] -> #4 network:frontend, CreateNetwork, recreate after config change
 [4] -> #5 service:web:1, ConnectNetwork, network frontend recreate
 `)+"\n")
+
+	// The reconnect carries what the executor needs to rebuild the endpoint
+	// settings the container got at creation.
+	connect := plan.Nodes[4].Operation
+	assert.Equal(t, connect.Service.Name, "web")
+	assert.Equal(t, connect.Number, 1)
+	assert.Equal(t, connect.NetworkKey, "frontend")
 }
 
 // A service migrated from regular replicas to a provider must have its old

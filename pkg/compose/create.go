@@ -518,8 +518,8 @@ func (s *composeService) getCreateConfigs(ctx context.Context,
 
 // prepareContainerMACAddress handles the service-level mac_address field and the newer mac_address field added to service
 // network config. This newer field is only compatible with the Engine API v1.44 (and onwards), and this API version
-// also deprecates the container-wide mac_address field. Thus, this method will validate service config and mutate the
-// passed mainNw to provide backward-compatibility whenever possible.
+// also deprecates the container-wide mac_address field. Thus, this method validates the service config; the
+// service-level mac_address is applied to the main endpoint by createEndpointSettings.
 //
 // It returns the container-wide MAC address, but this value will be kept empty for newer API versions.
 func (s *composeService) prepareContainerMACAddress(service types.ServiceConfig, mainNw *types.ServiceNetworkConfig, nwName string) error {
@@ -532,14 +532,11 @@ func (s *composeService) prepareContainerMACAddress(service types.ServiceConfig,
 	// 3. Otherwise, the endpoint mac_address should be set in container.Config and no other endpoint-specific
 	//    mac_address can be specified. If that's the case, use top-level mac_address ;
 	//
-	// After that, if an endpoint mac_address is set, it's either user-defined or migrated by the code below, so
-	// there's no need to check for API version in defaultNetworkSettings.
+	// After that, the main endpoint's mac_address is either user-defined or the top-level one, applied by
+	// createEndpointSettings, so there's no need to check for API version in defaultNetworkSettings.
 	macAddress := service.MacAddress
 	if macAddress != "" && mainNw != nil && mainNw.MacAddress != "" && mainNw.MacAddress != macAddress {
 		return fmt.Errorf("the service-level mac_address should have the same value as network %s", nwName)
-	}
-	if mainNw != nil && mainNw.MacAddress == "" {
-		mainNw.MacAddress = macAddress
 	}
 	return nil
 }

@@ -137,6 +137,7 @@ type Operation struct {
 	Number       int                  // container replica number (for create)
 	Name         string               // target container/resource name
 	Network      *types.NetworkConfig // for network operations
+	NetworkKey   string               // for OpConnectNetwork: compose key of the network, to build the endpoint settings
 	Volume       *types.VolumeConfig  // for volume operations
 	Timeout      *time.Duration       // for stop operations
 	CreateNodeID int                  // for OpRenameContainer/start-phase ops: ID of the CreateContainer node whose result to target
