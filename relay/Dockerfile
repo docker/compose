@@ -29,7 +29,7 @@ FROM --platform=${BUILDPLATFORM} tonistiigi/xx:${XX_VERSION} AS xx
 
 FROM golangci/golangci-lint:${GOLANGCI_LINT_VERSION}-alpine AS golangci-lint
 
-FROM --platform=${BUILDPLATFORM} golang:${GO_VERSION}-alpine3.23 AS base
+FROM --platform=${BUILDPLATFORM} golang:${GO_VERSION}-alpine3.24 AS base
 COPY --from=xx / /
 WORKDIR /src
 ENV CGO_ENABLED=0
