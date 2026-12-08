@@ -70,3 +70,28 @@ func TestPullIgnoreFailures(t *testing.T) {
 			ComposeCmd("pull", "--ignore-pull-failures"),
 			OutputContains("Some service image(s) must be built from source by running:"))
 }
+
+// Regression test for https://github.com/docker/compose/issues/13809: pull
+// fetched the images of the services but never the source image of a
+// `type: image` volume.
+func TestPullImageVolume(t *testing.T) {
+	NewScenario(t, "pull must fetch the source image of a type: image volume", Serial()).
+		Defer(DockerCmd("rmi", "-f", "busybox:1.36").MayFail()).
+		Step("start without the volume source image in the local store",
+			DockerCmd("rmi", "-f", "busybox:1.36").MayFail(),
+			ImageAbsent("busybox:1.36")).
+		Step("pull fetches the volume source image",
+			ComposeCmd("pull"),
+			ImageExists("busybox:1.36"))
+}
+
+func TestPullNeverSkipsImageVolume(t *testing.T) {
+	NewScenario(t, "pull must leave the source image of a type: image volume alone under pull_policy never", Serial()).
+		Defer(DockerCmd("rmi", "-f", "busybox:1.36").MayFail()).
+		Step("start without the volume source image in the local store",
+			DockerCmd("rmi", "-f", "busybox:1.36").MayFail(),
+			ImageAbsent("busybox:1.36")).
+		Step("pull does not fetch the volume source image",
+			ComposeCmd("pull"),
+			ImageAbsent("busybox:1.36"))
+}

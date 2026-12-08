@@ -131,6 +131,60 @@ func TestGetDependentImages(t *testing.T) {
 			},
 			expected: nil,
 		},
+		{
+			name: "type: image volume source is collected",
+			service: types.ServiceConfig{ContainerSpec: types.ContainerSpec{
+				Image:   "alpine:3.20",
+				Volumes: []types.ServiceVolumeConfig{{Type: types.VolumeTypeImage, Source: "data:1", Target: "/data"}},
+			}},
+			expected: []string{"data:1"},
+		},
+		{
+			name: "volumes which are not type: image are ignored",
+			service: types.ServiceConfig{ContainerSpec: types.ContainerSpec{
+				Image: "alpine:3.20",
+				Volumes: []types.ServiceVolumeConfig{
+					{Type: types.VolumeTypeBind, Source: "/host", Target: "/bind"},
+					{Type: types.VolumeTypeVolume, Source: "named", Target: "/named"},
+					{Type: types.VolumeTypeTmpfs, Target: "/tmp"},
+				},
+			}},
+			expected: nil,
+		},
+		{
+			// the loader accepts it: there is no image to pull nor to list
+			name: "type: image volume without a source is ignored",
+			service: types.ServiceConfig{ContainerSpec: types.ContainerSpec{
+				Image: "alpine:3.20",
+				Volumes: []types.ServiceVolumeConfig{
+					{Type: types.VolumeTypeImage, Target: "/nosource"},
+					{Type: types.VolumeTypeImage, Source: "data:1", Target: "/data"},
+				},
+			}},
+			expected: []string{"data:1"},
+		},
+		{
+			name: "type: image volume reusing the service image is ignored",
+			service: types.ServiceConfig{ContainerSpec: types.ContainerSpec{
+				Image: "alpine:3.20",
+				Volumes: []types.ServiceVolumeConfig{
+					{Type: types.VolumeTypeImage, Source: "alpine:3.20", Target: "/same"},
+					{Type: types.VolumeTypeImage, Source: "data:1", Target: "/data"},
+				},
+			}},
+			expected: []string{"data:1"},
+		},
+		{
+			name: "hook images come first, then type: image volume sources",
+			service: types.ServiceConfig{
+				PreStart: []types.PreStartHook{{ContainerSpec: types.ContainerSpec{Image: "init:1"}}},
+				ContainerSpec: types.ContainerSpec{
+					Image:   "alpine:3.20",
+					Volumes: []types.ServiceVolumeConfig{{Type: types.VolumeTypeImage, Source: "data:1", Target: "/data"}},
+				},
+			},
+			expected: []string{"init:1", "data:1"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -1,0 +1,7 @@
+services:
+  app:
+    image: alpine:3.22
+    volumes:
+      - type: image
+        source: busybox:1.36
+        target: /mnt/busybox
