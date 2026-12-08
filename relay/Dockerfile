@@ -20,7 +20,7 @@
 # for the target with xx. A golang image per target platform does not scale: the
 # alpine tags do not carry every platform the relay ships for (riscv64 is
 # missing from golang:1.27-alpine).
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG XX_VERSION=1.9.0
 ARG GOLANGCI_LINT_VERSION=v2.15.0
 
