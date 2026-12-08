@@ -127,7 +127,7 @@ func (s *composeService) pull(ctx context.Context, project *types.Project, opts 
 
 	err = p.pullServiceImages(ctx)
 	if err == nil {
-		err = p.pullHookImages(ctx)
+		err = p.pullDependentImages(ctx)
 	}
 	if err != nil {
 		// join already-scheduled pulls before returning: bailing out with
@@ -221,20 +221,21 @@ func (p *imagePuller) runServicePull(ctx context.Context, idx int, service types
 	return nil
 }
 
-// pullHookImages schedules pulls for pre_start hook images, which run as
-// ephemeral init containers with their own registry image. They have no pull
-// policy of their own, so we inherit the parent service's policy for skip
-// decisions — through the same shouldPullImage decision as the service image.
-// Unlike the service image, a hook image can't be built, so `build` falls
-// back to pull-if-missing instead of exempting it from pulling.
-func (p *imagePuller) pullHookImages(ctx context.Context) error {
+// pullDependentImages schedules pulls for the images a service depends on
+// beyond its own (api.GetDependentImages): pre_start hook images, which run as
+// ephemeral init containers, and the sources of `type: image` volumes. They
+// have no pull policy of their own, so we inherit the parent service's policy
+// for skip decisions — through the same shouldPullImage decision as the service
+// image. Unlike the service image, they can't be built by the service, so
+// `build` falls back to pull-if-missing (dependentImagePolicy) instead of
+// exempting them from pulling. One which another selected service builds is
+// skipped by --ignore-buildable, and a failed pull of it isn't fatal — nor
+// reported, as on `up`, which builds it next.
+func (p *imagePuller) pullDependentImages(ctx context.Context) error {
 	for name, service := range p.project.Services {
-		hookPolicy := service.PullPolicy
-		if hookPolicy == types.PullPolicyBuild {
-			hookPolicy = types.PullPolicyMissing
-		}
+		policy := dependentImagePolicy(service)
 		for _, img := range api.GetDependentImages(service, p.project.Name) {
-			pullRequired, skipReason, err := shouldPullImage(types.ServiceConfig{Name: name, ContainerSpec: types.ContainerSpec{Image: img, PullPolicy: hookPolicy}}, p.images)
+			pullRequired, skipReason, err := shouldPullImage(types.ServiceConfig{Name: name, ContainerSpec: types.ContainerSpec{Image: img, PullPolicy: policy}}, p.images)
 			if err != nil {
 				return err
 			}
@@ -244,14 +245,19 @@ func (p *imagePuller) pullHookImages(ctx context.Context) error {
 				}
 				continue
 			}
-			hookService := types.ServiceConfig{Name: name, ContainerSpec: types.ContainerSpec{Image: img}}
-			if !p.schedule.claim(hookService) {
+			dependent := types.ServiceConfig{Name: name, ContainerSpec: types.ContainerSpec{Image: img}}
+			buildable := isServiceImageToBuild(dependent, p.project.Services)
+			if buildable && p.opts.IgnoreBuildable {
+				p.eventSkippedPull("Image "+img, "Image can be built")
+				continue
+			}
+			if !p.schedule.claim(dependent) {
 				continue
 			}
 			p.eg.Go(func() error {
-				err := p.pullServiceImage(ctx, hookService, p.opts.Quiet, p.project.Environment["DOCKER_DEFAULT_PLATFORM"])
-				if err != nil && !p.opts.IgnoreFailures {
-					// fail fast: a hook image can't be built as a fallback
+				err := p.pullServiceImage(ctx, dependent, p.opts.Quiet, p.project.Environment["DOCKER_DEFAULT_PLATFORM"])
+				if err != nil && !p.opts.IgnoreFailures && !buildable {
+					// fail fast: it can't be built as a fallback
 					return err
 				}
 				return nil
@@ -259,6 +265,16 @@ func (p *imagePuller) pullHookImages(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// dependentImagePolicy is the pull policy the dependent images of a service
+// inherit from it: they can't be built by the service, so `build` falls back
+// to pull-if-missing.
+func dependentImagePolicy(service types.ServiceConfig) string {
+	if service.PullPolicy == types.PullPolicyBuild {
+		return types.PullPolicyMissing
+	}
+	return service.PullPolicy
 }
 
 func (p *imagePuller) eventSkippedPull(id, details string) {
@@ -426,24 +442,9 @@ func (s *composeService) pullRequiredImages(ctx context.Context, project *types.
 		if pull && schedule.claim(service) {
 			needPull[name] = service
 		}
-		for i, vol := range service.Volumes {
-			if vol.Type == types.VolumeTypeImage {
-				if _, ok := images[vol.Source]; !ok {
-					// Hack: create a fake ServiceConfig so we pull missing volume image
-					n := fmt.Sprintf("%s:volume %d", name, i)
-					volumeImage := types.ServiceConfig{
-						Name:          n,
-						ContainerSpec: types.ContainerSpec{Image: vol.Source},
-					}
-					if schedule.claim(volumeImage) {
-						needPull[n] = volumeImage
-					}
-				}
-			}
-		}
 	}
 
-	if err := addPreStartHookPulls(project, images, needPull, schedule); err != nil {
+	if err := addDependentImagePulls(project, images, needPull, schedule); err != nil {
 		return err
 	}
 
@@ -510,40 +511,36 @@ func (s *composeService) resolvePulledImages(ctx context.Context, needPull map[s
 	return errs
 }
 
-// addPreStartHookPulls schedules pulls for pre_start hook images.
-// pre_start hooks run as ephemeral init containers with their own registry
-// image; they have no pull policy of their own, so they inherit the parent
-// service's — interpreted by the same mustPull the service image goes
-// through, so `up` and `compose pull` agree on hook images too. A hook image
-// can't be built, so `build` falls back to pull-if-missing instead of
-// exempting it from pulling; only `never` skips entirely. Running as a second
-// pass over the services keeps the dedup against service/volume images (via
-// schedule) independent of service iteration order.
-func addPreStartHookPulls(project *types.Project, images map[string]api.ImageSummary, needPull map[string]types.ServiceConfig, schedule *pullSchedule) error {
+// addDependentImagePulls schedules pulls for the dependent images of the
+// services (api.GetDependentImages: pre_start hook images and `type: image`
+// volume sources). They have no pull policy of their own, so they inherit the
+// parent service's — interpreted by the same mustPull the service image goes
+// through, so `up` and `compose pull` agree on them too. `build` falls back to
+// pull-if-missing (dependentImagePolicy); only `never` skips entirely. Running
+// as a second pass over the services keeps the dedup against service images
+// (via schedule) independent of service iteration order.
+func addDependentImagePulls(project *types.Project, images map[string]api.ImageSummary, needPull map[string]types.ServiceConfig, schedule *pullSchedule) error {
 	for name, service := range project.Services {
 		if service.PullPolicy == types.PullPolicyNever {
 			continue
 		}
-		hookPolicy := service.PullPolicy
-		if hookPolicy == types.PullPolicyBuild {
-			hookPolicy = types.PullPolicyMissing
-		}
+		policy := dependentImagePolicy(service)
 		for i, img := range api.GetDependentImages(service, project.Name) {
-			pull, err := mustPull(types.ServiceConfig{Name: name, ContainerSpec: types.ContainerSpec{Image: img, PullPolicy: hookPolicy}}, images)
+			pull, err := mustPull(types.ServiceConfig{Name: name, ContainerSpec: types.ContainerSpec{Image: img, PullPolicy: policy}}, images)
 			if err != nil {
 				return err
 			}
 			if !pull {
 				continue
 			}
-			// Hack: create a fake ServiceConfig so we pull missing pre_start hook image
-			n := fmt.Sprintf("%s:pre_start %d", name, i)
-			hookImage := types.ServiceConfig{
+			// Hack: create a fake ServiceConfig so we pull missing dependent image
+			n := fmt.Sprintf("%s:dependent %d", name, i)
+			dependent := types.ServiceConfig{
 				Name:          n,
 				ContainerSpec: types.ContainerSpec{Image: img},
 			}
-			if schedule.claim(hookImage) {
-				needPull[n] = hookImage
+			if schedule.claim(dependent) {
+				needPull[n] = dependent
 			}
 		}
 	}

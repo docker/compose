@@ -387,3 +387,46 @@ services:
 		})
 	}
 }
+
+// TestRunConfigImagesListsImageVolumes: the sources of `type: image` volumes
+// are images the project needs, listed with the other dependent images for
+// services and for jobs.
+func TestRunConfigImagesListsImageVolumes(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	dir := t.TempDir()
+	composePath := filepath.Join(dir, "compose.yaml")
+	assert.NilError(t, os.WriteFile(composePath, []byte(`
+name: demo
+services:
+  web:
+    image: web:1
+    volumes:
+      - type: image
+        source: svcdata:1
+        target: /svc
+      - type: bind
+        source: /host
+        target: /bind
+jobs:
+  nightly:
+    image: job:1
+    command: "true"
+    triggers:
+      schedule:
+        - cron: "0 3 * * *"
+    volumes:
+      - type: image
+        source: jobdata:1
+        target: /job
+`), 0o600))
+
+	buf := new(bytes.Buffer)
+	cli := mocks.NewMockCli(ctrl)
+	cli.EXPECT().Out().Return(streams.NewOut(buf)).AnyTimes()
+
+	opts := configOptions{ProjectOptions: &ProjectOptions{ConfigPaths: []string{composePath}}}
+	assert.NilError(t, runConfigImages(t.Context(), cli, opts, nil))
+	assert.Equal(t, buf.String(), "web:1\nsvcdata:1\njob:1\njobdata:1\n")
+}

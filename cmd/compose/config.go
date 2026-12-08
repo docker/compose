@@ -703,7 +703,7 @@ func runConfigImages(ctx context.Context, dockerCli command.Cli, opts configOpti
 		}
 	}
 	for name, j := range project.Jobs {
-		job := types.ServiceConfig{Name: name, ContainerSpec: types.ContainerSpec{Image: j.Image}}
+		job := types.ServiceConfig{Name: name, ContainerSpec: j.ContainerSpec}
 		_, _ = fmt.Fprintln(dockerCli.Out(), api.GetImageNameOrDefault(job, project.Name))
 		for _, img := range api.GetDependentImages(job, project.Name) {
 			_, _ = fmt.Fprintln(dockerCli.Out(), img)

@@ -18,8 +18,10 @@ package compose
 
 import (
 	"context"
+	"errors"
 	"io"
 	"iter"
+	"slices"
 	"sort"
 	"sync"
 	"testing"
@@ -37,18 +39,19 @@ import (
 	"github.com/docker/compose/v5/pkg/api"
 )
 
-// scheduledHookImages runs addPreStartHookPulls and returns the hook image
-// references it scheduled for pull, sorted for deterministic assertions.
-func scheduledHookImages(t *testing.T, project *types.Project, present map[string]api.ImageSummary) []string {
+// scheduledDependentImages runs addDependentImagePulls and returns the dependent
+// image (hook, volume) references it scheduled for pull, sorted for
+// deterministic assertions.
+func scheduledDependentImages(t *testing.T, project *types.Project, present map[string]api.ImageSummary) []string {
 	t.Helper()
 	needPull := map[string]types.ServiceConfig{}
 	schedule := newPullSchedule(project)
 	// Seed the schedule with the service images, as pullRequiredImages does
-	// before calling addPreStartHookPulls.
+	// before calling addDependentImagePulls.
 	for _, service := range project.Services {
 		schedule.claim(service)
 	}
-	if err := addPreStartHookPulls(project, present, needPull, schedule); err != nil {
+	if err := addDependentImagePulls(project, present, needPull, schedule); err != nil {
 		t.Fatal(err)
 	}
 	var images []string
@@ -70,51 +73,62 @@ func serviceWithHook(name, img, policy string) types.ServiceConfig {
 	}
 }
 
-// TestAddPreStartHookPulls_AlwaysForcesPresentHook covers the docker-agent
+func serviceWithImageVolume(policy, source string) types.ServiceConfig {
+	return types.ServiceConfig{
+		Name: "web",
+		ContainerSpec: types.ContainerSpec{
+			Image:      "web:1",
+			PullPolicy: policy,
+			Volumes:    []types.ServiceVolumeConfig{{Type: types.VolumeTypeImage, Source: source, Target: "/data"}},
+		},
+	}
+}
+
+// TestAddDependentImagePulls_AlwaysForcesPresentHook covers the docker-agent
 // finding: `pull_policy: always` must re-pull a hook image even when it is
 // already present locally, mirroring how the service image is force-pulled.
-func TestAddPreStartHookPulls_AlwaysForcesPresentHook(t *testing.T) {
+func TestAddDependentImagePulls_AlwaysForcesPresentHook(t *testing.T) {
 	project := &types.Project{
 		Name:     "demo",
 		Services: types.Services{"web": serviceWithHook("web", "web:latest", types.PullPolicyAlways)},
 	}
 	present := map[string]api.ImageSummary{"init:latest": {ID: "sha256:present"}}
 
-	assert.DeepEqual(t, scheduledHookImages(t, project, present), []string{"init:latest"})
+	assert.DeepEqual(t, scheduledDependentImages(t, project, present), []string{"init:latest"})
 }
 
-// TestAddPreStartHookPulls_MissingPolicySkipsPresentHook verifies a present hook
+// TestAddDependentImagePulls_MissingPolicySkipsPresentHook verifies a present hook
 // image is not re-pulled under the default (pull-if-missing) behavior.
-func TestAddPreStartHookPulls_MissingPolicySkipsPresentHook(t *testing.T) {
+func TestAddDependentImagePulls_MissingPolicySkipsPresentHook(t *testing.T) {
 	project := &types.Project{
 		Name:     "demo",
 		Services: types.Services{"web": serviceWithHook("web", "web:latest", types.PullPolicyMissing)},
 	}
 	present := map[string]api.ImageSummary{"init:latest": {ID: "sha256:present"}}
 
-	assert.Equal(t, len(scheduledHookImages(t, project, present)), 0)
+	assert.Equal(t, len(scheduledDependentImages(t, project, present)), 0)
 }
 
-// TestAddPreStartHookPulls_MissingPolicyPullsAbsentHook verifies an absent hook
+// TestAddDependentImagePulls_MissingPolicyPullsAbsentHook verifies an absent hook
 // image is pulled under the default policy.
-func TestAddPreStartHookPulls_MissingPolicyPullsAbsentHook(t *testing.T) {
+func TestAddDependentImagePulls_MissingPolicyPullsAbsentHook(t *testing.T) {
 	project := &types.Project{
 		Name:     "demo",
 		Services: types.Services{"web": serviceWithHook("web", "web:latest", types.PullPolicyMissing)},
 	}
 
-	assert.DeepEqual(t, scheduledHookImages(t, project, map[string]api.ImageSummary{}), []string{"init:latest"})
+	assert.DeepEqual(t, scheduledDependentImages(t, project, map[string]api.ImageSummary{}), []string{"init:latest"})
 }
 
-// TestAddPreStartHookPulls_NeverSkips verifies `pull_policy: never` never
+// TestAddDependentImagePulls_NeverSkips verifies `pull_policy: never` never
 // schedules a hook pull, even for an absent image.
-func TestAddPreStartHookPulls_NeverSkips(t *testing.T) {
+func TestAddDependentImagePulls_NeverSkips(t *testing.T) {
 	project := &types.Project{
 		Name:     "demo",
 		Services: types.Services{"web": serviceWithHook("web", "web:latest", types.PullPolicyNever)},
 	}
 
-	assert.Equal(t, len(scheduledHookImages(t, project, map[string]api.ImageSummary{})), 0)
+	assert.Equal(t, len(scheduledDependentImages(t, project, map[string]api.ImageSummary{})), 0)
 }
 
 // fakePullResponse is an empty, already-complete pull stream.
@@ -180,52 +194,8 @@ func TestPullRequiredImagesUsesContentDigest(t *testing.T) {
 // and returns the pull requests it sent, as `image` or `image@platform`.
 func pullRequestsOf(t *testing.T, command string, project *types.Project) []string {
 	t.Helper()
-	mockCtrl := gomock.NewController(t)
-	defer mockCtrl.Finish()
-	mockAPI, tested := newTestComposeService(t, mockCtrl, "1.48")
-
-	var (
-		mu       sync.Mutex
-		requests []string
-	)
-	mockAPI.EXPECT().
-		ImagePull(anyCancellableContext(), gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, ref string, options client.ImagePullOptions) (client.ImagePullResponse, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			request := ref
-			if len(options.Platforms) > 0 {
-				request = ref + "@" + platforms.Format(options.Platforms[0])
-			}
-			requests = append(requests, request)
-			return fakePullResponse{}, nil
-		}).
-		AnyTimes()
-	// no image is local before the pulls, and all of them are once pulled
-	mockAPI.EXPECT().
-		ImageInspect(anyCancellableContext(), gomock.Any(), gomock.Any()).
-		DoAndReturn(func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			if len(requests) == 0 {
-				return client.ImageInspectResult{}, cerrdefs.ErrNotFound
-			}
-			return client.ImageInspectResult{InspectResponse: image.InspectResponse{
-				ID:        "sha256:index",
-				Manifests: []image.ManifestSummary{imageManifest("sha256:image", "amd64", true)},
-			}}, nil
-		}).
-		AnyTimes()
-
-	switch command {
-	case "up":
-		assert.NilError(t, tested.pullRequiredImages(t.Context(), project, map[string]api.ImageSummary{}, true))
-	case "pull":
-		assert.NilError(t, tested.pull(t.Context(), project, api.PullOptions{Quiet: true}))
-	default:
-		t.Fatalf("unknown command %q", command)
-	}
-	sort.Strings(requests)
+	requests, err := pullWith(t, command, project, nil, nil, api.PullOptions{})
+	assert.NilError(t, err)
 	return requests
 }
 
@@ -297,25 +267,283 @@ func TestPullRequestsOfUpAndPullAreTheSame(t *testing.T) {
 	}
 }
 
-// `up` pulls an image once when volumes, or a volume and a service, use it: the
-// images of volumes are pulled by `up` only, which has to run them.
-func TestPullRequiredImagesPullsASharedVolumeImageOnce(t *testing.T) {
-	volume := types.ServiceVolumeConfig{Type: types.VolumeTypeImage, Source: "data:1", Target: "/data"}
-	project := &types.Project{
-		Name: "demo",
-		Services: types.Services{
-			"a": {Name: "a", ContainerSpec: types.ContainerSpec{Image: "one:1", Volumes: []types.ServiceVolumeConfig{volume}}},
-			"b": {Name: "b", ContainerSpec: types.ContainerSpec{Image: "two:1", Volumes: []types.ServiceVolumeConfig{volume}}},
-			"c": {Name: "c", ContainerSpec: types.ContainerSpec{Image: "data:1"}},
-		},
-	}
+// pullWith runs a project's pull, through `up` (pullRequiredImages) or through
+// `compose pull`, against an engine which holds the `present` images, and the
+// ones it pulls, and refuses to pull the `failing` ones. It returns the pull
+// requests it sent, sorted, as `image` or `image@platform`, and the error of
+// the command.
+func pullWith(t *testing.T, command string, project *types.Project, present, failing []string, opts api.PullOptions) ([]string, error) {
+	t.Helper()
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+	mockAPI, tested := newTestComposeService(t, mockCtrl, "1.48")
 
-	assert.DeepEqual(t, pullRequestsOf(t, "up", project), []string{"data:1", "one:1", "two:1"})
+	var (
+		mu     sync.Mutex
+		pulled []string
+		asked  []string
+	)
+	mockAPI.EXPECT().
+		ImagePull(anyCancellableContext(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, ref string, options client.ImagePullOptions) (client.ImagePullResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			request := ref
+			if len(options.Platforms) > 0 {
+				request = ref + "@" + platforms.Format(options.Platforms[0])
+			}
+			asked = append(asked, request)
+			if slices.Contains(failing, ref) {
+				return nil, errors.New("pull access denied")
+			}
+			pulled = append(pulled, ref)
+			return fakePullResponse{}, nil
+		}).
+		AnyTimes()
+	mockAPI.EXPECT().
+		ImageInspect(anyCancellableContext(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Contains(present, ref) && !slices.Contains(pulled, ref) {
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound
+			}
+			return client.ImageInspectResult{InspectResponse: image.InspectResponse{
+				ID:        "sha256:index",
+				Manifests: []image.ManifestSummary{imageManifest("sha256:image", "amd64", true)},
+			}}, nil
+		}).
+		AnyTimes()
+
+	var err error
+	switch command {
+	case "up":
+		images := map[string]api.ImageSummary{}
+		for _, ref := range present {
+			images[ref] = api.ImageSummary{ID: "sha256:image", Repository: ref, LastTagTime: time.Now()}
+		}
+		err = tested.pullRequiredImages(t.Context(), project, images, true)
+	case "pull":
+		opts.Quiet = true
+		err = tested.pull(t.Context(), project, opts)
+	default:
+		t.Fatalf("unknown command %q", command)
+	}
+	sort.Strings(asked)
+	return asked, err
 }
 
-// TestAddPreStartHookPulls_DedupsSharedHookImage verifies a hook image shared by
+// `up` and `compose pull` pull the image of a `type: image` volume once, however
+// many services, volumes and hooks use it, and only for the services of the
+// project: one which is not selected is left alone.
+func TestPullRequestsOfUpAndPullIncludeImageVolumes(t *testing.T) {
+	volume := func(source string) types.ServiceVolumeConfig {
+		return types.ServiceVolumeConfig{Type: types.VolumeTypeImage, Source: source, Target: "/data"}
+	}
+	service := func(name, image string, volumes ...types.ServiceVolumeConfig) types.ServiceConfig {
+		return types.ServiceConfig{Name: name, ContainerSpec: types.ContainerSpec{Image: image, Volumes: volumes}}
+	}
+	for name, tc := range map[string]struct {
+		services []types.ServiceConfig
+		disabled []types.ServiceConfig
+		want     []string
+	}{
+		"a volume image is pulled": {
+			services: []types.ServiceConfig{service("a", "one:1", volume("data:1"))},
+			want:     []string{"data:1", "one:1"},
+		},
+		"a volume image shared by services and by a service image is pulled once": {
+			services: []types.ServiceConfig{
+				service("a", "one:1", volume("data:1")),
+				service("b", "two:1", volume("data:1")),
+				service("c", "data:1"),
+			},
+			want: []string{"data:1", "one:1", "two:1"},
+		},
+		"a volume image which is the image of its own service is pulled once": {
+			services: []types.ServiceConfig{service("a", "one:1", volume("one:1"))},
+			want:     []string{"one:1"},
+		},
+		"a volume image which is a hook image is pulled once": {
+			services: []types.ServiceConfig{
+				{
+					Name:          "a",
+					PreStart:      []types.PreStartHook{{ContainerSpec: types.ContainerSpec{Image: "data:1"}}},
+					ContainerSpec: types.ContainerSpec{Image: "one:1", Volumes: []types.ServiceVolumeConfig{volume("data:1")}},
+				},
+			},
+			want: []string{"data:1", "one:1"},
+		},
+		"volumes which are not images are ignored": {
+			services: []types.ServiceConfig{service("a", "one:1",
+				types.ServiceVolumeConfig{Type: types.VolumeTypeBind, Source: "/host", Target: "/bind"},
+				types.ServiceVolumeConfig{Type: types.VolumeTypeVolume, Source: "named", Target: "/named"})},
+			want: []string{"one:1"},
+		},
+		"the volume image of a service which is not selected is not pulled": {
+			services: []types.ServiceConfig{service("a", "one:1", volume("data:1"))},
+			disabled: []types.ServiceConfig{service("b", "two:1", volume("other:1"))},
+			want:     []string{"data:1", "one:1"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			project := &types.Project{Name: "demo", Services: types.Services{}, DisabledServices: types.Services{}, Environment: types.Mapping{}}
+			for _, svc := range tc.services {
+				project.Services[svc.Name] = svc
+			}
+			for _, svc := range tc.disabled {
+				project.DisabledServices[svc.Name] = svc
+			}
+			for _, command := range []string{"up", "pull"} {
+				t.Run(command, func(t *testing.T) {
+					assert.DeepEqual(t, pullRequestsOf(t, command, project), tc.want)
+				})
+			}
+		})
+	}
+}
+
+// TestAddDependentImagePulls_VolumeImageFollowsServicePolicy names a behavior
+// change of #13809: on `up`, the image of a `type: image` volume follows the
+// pull_policy of its service, as a pre_start hook image does. It used to be pulled
+// only when absent, whatever the policy: `always` now refreshes a present image,
+// a daily/weekly/every_N window applies, and `never` no longer pulls an absent
+// image — the container creation fails instead, as it does for a hook image.
+func TestAddDependentImagePulls_VolumeImageFollowsServicePolicy(t *testing.T) {
+	const source = "data:1"
+	fresh := api.ImageSummary{ID: "sha256:present", LastTagTime: time.Now()}
+	stale := api.ImageSummary{ID: "sha256:present", LastTagTime: time.Now().Add(-48 * time.Hour)}
+	for name, tc := range map[string]struct {
+		policy  string
+		present map[string]api.ImageSummary
+		want    []string
+	}{
+		"always refreshes a present image":       {types.PullPolicyAlways, map[string]api.ImageSummary{source: fresh}, []string{source}},
+		"always pulls an absent image":           {types.PullPolicyAlways, nil, []string{source}},
+		"missing skips a present image":          {types.PullPolicyMissing, map[string]api.ImageSummary{source: fresh}, nil},
+		"missing pulls an absent image":          {types.PullPolicyMissing, nil, []string{source}},
+		"never skips an absent image":            {types.PullPolicyNever, nil, nil},
+		"build falls back to missing, absent":    {types.PullPolicyBuild, nil, []string{source}},
+		"build falls back to missing, present":   {types.PullPolicyBuild, map[string]api.ImageSummary{source: fresh}, nil},
+		"a window which is not due skips":        {"daily", map[string]api.ImageSummary{source: fresh}, nil},
+		"a window which is due refreshes":        {"daily", map[string]api.ImageSummary{source: stale}, []string{source}},
+		"no explicit policy skips a present one": {"", map[string]api.ImageSummary{source: fresh}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			project := &types.Project{
+				Name:     "demo",
+				Services: types.Services{"web": serviceWithImageVolume(tc.policy, source)},
+			}
+			assert.DeepEqual(t, scheduledDependentImages(t, project, tc.present), tc.want)
+		})
+	}
+}
+
+// The same behavior change seen from `up` itself: with `pull_policy: never`, the
+// absent image of a volume is not pulled any more (it used to be, whatever the
+// policy of the service).
+func TestPullRequiredImagesNeverSkipsAbsentVolumeImage(t *testing.T) {
+	project := &types.Project{
+		Name:        "demo",
+		Services:    types.Services{"web": serviceWithImageVolume(types.PullPolicyNever, "data:1")},
+		Environment: types.Mapping{},
+	}
+
+	requests, err := pullWith(t, "up", project, nil, nil, api.PullOptions{})
+	assert.NilError(t, err)
+	assert.Equal(t, len(requests), 0, "requests: %v", requests)
+}
+
+// `compose pull` interprets the pull_policy of the service for the image of its
+// volumes the way it does for the service image (shouldPullImage): an explicit
+// pull refreshes what has no policy, and a present `latest` tag.
+func TestPullRefreshesVolumeImageByServicePolicy(t *testing.T) {
+	for name, tc := range map[string]struct {
+		policy  string
+		source  string
+		present bool
+		want    bool
+	}{
+		"no explicit policy refreshes a present image": {"", "data:1", true, true},
+		"always refreshes a present image":             {types.PullPolicyAlways, "data:1", true, true},
+		"missing skips a present pinned image":         {types.PullPolicyMissing, "data:1", true, false},
+		"missing refreshes a present latest tag":       {types.PullPolicyMissing, "data:latest", true, true},
+		"missing pulls an absent image":                {types.PullPolicyMissing, "data:1", false, true},
+		"never skips an absent image":                  {types.PullPolicyNever, "data:1", false, false},
+		"never skips a present image":                  {types.PullPolicyNever, "data:1", true, false},
+		"build falls back to missing, absent":          {types.PullPolicyBuild, "data:1", false, true},
+		"build falls back to missing, present":         {types.PullPolicyBuild, "data:1", true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			project := &types.Project{
+				Name:        "demo",
+				Services:    types.Services{"web": serviceWithImageVolume(tc.policy, tc.source)},
+				Environment: types.Mapping{},
+			}
+			present := []string{"web:1"}
+			if tc.present {
+				present = append(present, tc.source)
+			}
+			requests, err := pullWith(t, "pull", project, present, nil, api.PullOptions{})
+			assert.NilError(t, err)
+			assert.Equal(t, slices.Contains(requests, tc.source), tc.want, "requests: %v", requests)
+		})
+	}
+}
+
+// The image of a volume can't be built: failing to pull it fails the command,
+// unless the failures are to be ignored — except when another service builds
+// it, the way a service image which can be built tolerates a failed pull.
+func TestPullVolumeImageFailure(t *testing.T) {
+	external := func() *types.Project {
+		return &types.Project{
+			Name:        "demo",
+			Services:    types.Services{"web": serviceWithImageVolume(types.PullPolicyAlways, "data:1")},
+			Environment: types.Mapping{},
+		}
+	}
+	// the image of the volume is built by the `tools` service, which must not
+	// pull it itself for the volume image to be the one which is attempted
+	built := func() *types.Project {
+		return &types.Project{
+			Name: "demo",
+			Services: types.Services{
+				"web": serviceWithImageVolume(types.PullPolicyAlways, "tools:dev"),
+				"tools": {
+					Name: "tools", ContainerSpec: types.ContainerSpec{Image: "tools:dev", PullPolicy: types.PullPolicyNever},
+					WorkloadSpec: types.WorkloadSpec{Build: &types.BuildConfig{Context: "."}},
+				},
+			},
+			Environment: types.Mapping{},
+		}
+	}
+
+	for _, command := range []string{"up", "pull"} {
+		t.Run(command, func(t *testing.T) {
+			_, err := pullWith(t, command, external(), nil, []string{"data:1"}, api.PullOptions{})
+			assert.ErrorContains(t, err, "pull access denied")
+
+			requests, err := pullWith(t, command, built(), nil, []string{"tools:dev"}, api.PullOptions{})
+			assert.NilError(t, err)
+			assert.Assert(t, slices.Contains(requests, "tools:dev"), "requests: %v", requests)
+		})
+	}
+
+	t.Run("pull --ignore-pull-failures", func(t *testing.T) {
+		_, err := pullWith(t, "pull", external(), nil, []string{"data:1"}, api.PullOptions{IgnoreFailures: true})
+		assert.NilError(t, err)
+	})
+
+	t.Run("pull --ignore-buildable skips an image another service builds", func(t *testing.T) {
+		requests, err := pullWith(t, "pull", built(), nil, nil, api.PullOptions{IgnoreBuildable: true})
+		assert.NilError(t, err)
+		assert.Assert(t, !slices.Contains(requests, "tools:dev"), "requests: %v", requests)
+	})
+}
+
+// TestAddDependentImagePulls_DedupsSharedHookImage verifies a hook image shared by
 // several services is scheduled at most once.
-func TestAddPreStartHookPulls_DedupsSharedHookImage(t *testing.T) {
+func TestAddDependentImagePulls_DedupsSharedHookImage(t *testing.T) {
 	project := &types.Project{
 		Name: "demo",
 		Services: types.Services{
@@ -324,7 +552,7 @@ func TestAddPreStartHookPulls_DedupsSharedHookImage(t *testing.T) {
 		},
 	}
 
-	assert.DeepEqual(t, scheduledHookImages(t, project, map[string]api.ImageSummary{}), []string{"init:latest"})
+	assert.DeepEqual(t, scheduledDependentImages(t, project, map[string]api.ImageSummary{}), []string{"init:latest"})
 }
 
 func TestShouldPullImage(t *testing.T) {
@@ -396,10 +624,10 @@ func TestShouldPullImage(t *testing.T) {
 	})
 }
 
-// TestAddPreStartHookPulls_RefreshWindow: hook images inherit the parent
+// TestAddDependentImagePulls_RefreshWindow: hook images inherit the parent
 // service's daily/weekly/every_N policy through the same mustPull interpreter
 // as the service image, so `up` honors the refresh window for them too.
-func TestAddPreStartHookPulls_RefreshWindow(t *testing.T) {
+func TestAddDependentImagePulls_RefreshWindow(t *testing.T) {
 	project := &types.Project{
 		Name:     "demo",
 		Services: types.Services{"web": serviceWithHook("web", "web:latest", "daily")},
@@ -408,12 +636,12 @@ func TestAddPreStartHookPulls_RefreshWindow(t *testing.T) {
 	fresh := map[string]api.ImageSummary{
 		"init:latest": {ID: "sha256:present", LastTagTime: time.Now()},
 	}
-	assert.DeepEqual(t, scheduledHookImages(t, project, fresh), []string(nil))
+	assert.DeepEqual(t, scheduledDependentImages(t, project, fresh), []string(nil))
 
 	stale := map[string]api.ImageSummary{
 		"init:latest": {ID: "sha256:present", LastTagTime: time.Now().Add(-48 * time.Hour)},
 	}
-	assert.DeepEqual(t, scheduledHookImages(t, project, stale), []string{"init:latest"})
+	assert.DeepEqual(t, scheduledDependentImages(t, project, stale), []string{"init:latest"})
 }
 
 // TestShouldPullImageProvider: a service declaring both provider: and image:
