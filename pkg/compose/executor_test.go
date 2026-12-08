@@ -33,6 +33,7 @@ import (
 	"go.uber.org/mock/gomock"
 	"gotest.tools/v3/assert"
 
+	"github.com/docker/compose/v5/internal/naming"
 	"github.com/docker/compose/v5/internal/planning"
 	"github.com/docker/compose/v5/internal/progress"
 	"github.com/docker/compose/v5/pkg/api"
@@ -591,6 +592,17 @@ func TestExecutePlanRecreateNetwork(t *testing.T) {
 		Return(client.NetworkRemoveResult{}, nil)
 	apiClient.EXPECT().NetworkCreate(gomock.Any(), "recreate_frontend", gomock.Any()).
 		Return(client.NetworkCreateResult{ID: "net2"}, nil)
+	// getLinks lists the containers of the linked service.
+	apiClient.EXPECT().ContainerList(gomock.Any(), client.ContainerListOptions{
+		Filters: naming.ProjectFilter("recreate").Add("label",
+			naming.ServiceFilter("db"),
+			oneOffFilter(false),
+			api.ConfigHashLabel,
+		),
+		All: true,
+	}).Return(client.ContainerListResult{
+		Items: []container.Summary{testContainer("db", "recreate-db-1", false)},
+	}, nil)
 	// The reconnected endpoint gets the settings the container got at creation.
 	apiClient.EXPECT().NetworkConnect(gomock.Any(), "recreate_frontend", gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, opts client.NetworkConnectOptions) (client.NetworkConnectResult, error) {
@@ -599,12 +611,16 @@ func TestExecutePlanRecreateNetwork(t *testing.T) {
 			assert.DeepEqual(t, opts.EndpointConfig.Aliases, []string{"recreate-web-1", "web", "web-alias"})
 			assert.Equal(t, opts.EndpointConfig.IPAMConfig.IPv4Address.String(), "10.5.0.10")
 			assert.Equal(t, opts.EndpointConfig.MacAddress.String(), "02:00:00:00:00:01")
+			assert.DeepEqual(t, opts.EndpointConfig.Links, []string{
+				"recreate-db-1:db", "recreate-db-1:db-1", "recreate-db-1:recreate-db-1",
+			})
 			return client.NetworkConnectResult{}, nil
 		})
 
 	nw := types.NetworkConfig{Name: "recreate_frontend", Driver: "overlay"}
 	web := types.ServiceConfig{
-		Name: "web",
+		Name:  "web",
+		Links: []string{"db"},
 		ContainerSpec: types.ContainerSpec{
 			MacAddress: "02:00:00:00:00:01",
 			Networks: map[string]*types.ServiceNetworkConfig{
@@ -653,6 +669,7 @@ func TestExecutePlanRecreateNetwork(t *testing.T) {
 		Container:  &ctr,
 		Number:     1,
 		Name:       nw.Name,
+		NetworkKey: "frontend",
 	}, "", createNode)
 
 	err := svc.executePlan(t.Context(), project, emptyObservedState("recreate"), plan)

@@ -415,26 +415,32 @@ func TestCreateEndpointSettings(t *testing.T) {
 // mac_address goes to the primary network only, and that a mac_address set on
 // the network wins.
 func TestCreateEndpointSettingsServiceMacAddress(t *testing.T) {
-	project := &composetypes.Project{Name: "projName"}
-	service := composetypes.ServiceConfig{
-		Name: "serviceName",
-		ContainerSpec: composetypes.ContainerSpec{
-			MacAddress: "02:00:00:00:00:01",
-			Networks: map[string]*composetypes.ServiceNetworkConfig{
-				"primary":   {Priority: 100},
-				"secondary": nil,
-				"withMac":   {MacAddress: "02:00:00:00:00:02"},
-			},
-		},
+	tests := []struct {
+		name       string
+		primaryMac string
+		networkKey string
+		expected   string
+	}{
+		{name: "primary network gets the service-level mac_address", networkKey: "primary", expected: "02:00:00:00:00:01"},
+		{name: "other networks do not", networkKey: "secondary", expected: ""},
+		{name: "a mac_address set on the primary network wins", primaryMac: "02:00:00:00:00:02", networkKey: "primary", expected: "02:00:00:00:00:02"},
 	}
-	for networkKey, expected := range map[string]string{
-		"primary":   "02:00:00:00:00:01",
-		"secondary": "",
-		"withMac":   "02:00:00:00:00:02",
-	} {
-		eps, err := createEndpointSettings(project, service, 1, networkKey, nil, true)
-		assert.NilError(t, err)
-		assert.Check(t, cmp.Equal(eps.MacAddress.String(), expected), networkKey)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := composetypes.ServiceConfig{
+				Name: "serviceName",
+				ContainerSpec: composetypes.ContainerSpec{
+					MacAddress: "02:00:00:00:00:01",
+					Networks: map[string]*composetypes.ServiceNetworkConfig{
+						"primary":   {Priority: 100, MacAddress: tt.primaryMac},
+						"secondary": nil,
+					},
+				},
+			}
+			eps, err := createEndpointSettings(&composetypes.Project{Name: "projName"}, service, 1, tt.networkKey, nil, true)
+			assert.NilError(t, err)
+			assert.Equal(t, eps.MacAddress.String(), tt.expected)
+		})
 	}
 }
 
