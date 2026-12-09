@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -520,8 +521,6 @@ func (s *composeService) getCreateConfigs(ctx context.Context,
 // network config. This newer field is only compatible with the Engine API v1.44 (and onwards), and this API version
 // also deprecates the container-wide mac_address field. Thus, this method validates the service config; the
 // service-level mac_address is applied to the main endpoint by createEndpointSettings.
-//
-// It returns the container-wide MAC address, but this value will be kept empty for newer API versions.
 func (s *composeService) prepareContainerMACAddress(service types.ServiceConfig, mainNw *types.ServiceNetworkConfig, nwName string) error {
 	// Engine API 1.44 added support for endpoint-specific MAC address and now returns a warning when a MAC address is
 	// set in container.Config. Thus, we have to jump through a number of hoops:
@@ -650,6 +649,8 @@ func endpointDriverOpts(service types.ServiceConfig, networkKey string, config *
 	if config.InterfaceName == "" {
 		return driverOpts
 	}
+	// config is shared by all the replicas: don't write into its map
+	driverOpts = maps.Clone(driverOpts)
 	if driverOpts == nil {
 		driverOpts = map[string]string{}
 	}
