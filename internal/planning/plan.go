@@ -136,10 +136,10 @@ type Operation struct {
 	Cause      string // why this operation is needed
 
 	// Resource-specific data (only the relevant fields are set per operation type)
-	Service      *types.ServiceConfig // for container operations
+	Service      *types.ServiceConfig // for container operations and OpConnectNetwork
 	Container    *container.Summary   // existing container (for stop/remove)
 	Inherited    *container.Summary   // container to inherit anonymous volumes from (for create-as-replacement)
-	Number       int                  // container replica number (for create)
+	Number       int                  // container replica number (for create/connect)
 	Name         string               // target container/resource name
 	Network      *types.NetworkConfig // for network operations
 	NetworkKey   string               // for OpConnectNetwork: compose key of the network, to build the endpoint settings

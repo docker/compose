@@ -577,10 +577,10 @@ func TestExecutePlanRecreateNetwork(t *testing.T) {
 
 	ctr := container.Summary{
 		ID:    "c1",
-		Names: []string{"/recreate-web-1"},
+		Names: []string{"/recreate-web-2"},
 		Labels: map[string]string{
 			api.ServiceLabel:         "web",
-			api.ContainerNumberLabel: "1",
+			api.ContainerNumberLabel: "2",
 		},
 	}
 
@@ -608,11 +608,13 @@ func TestExecutePlanRecreateNetwork(t *testing.T) {
 		DoAndReturn(func(_ context.Context, _ string, opts client.NetworkConnectOptions) (client.NetworkConnectResult, error) {
 			assert.Equal(t, opts.Container, "c1")
 			assert.Assert(t, opts.EndpointConfig != nil, "reconnected without endpoint settings")
-			assert.DeepEqual(t, opts.EndpointConfig.Aliases, []string{"recreate-web-1", "web", "web-alias"})
+			// Settings of the recreated network (frontend), not of the primary
+			// one (backend), for the replica being reconnected (2).
+			assert.DeepEqual(t, opts.EndpointConfig.Aliases, []string{"recreate-web-2", "web", "web-alias"})
 			assert.Equal(t, opts.EndpointConfig.IPAMConfig.IPv4Address.String(), "10.5.0.10")
-			assert.Equal(t, opts.EndpointConfig.MacAddress.String(), "02:00:00:00:00:01")
+			assert.Equal(t, opts.EndpointConfig.MacAddress.String(), "02:00:00:00:00:02")
 			assert.DeepEqual(t, opts.EndpointConfig.Links, []string{
-				"recreate-db-1:db", "recreate-db-1:db-1", "recreate-db-1:recreate-db-1",
+				"recreate-db-1:db", "recreate-db-1:db-2", "recreate-db-1:recreate-db-2",
 			})
 			return client.NetworkConnectResult{}, nil
 		})
@@ -624,26 +626,28 @@ func TestExecutePlanRecreateNetwork(t *testing.T) {
 		ContainerSpec: types.ContainerSpec{
 			MacAddress: "02:00:00:00:00:01",
 			Networks: map[string]*types.ServiceNetworkConfig{
-				"frontend": {Aliases: []string{"web-alias"}, Ipv4Address: "10.5.0.10"},
+				// backend sorts first, so it is the service's primary network
+				"backend":  {Aliases: []string{"backend-alias"}, Ipv4Address: "10.6.0.10"},
+				"frontend": {Aliases: []string{"web-alias"}, Ipv4Address: "10.5.0.10", MacAddress: "02:00:00:00:00:02"},
 			},
 		},
 	}
 	project := &types.Project{
 		Name:     "recreate",
 		Services: types.Services{"web": web},
-		Networks: types.Networks{"frontend": nw},
+		Networks: types.Networks{"frontend": nw, "backend": {Name: "recreate_backend"}},
 	}
 
 	plan := &planning.Plan{}
 	stopNode := plan.AddNode(planning.Operation{
 		Type:       planning.OpStopContainer,
-		ResourceID: "service:web:1",
+		ResourceID: "service:web:2",
 		Cause:      "network frontend config changed",
 		Container:  &ctr,
 	}, "")
 	disconnectNode := plan.AddNode(planning.Operation{
 		Type:       planning.OpDisconnectNetwork,
-		ResourceID: "service:web:1",
+		ResourceID: "service:web:2",
 		Cause:      "network frontend recreate",
 		Container:  &ctr,
 		Name:       nw.Name,
@@ -663,11 +667,11 @@ func TestExecutePlanRecreateNetwork(t *testing.T) {
 	}, "", removeNode)
 	plan.AddNode(planning.Operation{
 		Type:       planning.OpConnectNetwork,
-		ResourceID: "service:web:1",
+		ResourceID: "service:web:2",
 		Cause:      "network frontend recreate",
 		Service:    &web,
 		Container:  &ctr,
-		Number:     1,
+		Number:     2,
 		Name:       nw.Name,
 		NetworkKey: "frontend",
 	}, "", createNode)
