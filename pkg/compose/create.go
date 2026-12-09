@@ -517,22 +517,10 @@ func (s *composeService) getCreateConfigs(ctx context.Context,
 	return cfgs, nil
 }
 
-// prepareContainerMACAddress handles the service-level mac_address field and the newer mac_address field added to service
-// network config. This newer field is only compatible with the Engine API v1.44 (and onwards), and this API version
-// also deprecates the container-wide mac_address field. Thus, this method validates the service config; the
-// service-level mac_address is applied to the main endpoint by createEndpointSettings.
+// prepareContainerMACAddress checks that the service-level mac_address and the main network's mac_address, when
+// both are set, have the same value. It doesn't modify the network config, which is shared by all the replicas of
+// the service: the main endpoint's MAC address is applied by createEndpointSettings.
 func (s *composeService) prepareContainerMACAddress(service types.ServiceConfig, mainNw *types.ServiceNetworkConfig, nwName string) error {
-	// Engine API 1.44 added support for endpoint-specific MAC address and now returns a warning when a MAC address is
-	// set in container.Config. Thus, we have to jump through a number of hoops:
-	//
-	// 1. Top-level mac_address and main endpoint's MAC address should be the same ;
-	// 2. If supported by the API, top-level mac_address should be migrated to the main endpoint and container.Config
-	//    should be kept empty ;
-	// 3. Otherwise, the endpoint mac_address should be set in container.Config and no other endpoint-specific
-	//    mac_address can be specified. If that's the case, use top-level mac_address ;
-	//
-	// After that, the main endpoint's mac_address is either user-defined or the top-level one, applied by
-	// createEndpointSettings, so there's no need to check for API version in defaultNetworkSettings.
 	macAddress := service.MacAddress
 	if macAddress != "" && mainNw != nil && mainNw.MacAddress != "" && mainNw.MacAddress != macAddress {
 		return fmt.Errorf("the service-level mac_address should have the same value as network %s", nwName)

@@ -470,6 +470,18 @@ func TestCreateEndpointSettingsLeavesSharedDriverOptsAlone(t *testing.T) {
 	assert.Check(t, cmp.Equal(shared.DriverOpts[ifname], ""))
 }
 
+// The network config is shared by all the replicas of a service, and by every
+// copy of it: validating the service-level mac_address must not write into it.
+func TestPrepareContainerMACAddressLeavesTheNetworkConfigAlone(t *testing.T) {
+	mainNw := &composetypes.ServiceNetworkConfig{}
+	service := composetypes.ServiceConfig{Name: "web"}
+	service.MacAddress = "02:00:00:00:00:01"
+
+	err := (&composeService{}).prepareContainerMACAddress(service, mainNw, "primary")
+	assert.NilError(t, err)
+	assert.Equal(t, mainNw.MacAddress, "")
+}
+
 func TestGetAliases(t *testing.T) {
 	enabled, disabled := true, false
 	tests := []struct {
