@@ -165,9 +165,13 @@ func TestReconcileNetworks_Diverged(t *testing.T) {
 		Networks: types.Networks{"frontend": {Name: "myproject_frontend", Driver: "overlay"}},
 		Services: types.Services{"web": web},
 	}
+	// Replica 2, so a reconnect that hard-codes the replica number is caught.
+	oc := networkAttachedContainer(t, web, "c1aabbccddee")
+	oc.Number = 2
+	oc.Summary.Labels[api.ContainerNumberLabel] = "2"
 	observed := &ObservedState{
 		ProjectName: "myproject",
-		Containers:  map[string][]ObservedContainer{"web": {networkAttachedContainer(t, web, "c1aabbccddee")}},
+		Containers:  map[string][]ObservedContainer{"web": {oc}},
 		Networks: map[string][]ObservedNetwork{
 			"frontend": {{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}},
 		},
@@ -178,18 +182,19 @@ func TestReconcileNetworks_Diverged(t *testing.T) {
 	assert.NilError(t, err)
 
 	assert.Equal(t, plan.String(), strings.TrimSpace(`
-[] -> #1 service:web:1, StopContainer, network frontend config changed
-[1] -> #2 service:web:1, DisconnectNetwork, network frontend recreate
+[] -> #1 service:web:2, StopContainer, network frontend config changed
+[1] -> #2 service:web:2, DisconnectNetwork, network frontend recreate
 [2] -> #3 network:frontend, RemoveNetwork, config hash diverged
 [3] -> #4 network:frontend, CreateNetwork, recreate after config change
-[4] -> #5 service:web:1, ConnectNetwork, network frontend recreate
+[4] -> #5 service:web:2, ConnectNetwork, network frontend recreate
 `)+"\n")
 
 	// The reconnect carries what the executor needs to rebuild the endpoint
 	// settings the container got at creation.
 	connect := plan.Nodes[4].Operation
 	assert.Equal(t, connect.Service.Name, "web")
-	assert.Equal(t, connect.Number, 1)
+	assert.DeepEqual(t, connect.Service.Networks, web.Networks)
+	assert.Equal(t, connect.Number, 2)
 	assert.Equal(t, connect.NetworkKey, "frontend")
 }
 

@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	composeloader "github.com/compose-spec/compose-go/v2/loader"
@@ -442,6 +443,31 @@ func TestCreateEndpointSettingsServiceMacAddress(t *testing.T) {
 			assert.Equal(t, eps.MacAddress.String(), tt.expected)
 		})
 	}
+}
+
+func TestCreateEndpointSettingsLeavesSharedDriverOptsAlone(t *testing.T) {
+	const ifname = "com.docker.network.endpoint.ifname"
+	shared := &composetypes.ServiceNetworkConfig{
+		InterfaceName: "eth9",
+		DriverOpts:    composetypes.Options{"foo": "bar"},
+	}
+	project := &composetypes.Project{Name: "projName"}
+	service := composetypes.ServiceConfig{Name: "web"}
+	service.Networks = map[string]*composetypes.ServiceNetworkConfig{"n": shared}
+
+	var wg sync.WaitGroup
+	for replica := 1; replica <= 3; replica++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			eps, err := createEndpointSettings(project, service, replica, "n", nil, true)
+			assert.Check(t, err)
+			assert.Check(t, cmp.Equal(eps.DriverOpts[ifname], "eth9"))
+		}()
+	}
+	wg.Wait()
+
+	assert.Check(t, cmp.Equal(shared.DriverOpts[ifname], ""))
 }
 
 func TestGetAliases(t *testing.T) {
