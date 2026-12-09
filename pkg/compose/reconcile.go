@@ -56,23 +56,27 @@ func toReconcileOptions(options api.CreateOptions) ReconcileOptions {
 // `compose create` keeps using. ScopeCreateStart adds the Start phase to the
 // same plan; ScopeStart plans starting the observed containers without
 // converging them first; ScopeStop plans stopping the observed containers of
-// the targeted services, and nothing else.
+// the targeted services, and nothing else; ScopeDown plans removing the
+// observed containers of the targeted services and their dependents, and the
+// orphans.
 type ReconcileScope int
 
 // plansCreatePhase reports whether the scope covers the create phase
 // (networks, volumes, container convergence); plansStartPhase whether it
 // covers the start phase; plansStopPhase whether it is the stop of the
-// targeted services. Named positively — the enum reads poorly through
-// negations.
+// targeted services; plansDownPhase whether it is their teardown. Named
+// positively — the enum reads poorly through negations.
 func (s ReconcileScope) plansCreatePhase() bool { return s == ScopeCreate || s == ScopeCreateStart }
 func (s ReconcileScope) plansStartPhase() bool  { return s == ScopeStart || s == ScopeCreateStart }
 func (s ReconcileScope) plansStopPhase() bool   { return s == ScopeStop }
+func (s ReconcileScope) plansDownPhase() bool   { return s == ScopeDown }
 
 const (
 	ScopeCreate ReconcileScope = iota
 	ScopeCreateStart
 	ScopeStart
 	ScopeStop
+	ScopeDown
 )
 
 // ReconcileOptions controls how the reconciler compares desired and observed state.
@@ -84,6 +88,7 @@ type ReconcileOptions struct {
 	Inherit              bool           // inherit anonymous volumes on recreate
 	Timeout              *time.Duration // for stop operations
 	RemoveOrphans        bool
+	RemoveVolumes        bool // ScopeDown: also remove the anonymous volumes of the containers it removes
 	SkipProviders        bool
 }
 
@@ -125,6 +130,15 @@ type reconciler struct {
 	// service that is not stopped, or has nothing to stop, hands on the nodes of
 	// the services depending on it, so the order holds across it.
 	stopEnds map[string][]*planning.PlanNode
+	// teardownEnds are the nodes ending the teardown of the services targeted by
+	// a ScopeDown plan: what the removal of the orphans waits for. The plugin of
+	// a provider service is one of them, on purpose: down has always finished
+	// with the services, plugins included, before it removes the orphans, and a
+	// failing plugin stops it before the orphans.
+	teardownEnds []*planning.PlanNode
+	// removedContainers records, by container ID, the removal ScopeDown planned
+	// for it, so that it is planned once.
+	removedContainers map[string]*planning.PlanNode
 	// waitNodes deduplicates OpWaitCondition nodes per (service, condition):
 	// several dependents awaiting the same condition share one node, like
 	// networkNodes deduplicates network creations.
@@ -193,6 +207,7 @@ func reconcile(ctx context.Context, project *types.Project, observed *ObservedSt
 		containerNodes:              map[string]map[int]*planning.PlanNode{},
 		startChainEnds:              map[string][]*planning.PlanNode{},
 		stopEnds:                    map[string][]*planning.PlanNode{},
+		removedContainers:           map[string]*planning.PlanNode{},
 		waitNodes:                   map[string]*planning.PlanNode{},
 		removedByPlan:               map[string]bool{},
 		stoppedByPlan:               map[string]*planning.PlanNode{},
@@ -230,6 +245,12 @@ func reconcile(ctx context.Context, project *types.Project, observed *ObservedSt
 
 	if options.Scope.plansStopPhase() {
 		if err := r.planStopPhase(); err != nil {
+			return nil, err
+		}
+	}
+
+	if options.Scope.plansDownPhase() {
+		if err := r.planDownPhase(); err != nil {
 			return nil, err
 		}
 	}
@@ -1718,57 +1739,151 @@ func preStopOf(stop *planning.PlanNode) *planning.PlanNode {
 // or not (a dependent that is not targeted is not stopped, but the order holds
 // across it). Nothing else is touched: no network, no volume, no dependent.
 func (r *reconciler) planStopPhase() error {
+	return r.planTeardown(r.options.Services, false)
+}
+
+// planDownPhase plans the teardown of `compose down` for its containers: those
+// of the targeted services and of the services depending on them are stopped
+// and removed, in reverse dependency order, then the orphans when they are asked
+// for. Networks, volumes, images and jobs are not part of the plan.
+func (r *reconciler) planDownPhase() error {
+	targets := r.options.Services
+	if len(targets) > 0 {
+		graph, err := r.serviceGraph()
+		if err != nil {
+			return err
+		}
+		targets = graph.WithDependents(targets)
+	}
+	if err := r.planTeardown(targets, true); err != nil {
+		return err
+	}
+	if r.options.RemoveOrphans {
+		r.planDownOrphans()
+	}
+	return nil
+}
+
+// planTeardown visits the services in reverse dependency order and plans the
+// teardown of the targeted ones (all of them when targets is empty): their
+// containers are stopped, and removed too when remove is set.
+func (r *reconciler) planTeardown(targets []string, remove bool) error {
 	graph, err := r.serviceGraph()
 	if err != nil {
 		return err
 	}
 	return r.visitInReverseDependencyOrder(graph, func(service types.ServiceConfig) error {
-		return r.planServiceStop(graph, service)
+		r.planServiceTeardown(graph, service, targets, remove)
+		return nil
 	})
 }
 
-// planServiceStop plans the stop of every container of a service when it is
-// targeted: the pre_stop hooks, the stop, and, for a service a provider backs,
-// the stop of the provider once its containers (the relay it may have deployed)
-// are. It always records what the services it depends on have to wait for.
-func (r *reconciler) planServiceStop(graph *depgraph.Graph, service types.ServiceConfig) error {
+// planServiceTeardown plans the stop of every container of a service when it is
+// targeted: the pre_stop hooks, the stop, the removal for a down, and, for a
+// service a provider backs, the stop (the down) of the provider once its
+// containers (the relay it may have deployed) are. It always records what the
+// services it depends on have to wait for.
+func (r *reconciler) planServiceTeardown(graph *depgraph.Graph, service types.ServiceConfig, targets []string, remove bool) {
 	var after []*planning.PlanNode
 	for _, dependent := range slices.Sorted(maps.Keys(graph.Vertices[service.Name].Parents)) {
 		after = append(after, r.stopEnds[dependent]...)
 	}
-	if len(r.options.Services) > 0 && !slices.Contains(r.options.Services, service.Name) {
+	if len(targets) > 0 && !slices.Contains(targets, service.Name) {
 		r.stopEnds[service.Name] = after
-		return nil
+		return
 	}
 
+	cause := "stop requested"
+	if remove {
+		cause = "down requested"
+	}
 	// a provider service may still own a project container, the relay deployed
 	// when it published endpoints: it is stopped the same way as any container,
 	// the plugin's own stop only concerns the provider's resource
-	var stops []*planning.PlanNode
+	var ends []*planning.PlanNode
 	for i := range r.observed.Containers[service.Name] {
 		oc := &r.observed.Containers[service.Name][i]
-		stops = append(stops, r.planStop(planning.Operation{
+		resID := serviceReplicaID(service.Name, oc.Number)
+		end := r.planStop(planning.Operation{
 			Type:       planning.OpStopContainer,
-			ResourceID: serviceReplicaID(service.Name, oc.Number),
-			Cause:      "stop requested",
+			ResourceID: resID,
+			Cause:      cause,
 			Container:  &oc.Summary,
 			Timeout:    r.options.Timeout,
-		}, after...))
+			IgnoreGone: remove,
+		}, after...)
+		if remove {
+			end = r.planRemove(planning.Operation{
+				Type:          planning.OpRemoveContainer,
+				ResourceID:    resID,
+				Cause:         cause,
+				Container:     &oc.Summary,
+				RemoveVolumes: r.options.RemoveVolumes,
+				IgnoreGone:    true,
+			}, end)
+		}
+		ends = append(ends, end)
 	}
 	if service.Provider != nil {
 		serviceCopy := service
-		stops = []*planning.PlanNode{r.plan.AddNode(planning.Operation{
-			Type:       planning.OpStopProvider,
+		providerOp := planning.OpStopProvider
+		if remove {
+			providerOp = planning.OpDownProvider
+		}
+		ends = []*planning.PlanNode{r.plan.AddNode(planning.Operation{
+			Type:       providerOp,
 			ResourceID: "provider:" + service.Name,
-			Cause:      "stop requested",
+			Cause:      cause,
 			Service:    &serviceCopy,
-		}, "", append(stops, after...)...)}
+		}, "", append(ends, after...)...)}
 	}
-	if len(stops) == 0 {
-		stops = after
+	if len(ends) == 0 {
+		ends = after
+	} else {
+		r.teardownEnds = append(r.teardownEnds, ends...)
 	}
-	r.stopEnds[service.Name] = stops
-	return nil
+	r.stopEnds[service.Name] = ends
+}
+
+// planRemove adds the removal of a container to the plan, once it is stopped. A
+// container is removed once per plan: the node of an earlier removal is returned
+// when there is one.
+func (r *reconciler) planRemove(op planning.Operation, stop *planning.PlanNode) *planning.PlanNode {
+	if removal, already := r.removedContainers[op.Container.ID]; already {
+		return removal
+	}
+	removal := r.plan.AddNode(op, "", stop)
+	r.removedContainers[op.Container.ID] = removal
+	return removal
+}
+
+// planDownOrphans plans the removal of the orphans, once the services are torn
+// down. The one-offs of a service that is torn down are not orphans a second
+// time, whereas those of a service that is left alone are. An orphan has no
+// service in the model, so no hook to run, and no volume of its own is removed.
+func (r *reconciler) planDownOrphans() {
+	for i := range r.observed.Orphans {
+		oc := &r.observed.Orphans[i]
+		if _, already := r.removedContainers[oc.ID]; already {
+			continue
+		}
+		resID := "orphan:" + oc.Name
+		stop := r.planStop(planning.Operation{
+			Type:       planning.OpStopContainer,
+			ResourceID: resID,
+			Cause:      "orphaned container",
+			Container:  &oc.Summary,
+			Timeout:    r.options.Timeout,
+			IgnoreGone: true,
+		}, r.teardownEnds...)
+		r.planRemove(planning.Operation{
+			Type:       planning.OpRemoveContainer,
+			ResourceID: resID,
+			Cause:      "orphaned container",
+			Container:  &oc.Summary,
+			IgnoreGone: true,
+		}, stop)
+	}
 }
 
 // planPreStop adds the pre_stop hooks of the service of ctr to the plan, and

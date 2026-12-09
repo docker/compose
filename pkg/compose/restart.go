@@ -111,7 +111,7 @@ func (s *composeService) prepareRestartProject(ctx context.Context, containers C
 // standing in for the service: it has no process for a hook to act on.
 func (s *composeService) restartContainer(ctx context.Context, def types.ServiceConfig, ctr container.Summary, options api.RestartOptions) error {
 	relay := isRelayContainer(ctr)
-	if _, err := s.runPreStopHooks(ctx, ctr, &def, nil); err != nil {
+	if err := s.runPreStopHooks(ctx, ctr, &def, nil); err != nil {
 		return err
 	}
 	eventName := getContainerProgressName(ctr)

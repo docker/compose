@@ -24,11 +24,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/errdefs"
-	containerType "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
@@ -42,7 +40,6 @@ import (
 	"github.com/docker/compose/v5/internal/naming"
 	"github.com/docker/compose/v5/internal/progress"
 	"github.com/docker/compose/v5/pkg/api"
-	"github.com/docker/compose/v5/pkg/utils"
 )
 
 type downOp func() error
@@ -133,26 +130,33 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 	// for why a per-service limiter alone isn't enough.
 	limiter := concurrency.NewLimiter(s.maxConcurrency)
 
-	var (
-		tornDownMu sync.Mutex
-		tornDown   []string
-	)
-	err = depgraph.InReverseDependencyOrder(ctx, project, func(c context.Context, service string) error {
-		tornDownMu.Lock()
-		tornDown = append(tornDown, service)
-		tornDownMu.Unlock()
-		return s.downService(ctx, project, containers, options, service, limiter)
-	}, depgraph.WithRootNodesAndDown(options.Services))
-	if err != nil {
-		return err
-	}
-
-	orphans := containers.filter(isOrphaned(project))
-	if options.RemoveOrphans && len(orphans) > 0 {
-		err := s.removeContainers(ctx, orphans, nil, options.Timeout, false, limiter)
+	// the services a scoped down tears down: the ones asked for and those that
+	// depend on them, whose volumes are therefore not kept for them
+	var tornDown []string
+	if len(options.Services) > 0 {
+		graph, err := depgraph.NewGraph(project, depgraph.ServiceStarted)
 		if err != nil {
 			return err
 		}
+		tornDown = graph.WithDependents(options.Services)
+	}
+
+	// the containers go first, as a plan: those of the services in reverse
+	// dependency order, then the orphans. What comes next (hook containers,
+	// networks, jobs, images, volumes) is only done once they are all gone.
+	observed := downObservedState(project, containers)
+	plan, err := reconcile(ctx, project, observed, ReconcileOptions{
+		Scope:         ScopeDown,
+		Services:      options.Services,
+		Timeout:       options.Timeout,
+		RemoveVolumes: options.Volumes,
+		RemoveOrphans: options.RemoveOrphans,
+	}, s.prompt)
+	if err != nil {
+		return err
+	}
+	if err := s.newPlanExecutor(project, observed).run(ctx, plan); err != nil {
+		return err
 	}
 
 	if err := s.removePreStartHookContainers(ctx, projectName, options.Services); err != nil {
@@ -187,7 +191,7 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 	// hold a slot for its own fan-out to acquire from -- deadlocking once
 	// enough ops are in flight to exhaust it (see
 	// TestDown_NetworkAndImageRemovalShareConcurrencyBudget).
-	eg, ctx := errgroup.WithContext(ctx)
+	var eg errgroup.Group
 	for _, op := range ops {
 		eg.Go(op)
 	}
@@ -509,76 +513,28 @@ func (s *composeService) removeResource(eventID string, op func() error) error {
 	return err
 }
 
-func (s *composeService) stopContainer(ctx context.Context, service *types.ServiceConfig, ctr containerType.Summary, timeout *time.Duration) error {
-	eventName := getContainerProgressName(ctr)
-	s.events.On(progress.New(eventName, api.Working, api.StatusStopping))
-
-	gone, err := s.runPreStopHooks(ctx, ctr, service, nil)
-	if err != nil || gone {
-		return err
+// downObservedState is the state of the containers `down` has listed, as the
+// plan sees them: those of every service of the project, whatever they are
+// (the one-offs of a service included when they were listed), and the ones that
+// belong to no service of it, which are removed when the orphans are.
+func downObservedState(project *types.Project, containers Containers) *ObservedState {
+	state := &ObservedState{
+		ProjectName:    project.Name,
+		Containers:     map[string][]ObservedContainer{},
+		Networks:       map[string][]ObservedNetwork{},
+		Volumes:        map[string][]ObservedVolume{},
+		HookContainers: map[string][]ObservedContainer{},
 	}
-
-	_, err = s.apiClient().ContainerStop(ctx, ctr.ID, client.ContainerStopOptions{
-		Timeout: utils.DurationSecondToInt(timeout),
-	})
-	if err != nil {
-		s.events.On(progress.Error(eventName, "Error while Stopping"))
-		return err
+	for name := range project.Services {
+		state.Containers[name] = nil
+		for _, ctr := range containers.filter(isService(name)) {
+			state.Containers[name] = append(state.Containers[name], toObservedContainer(ctr))
+		}
 	}
-	s.events.On(progress.New(eventName, api.Done, api.StatusStopped))
-	return nil
-}
-
-func (s *composeService) removeContainers(
-	ctx context.Context,
-	containers []containerType.Summary,
-	service *types.ServiceConfig,
-	timeout *time.Duration,
-	volumes bool,
-	limiter *semaphore.Weighted,
-) error {
-	return concurrency.ForEach(ctx, limiter, containers, func(ctx context.Context, ctr containerType.Summary) error {
-		return s.stopAndRemoveContainer(ctx, ctr, service, timeout, volumes)
-	})
-}
-
-func (s *composeService) stopAndRemoveContainer(ctx context.Context, ctr containerType.Summary, service *types.ServiceConfig, timeout *time.Duration, volumes bool) error {
-	eventName := getContainerProgressName(ctr)
-	err := s.stopContainer(ctx, service, ctr, timeout)
-	if errdefs.IsNotFound(err) {
-		s.events.On(progress.Removed(eventName))
-		return nil
+	for _, ctr := range containers.filter(isOrphaned(project)) {
+		state.Orphans = append(state.Orphans, toObservedContainer(ctr))
 	}
-	if err != nil {
-		return err
-	}
-	s.events.On(progress.Removing(eventName))
-	_, err = s.apiClient().ContainerRemove(ctx, ctr.ID, client.ContainerRemoveOptions{
-		Force:         true,
-		RemoveVolumes: volumes,
-	})
-	if err != nil && !errdefs.IsNotFound(err) && !errdefs.IsConflict(err) {
-		s.events.On(progress.Error(eventName, "Error while Removing"))
-		return err
-	}
-	s.events.On(progress.Removed(eventName))
-	return nil
-}
-
-// downService removes one service's containers. A provider service may still
-// own project containers — the relay deployed when it published endpoints —
-// and the plugin only removes the provider's own resource, so the containers
-// go first, mirroring up, which provisions the resource before the relay.
-func (s *composeService) downService(ctx context.Context, project *types.Project, containers Containers, options api.DownOptions, service string, limiter *semaphore.Weighted) error {
-	serv := project.Services[service]
-	serviceContainers := containers.filter(isService(service))
-	if err := s.removeContainers(ctx, serviceContainers, &serv, options.Timeout, options.Volumes, limiter); err != nil {
-		return err
-	}
-	if serv.Provider != nil {
-		return s.runPlugin(ctx, project, serv, "down")
-	}
-	return nil
+	return state
 }
 
 // projectOrFromResources returns the project the command was given, or else the one

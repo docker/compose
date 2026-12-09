@@ -109,6 +109,19 @@ func TestInDependencyReverseDownCommandOrder(t *testing.T) {
 	assert.DeepEqual(t, []string{"test1", "test2", "test3"}, order)
 }
 
+func TestWithDependents(t *testing.T) {
+	project := createTestProject()
+	project.Services["other"] = types.ServiceConfig{Name: "other"}
+	graph, err := NewGraph(project, ServiceStarted)
+	assert.NilError(t, err)
+
+	assert.DeepEqual(t, graph.WithDependents([]string{"test3"}), []string{"test3", "test2", "test1"})
+	assert.DeepEqual(t, graph.WithDependents([]string{"test2"}), []string{"test2", "test1"})
+	assert.DeepEqual(t, graph.WithDependents([]string{"test1", "test2"}), []string{"test1", "test2"})
+	assert.DeepEqual(t, graph.WithDependents([]string{"other", "test2"}), []string{"other", "test2", "test1"})
+	assert.Equal(t, len(graph.WithDependents(nil)), 0)
+}
+
 func TestBuildGraph(t *testing.T) {
 	testCases := []struct {
 		desc             string

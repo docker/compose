@@ -325,19 +325,24 @@ func (exec *planExecutor) execRunPreStop(ctx context.Context, op planning.Operat
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	_, err := exec.compose.runPreStopHooks(ctx, *op.Container, op.Service, exec.listener)
-	return err
+	return exec.compose.runPreStopHooks(ctx, *op.Container, op.Service, exec.listener)
 }
 
 func (exec *planExecutor) execStopContainer(ctx context.Context, op planning.Operation) error {
 	_, err := exec.compose.apiClient().ContainerStop(ctx, op.Container.ID, client.ContainerStopOptions{
 		Timeout: utils.DurationSecondToInt(op.Timeout),
 	})
+	if op.IgnoreGone && errdefs.IsNotFound(err) {
+		return nil
+	}
 	return err
 }
 
 func (exec *planExecutor) execRemoveContainer(ctx context.Context, op planning.Operation) error {
 	_, err := exec.compose.apiClient().ContainerRemove(ctx, op.Container.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: op.RemoveVolumes})
+	if err != nil && op.IgnoreGone && (errdefs.IsNotFound(err) || errdefs.IsConflict(err)) {
+		err = nil
+	}
 	if err != nil {
 		if op.BestEffort {
 			// warn-only removal (stale pre_start hook runner): the container

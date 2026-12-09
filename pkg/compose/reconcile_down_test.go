@@ -1,0 +1,337 @@
+/*
+   Copyright 2020 Docker Compose CLI authors
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
+package compose
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/moby/moby/api/types/container"
+	"gotest.tools/v3/assert"
+
+	"github.com/docker/compose/v5/internal/planning"
+	"github.com/docker/compose/v5/pkg/api"
+)
+
+func downScopeOptions(services ...string) ReconcileOptions {
+	options := defaultReconcileOptions()
+	options.Scope = ScopeDown
+	options.Services = services
+	return options
+}
+
+// orphanContainer is a container of the project that belongs to no service of it.
+func orphanContainer(service string, number int) ObservedContainer {
+	return observedServiceContainer(service, number, container.StateRunning, "hash")
+}
+
+// oneOffContainer is a finished `compose run` container of a service.
+func oneOffContainer(service string) ObservedContainer {
+	oc := observedServiceContainer(service, 1, container.StateExited, "hash")
+	oc.Name = "myproject-" + service + "-run-1"
+	oc.ID = oc.Name + "-id"
+	oc.Summary.ID = oc.ID
+	oc.Summary.Labels[api.OneoffLabel] = "True"
+	return oc
+}
+
+// The containers of a service are removed once those of the services depending
+// on it are gone: the teardown walks the dependencies in reverse, and plans
+// nothing but the containers.
+func TestPlanDown_ReverseDependencyOrder(t *testing.T) {
+	project := &types.Project{
+		Name: "myproject",
+		Services: types.Services{
+			"db":  {Name: "db"},
+			"api": startedDependency("api", "db"),
+			"web": startedDependency("web", "api"),
+		},
+	}
+
+	plan, err := reconcile(t.Context(), project, observedRunning("db", "api", "web"), downScopeOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:web:1, StopContainer, down requested
+[1] -> #2 service:web:1, RemoveContainer, down requested
+[2] -> #3 service:api:1, StopContainer, down requested
+[3] -> #4 service:api:1, RemoveContainer, down requested
+[4] -> #5 service:db:1, StopContainer, down requested
+[5] -> #6 service:db:1, RemoveContainer, down requested
+`)+"\n")
+}
+
+// Every stop and every removal of the teardown accepts a container that is gone
+// already.
+func TestPlanDown_AcceptsContainersThatAreGone(t *testing.T) {
+	project := &types.Project{Name: "myproject", Services: types.Services{"db": {Name: "db"}}}
+	observed := observedRunning("db")
+	observed.Orphans = []ObservedContainer{orphanContainer("old", 1)}
+	options := downScopeOptions()
+	options.RemoveOrphans = true
+
+	plan, err := reconcile(t.Context(), project, observed, options, noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, len(plan.Nodes), 4)
+	for _, node := range plan.Nodes {
+		assert.Assert(t, node.Operation.IgnoreGone, "%s", node.Operation.Type)
+	}
+}
+
+// A down asked for some services tears down those and the services depending on
+// them, and leaves alone the ones they depend on, and the unrelated ones.
+func TestPlanDown_SelectedServicesWithTheirDependents(t *testing.T) {
+	project := &types.Project{
+		Name: "myproject",
+		Services: types.Services{
+			"db":    {Name: "db"},
+			"api":   startedDependency("api", "db"),
+			"web":   startedDependency("web", "api"),
+			"cache": {Name: "cache"},
+		},
+	}
+
+	plan, err := reconcile(t.Context(), project, observedRunning("db", "api", "web", "cache"), downScopeOptions("api"), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:web:1, StopContainer, down requested
+[1] -> #2 service:web:1, RemoveContainer, down requested
+[2] -> #3 service:api:1, StopContainer, down requested
+[3] -> #4 service:api:1, RemoveContainer, down requested
+`)+"\n")
+}
+
+// The order holds across a service that has no container: db still waits for
+// web, that depends on it through api.
+func TestPlanDown_OrderHoldsAcrossAServiceWithoutContainer(t *testing.T) {
+	project := &types.Project{
+		Name: "myproject",
+		Services: types.Services{
+			"db":  {Name: "db"},
+			"api": startedDependency("api", "db"),
+			"web": startedDependency("web", "api"),
+		},
+	}
+
+	plan, err := reconcile(t.Context(), project, observedRunning("db", "web"), downScopeOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:web:1, StopContainer, down requested
+[1] -> #2 service:web:1, RemoveContainer, down requested
+[2] -> #3 service:db:1, StopContainer, down requested
+[3] -> #4 service:db:1, RemoveContainer, down requested
+`)+"\n")
+}
+
+// Every replica is torn down, the ones that already exited too, the pre_stop
+// hooks run first, and what is asked for goes to the removal and to the stop.
+func TestPlanDown_ReplicasHooksTimeoutAndVolumes(t *testing.T) {
+	db := types.ServiceConfig{Name: "db"}
+	db.PreStop = []types.ServiceHook{{Command: types.ShellCommand{"flush"}}}
+	project := &types.Project{Name: "myproject", Services: types.Services{"db": db}}
+	observed := emptyObserved()
+	observed.Containers["db"] = []ObservedContainer{
+		observedServiceContainer("db", 1, container.StateRunning, "hash"),
+		observedServiceContainer("db", 2, container.StateExited, "hash"),
+	}
+	timeout := 7 * time.Second
+	options := downScopeOptions()
+	options.Timeout = &timeout
+	options.RemoveVolumes = true
+
+	plan, err := reconcile(t.Context(), project, observed, options, noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:db:1, RunPreStop, pre_stop hooks
+[1] -> #2 service:db:1, StopContainer, down requested
+[2] -> #3 service:db:1, RemoveContainer, down requested
+[] -> #4 service:db:2, RunPreStop, pre_stop hooks
+[4] -> #5 service:db:2, StopContainer, down requested
+[5] -> #6 service:db:2, RemoveContainer, down requested
+`)+"\n")
+	for _, node := range plan.Nodes {
+		switch node.Operation.Type {
+		case planning.OpStopContainer:
+			assert.Equal(t, *node.Operation.Timeout, timeout)
+		case planning.OpRemoveContainer:
+			assert.Assert(t, node.Operation.RemoveVolumes)
+		}
+	}
+}
+
+// Without -v, the anonymous volumes of the containers stay.
+func TestPlanDown_KeepsVolumesUnlessAsked(t *testing.T) {
+	project := &types.Project{Name: "myproject", Services: types.Services{"db": {Name: "db"}}}
+
+	plan, err := reconcile(t.Context(), project, observedRunning("db"), downScopeOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	for _, node := range plan.Nodes {
+		assert.Assert(t, !node.Operation.RemoveVolumes)
+	}
+}
+
+// The orphans are removed once the services are torn down, without their volumes,
+// and only when they are asked for.
+func TestPlanDown_OrphansComeAfterTheServices(t *testing.T) {
+	project := &types.Project{
+		Name: "myproject",
+		Services: types.Services{
+			"db":  {Name: "db"},
+			"web": startedDependency("web", "db"),
+		},
+	}
+	observed := observedRunning("db", "web")
+	observed.Orphans = []ObservedContainer{orphanContainer("old", 1)}
+	options := downScopeOptions()
+	options.RemoveVolumes = true
+
+	plan, err := reconcile(t.Context(), project, observed, options, noPrompt)
+	assert.NilError(t, err)
+	assert.Equal(t, len(plan.Nodes), 4, "no orphan removed unless asked: %s", plan.String())
+
+	options.RemoveOrphans = true
+	plan, err = reconcile(t.Context(), project, observed, options, noPrompt)
+	assert.NilError(t, err)
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:web:1, StopContainer, down requested
+[1] -> #2 service:web:1, RemoveContainer, down requested
+[2] -> #3 service:db:1, StopContainer, down requested
+[3] -> #4 service:db:1, RemoveContainer, down requested
+[2,4] -> #5 orphan:myproject-old-1, StopContainer, orphaned container
+[5] -> #6 orphan:myproject-old-1, RemoveContainer, orphaned container
+`)+"\n")
+	assert.Assert(t, !plan.Nodes[5].Operation.RemoveVolumes)
+}
+
+// A finished one-off of a service that is torn down is removed with the service,
+// not a second time as an orphan; the one of a service that is left alone is an
+// orphan, whatever the services asked for.
+func TestPlanDown_OneOffsAreRemovedOnce(t *testing.T) {
+	project := &types.Project{
+		Name: "myproject",
+		Services: types.Services{
+			"db":    {Name: "db"},
+			"cache": {Name: "cache"},
+		},
+	}
+	observed := emptyObserved()
+	dbRun, cacheRun := oneOffContainer("db"), oneOffContainer("cache")
+	observed.Containers["db"] = []ObservedContainer{dbRun}
+	observed.Containers["cache"] = []ObservedContainer{cacheRun}
+	observed.Orphans = []ObservedContainer{dbRun, cacheRun}
+	options := downScopeOptions("db")
+	options.RemoveOrphans = true
+
+	plan, err := reconcile(t.Context(), project, observed, options, noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:db:1, StopContainer, down requested
+[1] -> #2 service:db:1, RemoveContainer, down requested
+[2] -> #3 orphan:myproject-cache-run-1, StopContainer, orphaned container
+[3] -> #4 orphan:myproject-cache-run-1, RemoveContainer, orphaned container
+`)+"\n")
+}
+
+// The plugin of a provider service goes down once its containers (the relay it
+// may have deployed) are removed, and after the dependents of the service.
+func TestPlanDown_ProviderGoesDownAfterItsContainersAndDependents(t *testing.T) {
+	database := types.ServiceConfig{Name: "database", Provider: &types.ServiceProviderConfig{Type: "awesomecloud"}}
+	project := &types.Project{
+		Name: "myproject",
+		Services: types.Services{
+			"database": database,
+			"web":      startedDependency("web", "database"),
+		},
+	}
+
+	plan, err := reconcile(t.Context(), project, observedRunning("database", "web"), downScopeOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:web:1, StopContainer, down requested
+[1] -> #2 service:web:1, RemoveContainer, down requested
+[2] -> #3 service:database:1, StopContainer, down requested
+[3] -> #4 service:database:1, RemoveContainer, down requested
+[2,4] -> #5 provider:database, DownProvider, down requested
+`)+"\n")
+}
+
+// The orphans are removed once every service targeted is torn down, the plugin
+// of a provider service included, as the walk of the services that preceded the
+// plan completed before the orphans were looked at.
+func TestPlanDown_OrphansWaitForTheProviderToGoDown(t *testing.T) {
+	database := types.ServiceConfig{Name: "database", Provider: &types.ServiceProviderConfig{Type: "awesomecloud"}}
+	project := &types.Project{
+		Name: "myproject",
+		Services: types.Services{
+			"database": database,
+			"web":      startedDependency("web", "database"),
+		},
+	}
+	observed := observedRunning("database", "web")
+	observed.Orphans = []ObservedContainer{orphanContainer("old", 1)}
+	options := downScopeOptions()
+	options.RemoveOrphans = true
+
+	plan, err := reconcile(t.Context(), project, observed, options, noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:web:1, StopContainer, down requested
+[1] -> #2 service:web:1, RemoveContainer, down requested
+[2] -> #3 service:database:1, StopContainer, down requested
+[3] -> #4 service:database:1, RemoveContainer, down requested
+[2,4] -> #5 provider:database, DownProvider, down requested
+[2,5] -> #6 orphan:myproject-old-1, StopContainer, orphaned container
+[6] -> #7 orphan:myproject-old-1, RemoveContainer, orphaned container
+`)+"\n")
+}
+
+// Without any container, a provider service still goes down.
+func TestPlanDown_ProviderWithoutContainer(t *testing.T) {
+	database := types.ServiceConfig{Name: "database", Provider: &types.ServiceProviderConfig{Type: "awesomecloud"}}
+	project := &types.Project{Name: "myproject", Services: types.Services{"database": database}}
+
+	plan, err := reconcile(t.Context(), project, emptyObserved(), downScopeOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 provider:database, DownProvider, down requested
+`)+"\n")
+}
+
+// The plan of the teardown has no network, no volume, nothing to create or start.
+func TestPlanDown_PlansNothingButTheContainers(t *testing.T) {
+	project := &types.Project{
+		Name:     "myproject",
+		Networks: types.Networks{"default": {Name: "myproject_default"}},
+		Volumes:  types.Volumes{"data": {Name: "myproject_data"}},
+		Services: types.Services{"db": {Name: "db"}},
+	}
+
+	plan, err := reconcile(t.Context(), project, emptyObserved(), downScopeOptions(), noPrompt)
+	assert.NilError(t, err)
+	assert.Assert(t, plan.IsEmpty(), plan.String())
+}
