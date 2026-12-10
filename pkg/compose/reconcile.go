@@ -92,11 +92,11 @@ type ReconcileOptions struct {
 	SkipProviders        bool
 }
 
-// reconciler compares a types.Project (desired state) with an ObservedState
+// reconciler compares a types.Project (desired state) with an observedState
 // (actual state) and produces a Plan — a DAG of atomic operations.
 type reconciler struct {
 	project  *types.Project
-	observed *ObservedState
+	observed *observedState
 	options  ReconcileOptions
 	// prompt interacts with the user to confirm destructive decisions taken
 	// while building the plan. Today its only consumer is reconcileVolumes,
@@ -169,7 +169,7 @@ type reconciler struct {
 	// "container:<old_id>" references.
 	recreatedServices map[string]bool
 
-	// observedContainersByService memoizes ObservedState.containersByService()
+	// observedContainersByService memoizes observedState.containersByService()
 	// (an O(services * containers) build) for expectedConfigHash, which is
 	// called once per service.
 	observedContainersByService map[string]Containers
@@ -178,14 +178,14 @@ type reconciler struct {
 	// compose key from the (possibly multi-valued) observed state — see
 	// resolveObserved. All reconcile logic reads these, never observed.Networks/
 	// observed.Volumes directly, so selection happens exactly once.
-	resolvedNetworks map[string]ObservedNetwork
-	resolvedVolumes  map[string]ObservedVolume
+	resolvedNetworks map[string]observedNetwork
+	resolvedVolumes  map[string]observedVolume
 }
 
 // reconcile is the main entry point: it builds a Plan from desired vs observed state.
 // The prompt function is consulted while planning to confirm destructive
 // decisions (see the reconciler.prompt field).
-func reconcile(ctx context.Context, project *types.Project, observed *ObservedState, options ReconcileOptions, prompt Prompt) (*planning.Plan, error) {
+func reconcile(ctx context.Context, project *types.Project, observed *observedState, options ReconcileOptions, prompt Prompt) (*planning.Plan, error) {
 	r := &reconciler{
 		project:                     project,
 		observed:                    observed,
@@ -256,7 +256,7 @@ func reconcile(ctx context.Context, project *types.Project, observed *ObservedSt
 // removing them could drop data or break unrelated workloads — but the user is
 // warned so they can clean up, and selection stays deterministic across runs.
 func (r *reconciler) resolveObserved() {
-	r.resolvedNetworks = make(map[string]ObservedNetwork, len(r.project.Networks))
+	r.resolvedNetworks = make(map[string]observedNetwork, len(r.project.Networks))
 	for _, key := range slices.Sorted(maps.Keys(r.project.Networks)) {
 		selected, orphans, ok := r.observed.selectNetwork(key, r.project.Networks[key].Name)
 		if !ok {
@@ -268,7 +268,7 @@ func (r *reconciler) resolveObserved() {
 				"it is left untouched — remove it manually if it is no longer needed", o.Name, o.ID, key, selected.Name)
 		}
 	}
-	r.resolvedVolumes = make(map[string]ObservedVolume, len(r.project.Volumes))
+	r.resolvedVolumes = make(map[string]observedVolume, len(r.project.Volumes))
 	for _, key := range slices.Sorted(maps.Keys(r.project.Volumes)) {
 		selected, orphans, ok := r.observed.selectVolume(key, r.project.Volumes[key].Name)
 		if !ok {
@@ -726,8 +726,8 @@ func volumeConsumers(services types.Services, volumeKey string) []string {
 
 // containersForServices returns all observed containers belonging to the given
 // service names.
-func (r *reconciler) containersForServices(services []string) []ObservedContainer {
-	var result []ObservedContainer
+func (r *reconciler) containersForServices(services []string) []observedContainer {
+	var result []observedContainer
 	for _, serviceName := range services {
 		result = append(result, r.observed.Containers[serviceName]...)
 	}
@@ -1037,7 +1037,7 @@ func (r *reconciler) planPreStartHookRunners(service types.ServiceConfig, expect
 	serviceCopy := service
 	deps := slices.Concat(containerNodes, infraDeps)
 	stale := slices.Clone(r.observed.HookContainers[service.Name])
-	slices.SortFunc(stale, func(a, b ObservedContainer) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(stale, func(a, b observedContainer) int { return strings.Compare(a.ID, b.ID) })
 	for i := range stale {
 		node := r.plan.AddNode(planning.Operation{
 			Type:          planning.OpRemoveContainer,
@@ -1084,7 +1084,7 @@ func (r *reconciler) planPreStartHookRunners(service types.ServiceConfig, expect
 // expectedHash and parentRecreated inputs are precomputed once per service by
 // reconcileService — see expectedConfigHash and parentNamespaceRecreated for
 // the rationale (issue #13878).
-func (r *reconciler) mustRecreate(expected types.ServiceConfig, expectedHash string, parentRecreated bool, oc ObservedContainer, policy string) bool {
+func (r *reconciler) mustRecreate(expected types.ServiceConfig, expectedHash string, parentRecreated bool, oc observedContainer, policy string) bool {
 	switch policy {
 	case api.RecreateNever:
 		return false
@@ -1159,7 +1159,7 @@ func serviceHashWithResolvedRefs(service types.ServiceConfig, containers map[str
 // that was created but never started has no network ID yet: its connection to
 // the network of that name can't be told apart from the expected one, and is
 // not a mismatch.
-func (r *reconciler) hasNetworkMismatch(expected types.ServiceConfig, oc ObservedContainer) bool {
+func (r *reconciler) hasNetworkMismatch(expected types.ServiceConfig, oc observedContainer) bool {
 	for _, net := range slices.Sorted(maps.Keys(expected.Networks)) {
 		obs, exists := r.resolvedNetworks[net]
 		if !exists {
@@ -1187,7 +1187,7 @@ func (r *reconciler) hasNetworkMismatch(expected types.ServiceConfig, oc Observe
 }
 
 // hasVolumeMismatch checks if the container is missing any expected volume mounts.
-func (r *reconciler) hasVolumeMismatch(expected types.ServiceConfig, oc ObservedContainer) bool {
+func (r *reconciler) hasVolumeMismatch(expected types.ServiceConfig, oc observedContainer) bool {
 	for _, vol := range expected.Volumes {
 		if vol.Type != string(mmount.TypeVolume) || vol.Source == "" {
 			continue
@@ -1816,7 +1816,7 @@ func (r *reconciler) planServiceRestart(service types.ServiceConfig) error {
 		return err
 	}
 
-	replicas := slices.SortedFunc(slices.Values(r.observed.Containers[service.Name]), func(a, b ObservedContainer) int {
+	replicas := slices.SortedFunc(slices.Values(r.observed.Containers[service.Name]), func(a, b observedContainer) int {
 		return cmp.Compare(a.Number, b.Number)
 	})
 	ends := depNodes
@@ -1838,7 +1838,7 @@ func (r *reconciler) planServiceRestart(service types.ServiceConfig) error {
 // the post_start hooks run silently after it, as they always did. It returns the
 // last node of the chain. A relay has no process for a hook to act on: it is
 // restarted without them.
-func (r *reconciler) planRestartContainer(service types.ServiceConfig, oc *ObservedContainer, deps []*planning.PlanNode) *planning.PlanNode {
+func (r *reconciler) planRestartContainer(service types.ServiceConfig, oc *observedContainer, deps []*planning.PlanNode) *planning.PlanNode {
 	resID := serviceReplicaID(service.Name, oc.Number)
 	group := "restart:" + strings.TrimPrefix(resID, "service:")
 
@@ -1900,7 +1900,7 @@ func (r *reconciler) serviceWithPreStopHooks(ctr *container.Summary) (types.Serv
 
 // planRecreateContainer decomposes container recreation into 4 atomic operations:
 // CreateContainer(tmpName) → StopContainer → RemoveContainer → RenameContainer
-func (r *reconciler) planRecreateContainer(service types.ServiceConfig, oc *ObservedContainer, infraDeps []*planning.PlanNode) *planning.PlanNode {
+func (r *reconciler) planRecreateContainer(service types.ServiceConfig, oc *observedContainer, infraDeps []*planning.PlanNode) *planning.PlanNode {
 	resID := serviceReplicaID(service.Name, oc.Number)
 	group := fmt.Sprintf("recreate:%s:%d", service.Name, oc.Number)
 	tmpName := fmt.Sprintf("%s_%s", oc.ID[:min(12, len(oc.ID))], naming.ContainerName(r.project.Name, service, oc.Number))
@@ -2070,7 +2070,7 @@ func (r *reconciler) infrastructureDeps(service types.ServiceConfig) []*planning
 //
 // mustRecreate is evaluated once per container before sorting to avoid
 // quadratic re-evaluation in the comparator.
-func (r *reconciler) sortContainers(containers []ObservedContainer, service types.ServiceConfig, expectedHash string, parentRecreated bool, policy string) {
+func (r *reconciler) sortContainers(containers []observedContainer, service types.ServiceConfig, expectedHash string, parentRecreated bool, policy string) {
 	obsolete := make(map[string]bool, len(containers))
 	for _, oc := range containers {
 		obsolete[oc.ID] = r.mustRecreate(service, expectedHash, parentRecreated, oc, policy)
@@ -2113,8 +2113,8 @@ func (r *reconciler) reconcileOrphans() {
 func (r *reconciler) observedSummaries(serviceName string) []container.Summary {
 	observedContainers := r.observed.Containers[serviceName]
 	result := make([]container.Summary, len(observedContainers))
-	for i, observedContainer := range observedContainers {
-		result[i] = observedContainer.Summary
+	for i, oc := range observedContainers {
+		result[i] = oc.Summary
 	}
 	return result
 }
