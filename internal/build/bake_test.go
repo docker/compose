@@ -219,7 +219,8 @@ func TestPrepareBakeBuildGrants(t *testing.T) {
 		Secrets: types.Secrets{"token": {File: secretFile}},
 	}
 	s := New(fakeBackend{})
-	bake := s.prepareBakeBuild(project, project.Services, api.BuildOptions{})
+	bake, err := s.prepareBakeBuild(project, project.Services, api.BuildOptions{})
+	assert.NilError(t, err)
 	assert.DeepEqual(t, bake.cfg.Targets["app"].Entitlements, []string{"network.host"})
 	assert.DeepEqual(t, bake.cfg.Targets["app"].Secrets, []string{"id=token,type=file,src=" + secretFile})
 	args := bakeArgs(bake, "metadata.json", api.BuildOptions{})
@@ -259,7 +260,8 @@ func TestPrepareBakeCWDGrants(t *testing.T) {
 				}}}},
 			}
 			s := New(fakeBackend{})
-			bake := s.prepareBakeBuild(project, project.Services, api.BuildOptions{})
+			bake, err := s.prepareBakeBuild(project, project.Services, api.BuildOptions{})
+			assert.NilError(t, err)
 			assert.Equal(t, bake.cfg.Targets["app"].Dockerfile, dockerfile)
 			assert.DeepEqual(t, bake.localPaths, []string{strings.TrimPrefix(tc.context, "cwd://"), tc.want})
 			assert.Assert(t, slices.Contains(bakeArgs(bake, "metadata.json", api.BuildOptions{}), "fs.read="+tc.want))
@@ -347,7 +349,8 @@ func TestPrepareBakeSSHGrants(t *testing.T) {
 				Name: "app", WorkloadSpec: types.WorkloadSpec{Build: &types.BuildConfig{Context: contextPath, SSH: tc.ssh}},
 			}}}
 			s := New(fakeBackend{})
-			bake := s.prepareBakeBuild(project, project.Services, api.BuildOptions{SSHs: tc.cliSSH})
+			bake, err := s.prepareBakeBuild(project, project.Services, api.BuildOptions{SSHs: tc.cliSSH})
+			assert.NilError(t, err)
 			assert.DeepEqual(t, bake.cfg.Targets["app"].SSH, tc.wantSSH)
 			assert.DeepEqual(t, bake.cfg.Targets["app"].Entitlements, []string(nil))
 			want := []string{"bake", "--file", "-", "--progress", "rawjson", "--metadata-file", "metadata.json"}
@@ -429,7 +432,8 @@ func TestPrepareBakeCacheGrants(t *testing.T) {
 		}},
 	}}}
 	s := New(fakeBackend{})
-	bake := s.prepareBakeBuild(project, project.Services, api.BuildOptions{})
+	bake, err := s.prepareBakeBuild(project, project.Services, api.BuildOptions{})
+	assert.NilError(t, err)
 	assert.DeepEqual(t, bakeArgs(bake, "metadata.json", api.BuildOptions{}), []string{
 		"bake", "--file", "-", "--progress", "rawjson", "--metadata-file", "metadata.json",
 		"--allow", "fs.read=/cache/in", "--allow", "fs.write=/cache/out",

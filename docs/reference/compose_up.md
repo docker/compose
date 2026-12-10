@@ -57,6 +57,7 @@ hook runs again. Running `compose down` also removes them.
 | `--no-log-prefix`              | `bool`        |          | Don't print prefix in logs                                                                                                                          |
 | `--no-recreate`                | `bool`        |          | If containers already exist, don't recreate them. Incompatible with --force-recreate.                                                               |
 | `--no-start`                   | `bool`        |          | Don't start the services after creating them                                                                                                        |
+| `--policy`                     | `stringArray` |          | (experimental) Build policy evaluation options (format: "[disabled=true\|false][,strict=true\|false][,log-level=level]")                            |
 | `--pull`                       | `string`      | `policy` | Pull image before running ("always"\|"missing"\|"never")                                                                                            |
 | `--quiet-build`                | `bool`        |          | Suppress the build output                                                                                                                           |
 | `--quiet-pull`                 | `bool`        |          | Pull without printing progress information                                                                                                          |
