@@ -155,6 +155,27 @@ func TestPlanRestart_DependentFollowsTheHooksOfItsDependency(t *testing.T) {
 `)+"\n")
 }
 
+// A service without container is a link of the chain, not its end: what depends
+// on it is still restarted after what it depends on.
+func TestPlanRestart_DependencyChainThroughAServiceWithoutContainer(t *testing.T) {
+	project := &types.Project{
+		Name: "myproject",
+		Services: types.Services{
+			"c": {Name: "c"},
+			"b": dependency("b", types.ServiceConditionStarted, "c"),
+			"a": dependency("a", types.ServiceConditionStarted, "b"),
+		},
+	}
+
+	plan, err := reconcile(t.Context(), project, observedRunning("a", "c"), restartScopeOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:c:1, RestartContainer, restart requested [restart:c:1] {start}
+[1] -> #2 service:a:1, RestartContainer, restart requested [restart:a:1] {start}
+`)+"\n")
+}
+
 // The pre_stop hooks of a dependent run once its dependency is restarted, like
 // the restart itself: they are not a root of the plan.
 func TestPlanRestart_PreStopOfDependentWaitsForItsDependency(t *testing.T) {
