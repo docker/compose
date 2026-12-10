@@ -292,8 +292,10 @@ func declaresOptional(node, wait *planning.PlanNode) bool {
 // (transitively: a start is held through its pre_start, a post_start through
 // its start), that has not succeeded, failed itself being preferred: which of
 // the nodes of a chain reports first must not change what is said. A wait
-// node declares optional (see declaresOptional) holds nothing back: it is not
-// what the node was waiting for, nor is anything only reachable through it.
+// node its dependent declares optional (see declaresOptional) holds nothing back:
+// it is not what that dependent was waiting for, nor is anything only reachable
+// through it. A node that reaches it through a dependency of its own is not held
+// by it either, whatever it declared itself.
 func unmetPrerequisite(node, failed *planning.PlanNode, succeeded func(int) bool) *planning.PlanNode {
 	var first *planning.PlanNode
 	seen := map[int]bool{}
@@ -303,7 +305,10 @@ func unmetPrerequisite(node, failed *planning.PlanNode, succeeded func(int) bool
 			if seen[dep.ID] || succeeded(dep.ID) {
 				continue
 			}
-			if dep.Operation.Type == planning.OpWaitCondition && declaresOptional(node, dep) {
+			// n holds dep, not node: whether the wait holds anything back is what
+			// the service of n declared, a dependent only reaching it through a
+			// dependency that declared it optional is not held by it
+			if dep.Operation.Type == planning.OpWaitCondition && declaresOptional(n, dep) {
 				continue
 			}
 			seen[dep.ID] = true
