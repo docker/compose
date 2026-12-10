@@ -17,7 +17,7 @@ require (
 	github.com/docker/cli v29.10.1+incompatible
 	github.com/docker/cli-docs-tool v0.11.0
 	github.com/docker/go-units v0.5.0
-	github.com/docker/secrets-engine/client v1.1.0
+	github.com/docker/secrets-engine/client v1.1.1
 	github.com/docker/secrets-engine/secrets v1.0.0
 	github.com/eiannone/keyboard v0.0.0-20220611211555-0d226195f203
 	github.com/fsnotify/fsevents v0.2.0
