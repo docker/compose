@@ -1904,6 +1904,53 @@ func TestAbortReasonDoesNotWalkThroughAnOptionalWait(t *testing.T) {
 	assert.Equal(t, exec.abortReason(apiStart, rs, waitCache), `interrupted by the unmet condition "service_healthy" of service "cache"`)
 }
 
+// TestAbortReasonOfADependentOfAnOptionalDependent pins, on the plan of a real
+// reconcile, that the optional wait of a dependency is not what its dependents
+// were held by: a depends on b, which declared the unhealthy db optional, so a
+// never waited for db. A service requiring the wait itself, even through b as
+// well, is still told its condition was not met.
+func TestAbortReasonOfADependentOfAnOptionalDependent(t *testing.T) {
+	healthy := func(required bool) types.DependsOnConfig {
+		return types.DependsOnConfig{"db": {Condition: types.ServiceConditionHealthy, Required: required}}
+	}
+	project := &types.Project{
+		Name: "myproject",
+		Services: types.Services{
+			"db":       {Name: "db"},
+			"needs_db": serviceWithDeps("needs_db", healthy(true)),
+			"b":        serviceWithDeps("b", healthy(false)),
+			"a":        serviceWithDeps("a", types.DependsOnConfig{"b": {Condition: types.ServiceConditionStarted, Required: true}}),
+			"x": serviceWithDeps("x", types.DependsOnConfig{
+				"db": {Condition: types.ServiceConditionHealthy, Required: true},
+				"b":  {Condition: types.ServiceConditionStarted, Required: true},
+			}),
+		},
+	}
+	plan, err := reconcile(t.Context(), project, emptyObserved(), startScopeOptions(ScopeCreateStart), noPrompt)
+	assert.NilError(t, err)
+
+	var wait *planning.PlanNode
+	starts := map[string]*planning.PlanNode{}
+	for _, n := range plan.Nodes {
+		switch n.Operation.Type {
+		case planning.OpWaitCondition:
+			wait = n
+		case planning.OpStartContainer:
+			starts[n.Operation.Service.Name] = n
+		}
+	}
+	assert.Assert(t, wait != nil, "the plan has the shared wait:\n%s", plan)
+
+	exec := &planExecutor{}
+	rs := &runState{groups: exec.buildGroupTracker(plan), succeeded: func(int) bool { return false }}
+	const interrupted = `interrupted by the unmet condition "service_healthy" of service "db"`
+	const notMet = `condition "service_healthy" of service "db" not met`
+	assert.Equal(t, exec.abortReason(starts["needs_db"], rs, wait), notMet)
+	assert.Equal(t, exec.abortReason(starts["b"], rs, wait), interrupted)
+	assert.Equal(t, exec.abortReason(starts["a"], rs, wait), interrupted)
+	assert.Equal(t, exec.abortReason(starts["x"], rs, wait), notMet)
+}
+
 // TestWarnOptionalDependencyOncePerService pins that the failure of an optional
 // dependency is warned about once per service, whatever the number of its
 // nodes, and not at all for a service requiring it.
