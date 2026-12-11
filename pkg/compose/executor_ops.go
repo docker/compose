@@ -425,17 +425,30 @@ func (exec *planExecutor) execCreateHookContainer(ctx context.Context, node *pla
 
 func (exec *planExecutor) execRenameContainer(ctx context.Context, node *planning.PlanNode) error {
 	op := node.Operation
-	if op.CreateNodeID == 0 {
-		return fmt.Errorf("internal: rename node #%d missing CreateNodeID", node.ID)
+	// A rename that follows a create targets the container it created; one
+	// that carries a container targets that existing one.
+	var targetID string
+	switch {
+	case op.CreateNodeID != 0:
+		targetID = exec.pctx.get(op.CreateNodeID).ContainerID
+		if targetID == "" {
+			return fmt.Errorf("internal: rename node #%d: create node #%d returned empty ID", node.ID, op.CreateNodeID)
+		}
+	case op.Container != nil:
+		targetID = op.Container.ID
+	default:
+		return fmt.Errorf("internal: rename node #%d missing CreateNodeID or Container", node.ID)
 	}
-	createdID := exec.pctx.get(op.CreateNodeID).ContainerID
-	if createdID == "" {
-		return fmt.Errorf("internal: rename node #%d: create node #%d returned empty ID", node.ID, op.CreateNodeID)
-	}
-	_, err := exec.compose.apiClient().ContainerRename(ctx, createdID, client.ContainerRenameOptions{
+	_, err := exec.compose.apiClient().ContainerRename(ctx, targetID, client.ContainerRenameOptions{
 		NewName: op.Name,
 	})
 	if err != nil {
+		if op.BestEffort && errdefs.IsConflict(err) {
+			// the name is held by another container: this one stays under its
+			// own, the plan carries on
+			logrus.Warnf("failed to rename %s to %s: %v", op.ResourceID, op.Name, err)
+			return nil
+		}
 		return err
 	}
 	// Update the create node's own result in place rather than publishing a
@@ -446,7 +459,9 @@ func (exec *planExecutor) execRenameContainer(ctx context.Context, node *plannin
 	// replica's container ever renamed". The ID is unchanged by a rename;
 	// only the name this node is renaming-TO replaces the create's own
 	// temporary one.
-	exec.pctx.set(op.CreateNodeID, operationResult{ContainerID: createdID, ContainerName: op.Name})
+	if op.CreateNodeID != 0 {
+		exec.pctx.set(op.CreateNodeID, operationResult{ContainerID: targetID, ContainerName: op.Name})
+	}
 
 	// execCreateContainer published this container into the live view under
 	// its temporary name (the only name it had at that point); refresh it in
@@ -457,7 +472,7 @@ func (exec *planExecutor) execRenameContainer(ctx context.Context, node *plannin
 		exec.containersMu.Lock()
 		found := false
 		for i, ctr := range exec.containersByService[op.Service.Name] {
-			if ctr.ID == createdID {
+			if ctr.ID == targetID {
 				exec.containersByService[op.Service.Name][i].Names = []string{"/" + op.Name}
 				found = true
 				break
@@ -470,7 +485,7 @@ func (exec *planExecutor) execRenameContainer(ctx context.Context, node *plannin
 			// skipped, so a future regression that breaks that invariant is
 			// at least visible instead of just quietly serving the
 			// temporary name downstream again.
-			logrus.Warnf("execRenameContainer: container %s not found in live view for service %s; dependents may see the stale temporary name", createdID, op.Service.Name)
+			logrus.Warnf("execRenameContainer: container %s not found in live view for service %s; dependents may see the stale temporary name", targetID, op.Service.Name)
 		}
 	}
 	return nil

@@ -401,6 +401,7 @@ func (s *Scenario) run(action Action, cmd icmd.Cmd) *icmd.Result {
 		}
 		return poll.Continue("waiting for %q in the output", action.signalOn)
 	}, poll.WithDelay(20*time.Millisecond), poll.WithTimeout(action.timeout))
+	time.Sleep(action.signalDelay)
 	_ = res.Cmd.Process.Signal(action.signal)
 	return icmd.WaitOnCmd(action.timeout, res)
 }
@@ -665,8 +666,9 @@ type Action struct {
 	timeout time.Duration
 	noFile  bool
 
-	signal   os.Signal
-	signalOn string
+	signal      os.Signal
+	signalOn    string
+	signalDelay time.Duration
 }
 
 // ComposeCmd runs `docker compose <args>` against the scenario's compose
@@ -733,6 +735,15 @@ func (a Action) Within(timeout time.Duration) Action {
 func (a Action) SignaledOnOutput(sig os.Signal, text string) Action {
 	a.signal = sig
 	a.signalOn = text
+	return a
+}
+
+// SignalAfter delays the signal of SignaledOnOutput by d once the text appeared,
+// for an output that comes before the operation to interrupt: the progress of a
+// recreate says it started when it creates the replacement, not when it stops
+// the old container.
+func (a Action) SignalAfter(d time.Duration) Action {
+	a.signalDelay = d
 	return a
 }
 
