@@ -41,6 +41,18 @@ import (
 // ServiceConditionRunningOrHealthy is a service condition on status running or healthy
 const ServiceConditionRunningOrHealthy = "running_or_healthy"
 
+// dependencyPollMin and dependencyPollMax bound the backoff between two checks
+// of a dependency's condition.
+const (
+	dependencyPollMin = 100 * time.Millisecond
+	dependencyPollMax = 500 * time.Millisecond
+)
+
+// nextPollDelay doubles the delay between two checks, up to dependencyPollMax.
+func nextPollDelay(d time.Duration) time.Duration {
+	return min(2*d, dependencyPollMax)
+}
+
 func (s *composeService) waitDependencies(ctx context.Context, project *types.Project, dependant string, dependencies types.DependsOnConfig, containers Containers) error {
 	origCtx := ctx
 	eg, ctx := errgroup.WithContext(ctx)
@@ -99,18 +111,24 @@ func (s *composeService) waitDependency(ctx, origCtx context.Context, dependant,
 // over because the dependency is ready (or an optional one was given up on),
 // as opposed to a plain cancellation of ctx, which ends it silently.
 func (s *composeService) waitDependencyReached(ctx, origCtx context.Context, dependant, dep string, config types.ServiceDependency, waitingFor Containers) (bool, error) {
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
 	// running_or_healthy accepts a running container without a healthcheck:
 	// checked right after it starts, one that exits at once would pass.
+	// Its first check waits the full dependencyPollMax; the following ones back off.
 	checkOnEntry := config.Condition == types.ServiceConditionHealthy || config.Condition == types.ServiceConditionCompletedSuccessfully
+	timer := time.NewTimer(dependencyPollMax)
+	defer timer.Stop()
+	delay := dependencyPollMin
 	for first := true; ; first = false {
 		// a tick and the end of ctx can be ready together, and select would
 		// then pick either: ctx wins, so that a canceled wait is never run
 		// through one more check
 		if !first || !checkOnEntry {
+			if !first {
+				timer.Reset(delay)
+				delay = nextPollDelay(delay)
+			}
 			select {
-			case <-ticker.C:
+			case <-timer.C:
 			case <-ctx.Done():
 			}
 		}

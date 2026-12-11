@@ -1149,3 +1149,52 @@ func TestWaitDependencyEndOfContextWinsOverATick(t *testing.T) {
 		})
 	}
 }
+
+// TestNextPollDelay locks the growth of the delay between two checks: it
+// doubles, and stops at dependencyPollMax.
+func TestNextPollDelay(t *testing.T) {
+	for delay, want := range map[time.Duration]time.Duration{
+		dependencyPollMin:      200 * time.Millisecond,
+		200 * time.Millisecond: 400 * time.Millisecond,
+		400 * time.Millisecond: dependencyPollMax,
+		dependencyPollMax:      dependencyPollMax,
+	} {
+		assert.Equal(t, nextPollDelay(delay), want, "after %s", delay)
+	}
+}
+
+// TestWaitDependencyPollBackoff locks when a dependency that stays pending is
+// checked: the delay between two checks backs off from dependencyPollMin to
+// dependencyPollMax. running_or_healthy's first check still waits the full
+// dependencyPollMax (see waitDependencyReached). Fake time makes the instants exact.
+func TestWaitDependencyPollBackoff(t *testing.T) {
+	waitingFor := Containers{{ID: "db-id", Names: []string{"/test-db-1"}, Labels: map[string]string{api.ServiceLabel: "db"}}}
+	ms := func(n time.Duration) time.Duration { return n * time.Millisecond }
+	for condition, want := range map[string][]time.Duration{
+		types.ServiceConditionHealthy:    {0, ms(100), ms(300), ms(700), ms(1200), ms(1700)},
+		ServiceConditionRunningOrHealthy: {ms(500), ms(600), ms(800), ms(1200), ms(1700), ms(2200)},
+	} {
+		t.Run(condition, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				svc, apiClient, _ := newStartPhaseTestService(t)
+				healthcheck := &container.HealthConfig{Test: []string{"CMD", "true"}}
+				start := time.Now()
+				var checks []time.Duration
+				apiClient.EXPECT().ContainerInspect(gomock.Any(), "db-id", gomock.Any()).Times(len(want)).
+					DoAndReturn(func(context.Context, string, client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
+						checks = append(checks, time.Since(start))
+						status := container.Starting
+						if len(checks) == len(want) {
+							status = container.Healthy
+						}
+						return inspectResultOf("db-id", "test-db-1", container.StateRunning, 0, &container.Health{Status: status}, healthcheck), nil
+					})
+				dependency := types.ServiceDependency{Condition: condition, Required: true}
+				reached, err := svc.waitDependencyReached(t.Context(), t.Context(), "web", "db", dependency, waitingFor)
+				assert.NilError(t, err)
+				assert.Assert(t, reached)
+				assert.DeepEqual(t, checks, want)
+			})
+		})
+	}
+}
