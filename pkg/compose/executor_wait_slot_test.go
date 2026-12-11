@@ -47,6 +47,7 @@ import (
 // start return.
 func TestExecutePlanWaitNodesHoldNoConcurrencySlot(t *testing.T) {
 	svc, apiClient := newTestService(t)
+	expectEngineAPIVersion(apiClient, "1.44") // the executor asks for it before a start (see lockStart)
 	svc.maxConcurrency = 1
 
 	const (

@@ -66,6 +66,13 @@ func (r *recordingEvents) On(events ...api.Resource) {
 
 func newStartPhaseTestService(t *testing.T) (*composeService, *mocks.MockAPIClient, *recordingEvents) {
 	t.Helper()
+	return newStartPhaseTestServiceAt(t, "1.44")
+}
+
+// newStartPhaseTestServiceAt is newStartPhaseTestService on an engine whose
+// negotiated API version is apiVersion.
+func newStartPhaseTestServiceAt(t *testing.T, apiVersion string) (*composeService, *mocks.MockAPIClient, *recordingEvents) {
+	t.Helper()
 	mockCtrl := gomock.NewController(t)
 	cli := mocks.NewMockCli(mockCtrl)
 	apiClient := mocks.NewMockAPIClient(mockCtrl)
@@ -73,8 +80,8 @@ func newStartPhaseTestService(t *testing.T) (*composeService, *mocks.MockAPIClie
 	cli.EXPECT().ConfigFile().Return(&configfile.ConfigFile{}).AnyTimes()
 	apiClient.EXPECT().DaemonHost().Return("unix:///var/run/docker.sock").AnyTimes()
 	apiClient.EXPECT().Ping(gomock.Any(), client.PingOptions{NegotiateAPIVersion: true}).
-		Return(client.PingResult{APIVersion: "1.44"}, nil).AnyTimes()
-	apiClient.EXPECT().ClientVersion().Return("1.44").AnyTimes()
+		Return(client.PingResult{APIVersion: apiVersion}, nil).AnyTimes()
+	apiClient.EXPECT().ClientVersion().Return(apiVersion).AnyTimes()
 
 	recorder := newRecordingEvents()
 	svcAny, err := NewComposeService(cli, WithEventProcessor(recorder))
@@ -403,6 +410,7 @@ func TestExecutePlanOptionalWaitTimeoutIsToleratedWithoutInheritedDeadline(t *te
 // ContainerStart call shows exactly when the Start phase began.
 func TestExecutePlanCreatePhaseIsABarrierBeforeStartPhase(t *testing.T) {
 	svc, apiClient := newTestService(t)
+	expectEngineAPIVersion(apiClient, "1.44") // the executor asks for it before a start (see lockStart)
 
 	var createDone atomic.Bool
 	nw := types.NetworkConfig{Name: "test_default"}
@@ -1745,8 +1753,7 @@ func startTestSummary(service string) container.Summary {
 
 // concurrentFailure runs the creation of two networks, which do not depend on
 // each other, to the point where both are in flight; fail then tells how each
-// one ends. (Container starts cannot stand for them: they are serialized, see
-// startMx.)
+// one ends.
 func concurrentFailure(t *testing.T, fail func(ctx context.Context, network string) error) (*recordingEvents, error) {
 	t.Helper()
 	svc, apiClient, recorder := newStartPhaseTestService(t)
@@ -1935,6 +1942,7 @@ func TestGroupTrackerNothingStartsAfterTheFinalEvent(t *testing.T) {
 // phases share is exercised across the gap.
 func TestPlanRunDrivesPhasesSeparately(t *testing.T) {
 	svc, apiClient := newTestService(t)
+	expectEngineAPIVersion(apiClient, "1.44") // the executor asks for it before a start (see lockStart)
 
 	var networkCreated, started atomic.Bool
 	nw := types.NetworkConfig{Name: "test_default"}
@@ -2072,6 +2080,7 @@ func TestPlanRunRefusesAnIllegalPhaseSequence(t *testing.T) {
 	// NetworkCreate and ContainerStart calls the sequence under test makes.
 	newRun := func(t *testing.T, createErr error, creates, starts int) *planRun {
 		svc, apiClient := newTestService(t)
+		expectEngineAPIVersion(apiClient, "1.44") // the executor asks for it before a start (see lockStart)
 		nw := types.NetworkConfig{Name: "test_default"}
 		if creates > 0 {
 			result := client.NetworkCreateResult{ID: "net-id"}
@@ -2149,48 +2158,123 @@ func TestPlanRunOfAnEmptyOrSinglePhasePlan(t *testing.T) {
 	})
 }
 
-// TestExecutePlanStartHoldsTheStartMutex pins that every ContainerStart the
-// plan issues goes through a call site holding startMx, the bare start of a
-// paused or dead container as much as the start of a service container, which
-// also injects its secrets and configs. startMx is a workaround for a flaw of
-// engine 28.0 to 28.2 (see its doc comment), kept until Engine 28.x is out of
-// support: the mutex is probed from inside ContainerStart, where it must be
-// held, so that dropping it from either path is a decision, not an accident.
-// The test is not parallel, so no other test holds startMx while it runs.
-func TestExecutePlanStartHoldsTheStartMutex(t *testing.T) {
-	tests := []struct {
-		name    string
-		service *types.ServiceConfig
-	}{
-		{name: "a bare start of a paused or dead container"},
-		{name: "the start of a service container", service: &types.ServiceConfig{Name: "web"}},
+// startKinds are the two ways the plan starts a container: the bare start of a
+// paused or dead container, and the start of a service container, which also
+// injects its secrets and configs.
+var startKinds = []struct {
+	name        string
+	withService bool
+}{
+	{name: "a bare start of a paused or dead container"},
+	{name: "the start of a service container", withService: true},
+}
+
+// startNode adds to plan the start of the container of service name.
+func startNode(plan *planning.Plan, name string, withService bool) container.Summary {
+	ctr := startTestSummary(name)
+	op := planning.Operation{
+		Type:       planning.OpStartContainer,
+		ResourceID: "service:" + name + ":1",
+		Cause:      "start",
+		Container:  &ctr,
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			svc, apiClient, _ := newStartPhaseTestService(t)
-			ctr := container.Summary{ID: "web-id", Names: []string{"/test-web-1"}}
-			apiClient.EXPECT().ContainerStart(gomock.Any(), "web-id", gomock.Any()).
-				DoAndReturn(func(context.Context, string, client.ContainerStartOptions) (client.ContainerStartResult, error) {
-					if startMx.TryLock() {
-						startMx.Unlock()
-						t.Error("ContainerStart was called without holding startMx")
-					}
-					return client.ContainerStartResult{}, nil
-				})
+	if withService {
+		op.Service = &types.ServiceConfig{Name: name}
+	}
+	plan.AddNode(op, "")
+	return ctr
+}
 
-			plan := &planning.Plan{}
-			plan.AddNode(planning.Operation{
-				Type:       planning.OpStartContainer,
-				ResourceID: "service:web:1",
-				Cause:      "start",
-				Service:    tt.service,
-				Container:  &ctr,
-			}, "")
+// TestExecutePlanStartHoldsTheStartMutexOnOldEngines pins that every
+// ContainerStart the plan issues on an engine older than 28.3 (API 1.51) goes
+// through a call site holding startMx, the bare start of a paused or dead
+// container as much as the start of a service container: startMx is a workaround
+// for a flaw of the port allocator of engine 28.0 to 28.2 (see its doc comment).
+// The mutex is probed from inside ContainerStart, where it must be held, so that
+// dropping it from either path is a decision, not an accident. The test is not
+// parallel, so no other test holds startMx while it runs.
+func TestExecutePlanStartHoldsTheStartMutexOnOldEngines(t *testing.T) {
+	for _, apiVersion := range []string{"1.44", "1.48", "1.50"} {
+		for _, kind := range startKinds {
+			t.Run(apiVersion+"/"+kind.name, func(t *testing.T) {
+				svc, apiClient, _ := newStartPhaseTestServiceAt(t, apiVersion)
+				plan := &planning.Plan{}
+				ctr := startNode(plan, "web", kind.withService)
+				apiClient.EXPECT().ContainerStart(gomock.Any(), ctr.ID, gomock.Any()).
+					DoAndReturn(func(context.Context, string, client.ContainerStartOptions) (client.ContainerStartResult, error) {
+						if startMx.TryLock() {
+							startMx.Unlock()
+							t.Error("ContainerStart was called without holding startMx")
+						}
+						return client.ContainerStartResult{}, nil
+					})
 
-			project := &types.Project{Name: "test", Services: types.Services{"web": {Name: "web"}}}
-			exec := svc.newPlanExecutor(project, emptyObservedState("test"))
-			assert.NilError(t, exec.run(t.Context(), plan))
-		})
+				project := &types.Project{Name: "test", Services: types.Services{"web": {Name: "web"}}}
+				exec := svc.newPlanExecutor(project, emptyObservedState("test"))
+				assert.NilError(t, exec.run(t.Context(), plan))
+			})
+		}
+	}
+}
+
+// startsTogether returns the ContainerStart of a test engine on which n starts
+// have to be in flight together: each one waits for the others to have begun
+// before it returns, and fails the test if they never all do. It also checks
+// that startMx is not held.
+func startsTogether(t *testing.T, n int) func(context.Context, string, client.ContainerStartOptions) (client.ContainerStartResult, error) {
+	begun := make(chan struct{}, n)
+	release := make(chan struct{})
+	// release the starts once every one of them has begun
+	go func() {
+		for range n {
+			select {
+			case <-begun:
+			case <-t.Context().Done():
+				return
+			}
+		}
+		close(release)
+	}()
+	return func(context.Context, string, client.ContainerStartOptions) (client.ContainerStartResult, error) {
+		if startMx.TryLock() {
+			startMx.Unlock()
+		} else {
+			t.Error("ContainerStart was called holding startMx")
+		}
+		begun <- struct{}{}
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+			t.Error("the starts were never all in flight together: they are serialized")
+		}
+		return client.ContainerStartResult{}, nil
+	}
+}
+
+// TestExecutePlanStartsIndependentContainersConcurrentlyOnNewEngines pins that,
+// on engine 28.3 or later (API 1.51), the starts of containers nothing orders in
+// the plan are in flight together: a lock around the engine call would leave all
+// but one of them unreached.
+func TestExecutePlanStartsIndependentContainersConcurrentlyOnNewEngines(t *testing.T) {
+	for _, apiVersion := range []string{"1.51", "1.56"} {
+		for _, kind := range startKinds {
+			t.Run(apiVersion+"/"+kind.name, func(t *testing.T) {
+				svc, apiClient, _ := newStartPhaseTestServiceAt(t, apiVersion)
+
+				names := []string{"a", "b", "c"}
+				start := startsTogether(t, len(names))
+				plan := &planning.Plan{}
+				project := &types.Project{Name: "test", Services: types.Services{}}
+				for _, name := range names {
+					ctr := startNode(plan, name, kind.withService)
+					project.Services[name] = types.ServiceConfig{Name: name}
+					apiClient.EXPECT().ContainerStart(gomock.Any(), ctr.ID, gomock.Any()).DoAndReturn(start)
+				}
+
+				exec := svc.newPlanExecutor(project, emptyObservedState("test"))
+				assert.NilError(t, exec.run(t.Context(), plan))
+			})
+		}
 	}
 }
 
