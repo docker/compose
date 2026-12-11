@@ -155,8 +155,8 @@ func (exec *planExecutor) execCreateContainer(ctx context.Context, node *plannin
 // OpRenameContainer already uses).
 func (exec *planExecutor) execStartContainer(ctx context.Context, op planning.Operation) error {
 	if op.Service == nil {
-		startMx.Lock()
-		defer startMx.Unlock()
+		unlock := exec.compose.lockStart(ctx)
+		defer unlock()
 		_, err := exec.compose.apiClient().ContainerStart(ctx, op.Container.ID, client.ContainerStartOptions{})
 		return err
 	}
@@ -183,8 +183,8 @@ func (exec *planExecutor) execStartContainer(ctx context.Context, op planning.Op
 		return err
 	}
 
-	startMx.Lock()
-	defer startMx.Unlock()
+	unlock := exec.compose.lockStart(ctx)
+	defer unlock()
 	_, err = exec.compose.apiClient().ContainerStart(ctx, id, client.ContainerStartOptions{})
 	return err
 }

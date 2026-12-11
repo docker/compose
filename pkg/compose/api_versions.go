@@ -51,6 +51,17 @@ const (
 	//  - ImageList didn't support platform filtering
 	apiVersion149 = "1.49"
 
+	// apiVersion151 represents Docker Engine API version 1.51 (Engine v28.3).
+	//
+	// New features in this version:
+	//  - The port allocator no longer gives the same host port twice to a
+	//    container publishing several random ports on different addresses
+	//    (moby/moby#50054)
+	//
+	// Before this version:
+	//  - Compose serializes the container starts of a plan, see lockStart
+	apiVersion151 = "1.51"
+
 	// apiVersion156 represents Docker Engine API version 1.56 (Engine v29.8).
 	//
 	// New features in this version:
