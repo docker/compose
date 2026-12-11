@@ -207,14 +207,16 @@ func (s *composeService) createContainer(ctx context.Context, project *types.Pro
 }
 
 // startMx serializes the plan executor's ContainerStart calls across the whole
-// process. It was added by docker/compose#12851 as a workaround for
-// docker/compose#12846, which was not a race between container starts but a
+// process, on the engines that need it (see lockStart). It was added by
+// docker/compose#12851 as a workaround for docker/compose#12846, which was not a race between container starts but a
 // flaw of the daemon's port allocator: with Engine 28.0 to 28.2, a container
 // with several random published ports, one on 0.0.0.0 and one on a specific
 // address, could be given the same host port twice. That flaw is fixed since
-// Engine 28.3.0 (moby/moby#50054). A lock around ContainerStart only orders
-// the starts, so it was unlikely to help against that flaw, and no other
-// reason to keep the mutex is known.
+// Engine 28.3.0 (API 1.51, moby/moby#50054). A lock around ContainerStart only
+// orders the starts, so it was unlikely to help against that flaw, and no other
+// reason to keep the mutex is known: it is only taken on the engines older than
+// 28.3, so that on a newer one the starts of independent services run
+// concurrently.
 //
 // It is not what starts the replicas of a service one after the other, which
 // docker/compose#8530 (a port range shared by the replicas) required and
@@ -226,8 +228,8 @@ func (s *composeService) createContainer(ctx context.Context, project *types.Pro
 // included): restart, run, the deployment of the relay and the hook runners
 // start their containers without it.
 //
-// TODO: remove startMx, and the locking around it, once Engine 28.x is out of
-// support.
+// TODO: remove startMx, lockStart and their callers once Engine 28.0 to 28.2 is
+// no longer supported.
 //
 // While it exists, it deliberately stays a package-level variable rather than
 // a composeService field: what it serializes is a call to the daemon, not
@@ -235,6 +237,20 @@ func (s *composeService) createContainer(ctx context.Context, project *types.Pro
 // the same daemon must still exclude each other. A per-instance lock would
 // silently stop serializing the starts of two instances.
 var startMx sync.Mutex
+
+// lockStart serializes a ContainerStart of the plan executor on the engines
+// whose port allocator needs it (see startMx), and returns the function that
+// ends it. On Engine 28.3 and later (API 1.51) it does nothing. The negotiated
+// API version is the one RuntimeAPIVersion memoizes, which `up` has already
+// asked for to create the containers, so no request is added there; a version
+// that cannot be told keeps the lock, which is what every engine had.
+func (s *composeService) lockStart(ctx context.Context) (unlock func()) {
+	if version, err := s.RuntimeAPIVersion(ctx); err == nil && !versions.LessThan(version, apiVersion151) {
+		return func() {}
+	}
+	startMx.Lock()
+	return startMx.Unlock
+}
 
 func (s *composeService) createMobyContainer(ctx context.Context, project *types.Project, service types.ServiceConfig,
 	name string, number int, inherit *container.Summary, options createOptions,
