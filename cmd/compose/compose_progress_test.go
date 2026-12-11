@@ -19,9 +19,13 @@
 package compose
 
 import (
+	"bytes"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/creack/pty"
 	"github.com/docker/cli/cli/streams"
@@ -30,6 +34,7 @@ import (
 	"gotest.tools/v3/assert"
 
 	"github.com/docker/compose/v5/cmd/display"
+	"github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/compose/v5/pkg/mocks"
 )
 
@@ -207,7 +212,7 @@ func TestSelectEventProcessor_ExplicitMode(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			saveGlobalState(t)
-			// Explicit modes don't probe IsTerminal; pipes are fine for both.
+			// Explicit modes can render to pipes as well as terminals.
 			cli := newMockCli(t, newStream(t, false), newStream(t, false))
 
 			ep, err := selectEventProcessor(cli, tc.progress, tc.ansi, false)
@@ -220,6 +225,47 @@ func TestSelectEventProcessor_ExplicitMode(t *testing.T) {
 			assert.Equal(t, fmt.Sprintf("%T", ep), tc.wantType)
 			// the global must hold the mode actually rendered, never ModeAuto
 			assert.Equal(t, display.Mode, tc.wantMode)
+		})
+	}
+}
+
+func TestSelectEventProcessor_OSCProgress(t *testing.T) {
+	tests := []struct {
+		name     string
+		progress string
+		errIsTTY bool
+		optOut   string
+		wantOSC  bool
+	}{
+		{name: "auto on a terminal", progress: display.ModeAuto, errIsTTY: true, wantOSC: true},
+		{name: "forced TTY on a terminal", progress: display.ModeTTY, errIsTTY: true, wantOSC: true},
+		{name: "auto with redirected stderr", progress: display.ModeAuto},
+		{name: "forced TTY with redirected stderr", progress: display.ModeTTY},
+		{name: "opt out", progress: display.ModeTTY, errIsTTY: true, optOut: "1"},
+		{name: "plain", progress: display.ModePlain, errIsTTY: true},
+		{name: "json", progress: display.ModeJSON, errIsTTY: true},
+		{name: "quiet", progress: display.ModeQuiet, errIsTTY: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(ComposeNoOSCProgress, tc.optOut)
+			saveGlobalState(t)
+			synctest.Test(t, func(t *testing.T) {
+				var stderr bytes.Buffer
+				errStream := streams.NewOut(&stderr)
+				errStream.SetIsTerminal(tc.errIsTTY)
+				cli := newMockCli(t, streams.NewOut(&bytes.Buffer{}), errStream)
+				ep, err := selectEventProcessor(cli, tc.progress, "auto", false)
+				assert.NilError(t, err)
+
+				ep.Start(t.Context(), "pull")
+				ep.On(api.Resource{ID: "image", Text: "Pulling", Status: api.Working})
+				time.Sleep(200 * time.Millisecond)
+				synctest.Wait()
+				ep.Done("pull", true)
+
+				assert.Equal(t, strings.Contains(stderr.String(), "\x1b]7501;"), tc.wantOSC)
+			})
 		})
 	}
 }

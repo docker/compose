@@ -72,6 +72,8 @@ const (
 	ComposeMenu = "COMPOSE_MENU"
 	// ComposeProgress defines type of progress output, if --progress isn't used
 	ComposeProgress = "COMPOSE_PROGRESS"
+	// ComposeNoOSCProgress disables OSC terminal progress reports when set to a truthy value.
+	ComposeNoOSCProgress = "COMPOSE_NO_OSC_PROGRESS"
 )
 
 // removeOrphansFromEnv resolves the effective --remove-orphans value for a
@@ -856,7 +858,7 @@ func selectEventProcessor(dockerCli command.Cli, progress, ansi string, detached
 			return display.Plain(dockerCli.Err()), nil
 		case dockerCli.Err().IsTerminal():
 			display.Mode = display.ModeTTY
-			return display.Full(dockerCli.Err(), stdinfo(dockerCli), detached), nil
+			return ttyEventProcessor(dockerCli, detached), nil
 		default:
 			display.Mode = display.ModePlain
 			return display.Plain(dockerCli.Err()), nil
@@ -866,7 +868,7 @@ func selectEventProcessor(dockerCli command.Cli, progress, ansi string, detached
 			return nil, errors.New("can't use --progress tty while ANSI support is disabled")
 		}
 		display.Mode = display.ModeTTY
-		return display.Full(dockerCli.Err(), stdinfo(dockerCli), detached), nil
+		return ttyEventProcessor(dockerCli, detached), nil
 	case display.ModePlain:
 		if ansi == "always" {
 			return nil, errors.New("can't use --progress plain while ANSI support is forced")
@@ -883,6 +885,12 @@ func selectEventProcessor(dockerCli command.Cli, progress, ansi string, detached
 	default:
 		return nil, fmt.Errorf("unsupported --progress value %q", progress)
 	}
+}
+
+func ttyEventProcessor(dockerCli command.Cli, detached bool) api.EventProcessor {
+	stderr := dockerCli.Err()
+	oscProgress := stderr.IsTerminal() && !utils.StringToBool(os.Getenv(ComposeNoOSCProgress))
+	return display.Full(stderr, stdinfo(dockerCli), detached, display.WithOSCProgress(oscProgress))
 }
 
 // setEnvWithDotEnv completes the process environment with the COMPOSE_*

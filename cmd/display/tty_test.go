@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -179,6 +180,40 @@ func TestTerm_DoneReturnsAfterContextCancel(t *testing.T) {
 func TestTerm_DoneBeforeStartDoesNotPanic(t *testing.T) {
 	w, _, _ := newTermWriter(80, 24)
 	w.Done("op", false)
+}
+
+func TestTerm_OSCProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, buf, _ := newTermWriter(80, 24)
+		WithOSCProgress(true)(w)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		w.Start(ctx, "pull")
+		time.Sleep(2 * tickInterval)
+		synctest.Wait()
+		assert.Equal(t, buf.Len(), 0)
+
+		w.On(
+			api.Resource{ID: "image", Text: "Pulling", Status: api.Working},
+			api.Resource{ID: "layer", ParentID: "image", Text: "Pulled", Status: api.Done},
+		)
+		time.Sleep(2 * tickInterval)
+		synctest.Wait()
+		const working50 = "\x1b]7501;state=working:id=docker-compose:app=docker-compose:progress=50\x1b\\"
+		assert.Equal(t, strings.Count(buf.String(), working50), 1)
+
+		w.On(api.Resource{ID: "image", Text: "Pulled", Status: api.Done})
+		time.Sleep(2 * tickInterval)
+		synctest.Wait()
+		const working100 = "\x1b]7501;state=working:id=docker-compose:app=docker-compose:progress=100\x1b\\"
+		assert.Equal(t, strings.Count(buf.String(), working100), 1)
+
+		cancel()
+		w.Done("pull", false)
+		const clearRecord = "\x1b]7501;state=clear:id=docker-compose\x1b\\"
+		assert.Assert(t, strings.HasSuffix(buf.String(), clearRecord))
+		assert.Equal(t, strings.Count(buf.String(), "\x1b]7501;"), 3)
+	})
 }
 
 // Once Done returns, nothing repaints anymore: the refresh goroutine must
