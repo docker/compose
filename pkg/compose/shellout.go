@@ -25,6 +25,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/docker/cli/cli-plugins/metadata"
 	"github.com/docker/cli/cli/command"
+	"github.com/docker/cli/cli/config"
 	"github.com/docker/cli/cli/flags"
 	"github.com/moby/moby/client"
 	"go.opentelemetry.io/otel"
@@ -54,17 +55,22 @@ func (s *composeService) propagateDockerEndpoint() ([]string, func(), error) {
 	cleanup := func() {}
 	env := types.Mapping{}
 
-	env[command.EnvOverrideContext] = s.dockerCli.CurrentContext()
+	currentContext := s.dockerCli.CurrentContext()
+	env[command.EnvOverrideContext] = currentContext
 	env["USER_AGENT"] = "compose/" + internal.Version
 
-	// The child resolves a named context itself; DOCKER_HOST would take
-	// precedence and lose per-context state such as the selected buildx builder.
-	// Blank the overrides it inherits: like the parent, it then ignores them.
-	if s.dockerCli.CurrentContext() != command.DefaultContextName {
+	// The child resolves a named context itself. An inherited DOCKER_HOST would
+	// win over DOCKER_CONTEXT and select the default context, losing per-context
+	// state such as the selected buildx builder. The TLS variables only apply to
+	// the default context; they are blanked too, so the child sees no override.
+	if currentContext != command.DefaultContextName {
 		env[client.EnvOverrideHost] = ""
 		env[client.EnvOverrideCertPath] = ""
 		env[client.EnvTLSVerify] = ""
 		env[flags.EnvEnableTLS] = ""
+		// --config is applied in process only: hand the directory down so the
+		// child finds the context by name in the same store.
+		env[config.EnvOverrideConfigDir] = config.Dir()
 		return env.Values(), cleanup, nil
 	}
 
