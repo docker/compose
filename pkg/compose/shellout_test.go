@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/docker/cli/cli/config"
 	clicontext "github.com/docker/cli/cli/context"
 	"github.com/docker/cli/cli/context/docker"
 	"github.com/docker/cli/cli/flags"
@@ -79,6 +80,10 @@ func TestPropagateDockerEndpoint(t *testing.T) {
 			t.Setenv("DOCKER_CERT_PATH", "/inherited")
 			t.Setenv("DOCKER_TLS_VERIFY", "1")
 			t.Setenv("DOCKER_TLS", "1")
+			dir := t.TempDir()
+			prev := config.Dir()
+			config.SetDir(dir)
+			t.Cleanup(func() { config.SetDir(prev) })
 
 			values, cleanup, err := s.propagateDockerEndpoint()
 			assert.NilError(t, err)
@@ -96,6 +101,7 @@ func TestPropagateDockerEndpoint(t *testing.T) {
 				assert.Equal(t, env["DOCKER_CERT_PATH"], "")
 				assert.Equal(t, env["DOCKER_TLS_VERIFY"], "")
 				assert.Equal(t, env["DOCKER_TLS"], "")
+				assert.Equal(t, env["DOCKER_CONFIG"], dir)
 			}
 			if tt.wantTLS {
 				certs := env["DOCKER_CERT_PATH"]
