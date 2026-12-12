@@ -36,6 +36,8 @@ import (
 	"github.com/docker/cli/cli/config/configfile"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
+	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"go.uber.org/mock/gomock"
 	"gotest.tools/v3/assert"
 
@@ -1849,6 +1851,133 @@ func TestAbortReasonOfAFailedWait(t *testing.T) {
 	assert.Equal(t, exec.abortReason(other, rs, wait), `interrupted by the unmet condition "service_healthy" of service "db"`)
 	// its start did not succeed: nothing is started for the hooks to be cut short
 	assert.Equal(t, exec.abortReason(postStart, rs, wait), `interrupted by the unmet condition "service_healthy" of service "db"`)
+}
+
+// TestAbortReasonOfAnOptionalDependent pins docker/compose#14507: a wait node
+// is shared by the dependents awaiting the same condition, and one requiring it
+// makes it strict for all. A dependent that declared the dependency optional is
+// not held back by the wait that failed: it is not told its condition was not
+// met, only that the phase was interrupted. The dependent requiring it is.
+func TestAbortReasonOfAnOptionalDependent(t *testing.T) {
+	requiredCtr, optionalCtr := startTestSummary("needs_db"), startTestSummary("optional_db")
+	requiredSvc := serviceWithDeps("needs_db", types.DependsOnConfig{
+		"db": {Condition: types.ServiceConditionHealthy, Required: true},
+	})
+	optionalSvc := serviceWithDeps("optional_db", types.DependsOnConfig{
+		"db": {Condition: types.ServiceConditionHealthy, Required: false},
+	})
+	webCtr := startTestSummary("web")
+	plan := &planning.Plan{}
+	wait := plan.AddNode(planning.Operation{Type: planning.OpWaitCondition, ResourceID: "wait:db:service_healthy", Name: "db", Condition: types.ServiceConditionHealthy}, "")
+	required := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:needs_db:1", Service: &requiredSvc, Container: &requiredCtr}, "start:needs_db:1", wait)
+	optional := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:optional_db:1", Service: &optionalSvc, Container: &optionalCtr}, "start:optional_db:1", wait)
+
+	failed := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:web:1", Container: &webCtr}, "start:web:1")
+
+	exec := &planExecutor{}
+	rs := &runState{groups: exec.buildGroupTracker(plan), succeeded: func(int) bool { return false }}
+	assert.Equal(t, exec.abortReason(required, rs, wait), `condition "service_healthy" of service "db" not met`)
+	assert.Equal(t, exec.abortReason(optional, rs, wait), `interrupted by the unmet condition "service_healthy" of service "db"`)
+
+	// another node interrupted the phase: the optional wait is still no
+	// reason for the dependent not to be started
+	assert.Equal(t, exec.abortReason(optional, rs, failed), "interrupted by the failure of Container test-web-1")
+	assert.Equal(t, exec.abortReason(required, rs, failed), `condition "service_healthy" of service "db" not reached: interrupted by the failure of Container test-web-1`)
+}
+
+// TestAbortReasonDoesNotWalkThroughAnOptionalWait pins that nothing reachable
+// only through a wait a dependent declared optional is what it was held by: the
+// wait of the dependency's own dependency is not the dependent's prerequisite.
+func TestAbortReasonDoesNotWalkThroughAnOptionalWait(t *testing.T) {
+	apiCtr, dbCtr := startTestSummary("api"), startTestSummary("db")
+	apiSvc := serviceWithDeps("api", types.DependsOnConfig{
+		"db": {Condition: types.ServiceConditionHealthy, Required: false},
+	})
+	plan := &planning.Plan{}
+	waitCache := plan.AddNode(planning.Operation{Type: planning.OpWaitCondition, ResourceID: "wait:cache:service_healthy", Name: "cache", Condition: types.ServiceConditionHealthy}, "")
+	dbStart := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:db:1", Container: &dbCtr}, "start:db:1", waitCache)
+	waitDB := plan.AddNode(planning.Operation{Type: planning.OpWaitCondition, ResourceID: "wait:db:service_healthy", Name: "db", Condition: types.ServiceConditionHealthy}, "", dbStart)
+	apiStart := plan.AddNode(planning.Operation{Type: planning.OpStartContainer, ResourceID: "service:api:1", Service: &apiSvc, Container: &apiCtr}, "start:api:1", waitDB)
+
+	exec := &planExecutor{}
+	rs := &runState{groups: exec.buildGroupTracker(plan), succeeded: func(int) bool { return false }}
+	assert.Equal(t, exec.abortReason(apiStart, rs, waitCache), `interrupted by the unmet condition "service_healthy" of service "cache"`)
+}
+
+// TestAbortReasonOfADependentOfAnOptionalDependent pins, on the plan of a real
+// reconcile, that the optional wait of a dependency is not what its dependents
+// were held by: a depends on b, which declared the unhealthy db optional, so a
+// never waited for db. A service requiring the wait itself, even through b as
+// well, is still told its condition was not met.
+func TestAbortReasonOfADependentOfAnOptionalDependent(t *testing.T) {
+	healthy := func(required bool) types.DependsOnConfig {
+		return types.DependsOnConfig{"db": {Condition: types.ServiceConditionHealthy, Required: required}}
+	}
+	project := &types.Project{
+		Name: "myproject",
+		Services: types.Services{
+			"db":       {Name: "db"},
+			"needs_db": serviceWithDeps("needs_db", healthy(true)),
+			"b":        serviceWithDeps("b", healthy(false)),
+			"a":        serviceWithDeps("a", types.DependsOnConfig{"b": {Condition: types.ServiceConditionStarted, Required: true}}),
+			"x": serviceWithDeps("x", types.DependsOnConfig{
+				"db": {Condition: types.ServiceConditionHealthy, Required: true},
+				"b":  {Condition: types.ServiceConditionStarted, Required: true},
+			}),
+		},
+	}
+	plan, err := reconcile(t.Context(), project, emptyObserved(), startScopeOptions(ScopeCreateStart), noPrompt)
+	assert.NilError(t, err)
+
+	var wait *planning.PlanNode
+	starts := map[string]*planning.PlanNode{}
+	for _, n := range plan.Nodes {
+		switch n.Operation.Type {
+		case planning.OpWaitCondition:
+			wait = n
+		case planning.OpStartContainer:
+			starts[n.Operation.Service.Name] = n
+		}
+	}
+	assert.Assert(t, wait != nil, "the plan has the shared wait:\n%s", plan)
+
+	exec := &planExecutor{}
+	rs := &runState{groups: exec.buildGroupTracker(plan), succeeded: func(int) bool { return false }}
+	const interrupted = `interrupted by the unmet condition "service_healthy" of service "db"`
+	const notMet = `condition "service_healthy" of service "db" not met`
+	assert.Equal(t, exec.abortReason(starts["needs_db"], rs, wait), notMet)
+	assert.Equal(t, exec.abortReason(starts["b"], rs, wait), interrupted)
+	assert.Equal(t, exec.abortReason(starts["a"], rs, wait), interrupted)
+	assert.Equal(t, exec.abortReason(starts["x"], rs, wait), notMet)
+}
+
+// TestWarnOptionalDependencyOncePerService pins that the failure of an optional
+// dependency is warned about once per service, whatever the number of its
+// nodes, and not at all for a service requiring it.
+func TestWarnOptionalDependencyOncePerService(t *testing.T) {
+	hook := logrustest.NewGlobal()
+	defer hook.Reset()
+
+	requiredSvc := serviceWithDeps("needs_db", types.DependsOnConfig{
+		"db": {Condition: types.ServiceConditionHealthy, Required: true},
+	})
+	optionalSvc := serviceWithDeps("optional_db", types.DependsOnConfig{
+		"db": {Condition: types.ServiceConditionHealthy, Required: false},
+	})
+	wait := &planning.PlanNode{Operation: planning.Operation{Type: planning.OpWaitCondition, Name: "db", Condition: types.ServiceConditionHealthy}}
+	exec := &planExecutor{}
+	// a hook of the service is no reason to say the service is not started
+	exec.warnOptionalDependency(&planning.PlanNode{Operation: planning.Operation{Type: planning.OpRunPostStart, Service: &optionalSvc}}, wait)
+
+	for range 2 {
+		exec.warnOptionalDependency(&planning.PlanNode{Operation: planning.Operation{Type: planning.OpStartContainer, Service: &optionalSvc}}, wait)
+	}
+	exec.warnOptionalDependency(&planning.PlanNode{Operation: planning.Operation{Type: planning.OpStartContainer, Service: &requiredSvc}}, wait)
+
+	entries := hook.AllEntries()
+	assert.Equal(t, len(entries), 1, "%v", entries)
+	assert.Equal(t, entries[0].Level, logrus.WarnLevel)
+	assert.Equal(t, entries[0].Message, `optional dependency "db" did not meet condition "service_healthy": service "optional_db" is not started, the run was interrupted`)
 }
 
 // TestExecutePlanCanceledCallerMidInspectionKeepsItsError keeps what a caller
