@@ -144,6 +144,44 @@ func TestDown(t *testing.T) {
 	assert.NilError(t, err)
 }
 
+// down -t gives the stop of every container, the orphans' included, the grace
+// period it asks for.
+func TestDownStopTimeout(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	api, cli := prepareMocks(mockCtrl)
+	expectNoJobsEngine(api)
+	tested, err := NewComposeService(cli)
+	assert.NilError(t, err)
+
+	api.EXPECT().ContainerList(gomock.Any(), projectFilterListOpt(true)).Return(
+		client.ContainerListResult{Items: []container.Summary{
+			testContainer("service1", "123", false),
+			testContainer("service_orphan", "321", true),
+		}}, nil)
+	api.EXPECT().VolumeList(gomock.Any(), client.VolumeListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).
+		Return(client.VolumeListResult{}, nil)
+	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).
+		Return(client.NetworkListResult{}, nil)
+
+	timeout := 7 * time.Second
+	seconds := 7
+	stopOptions := client.ContainerStopOptions{Timeout: &seconds}
+	api.EXPECT().ContainerStop(gomock.Any(), "123", stopOptions).Return(client.ContainerStopResult{}, nil)
+	api.EXPECT().ContainerStop(gomock.Any(), "321", stopOptions).Return(client.ContainerStopResult{}, nil)
+	api.EXPECT().ContainerRemove(gomock.Any(), "123", client.ContainerRemoveOptions{Force: true}).Return(client.ContainerRemoveResult{}, nil)
+	api.EXPECT().ContainerRemove(gomock.Any(), "321", client.ContainerRemoveOptions{Force: true}).Return(client.ContainerRemoveResult{}, nil)
+
+	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
+		Filters: naming.ProjectFilter(strings.ToLower(testProject)).Add("label", compose.RelayNetworkLabel),
+	}).Return(client.NetworkListResult{}, nil)
+	api.EXPECT().ContainerList(gomock.Any(), hookFilterListOpt()).Return(client.ContainerListResult{}, nil)
+
+	err = tested.Down(t.Context(), strings.ToLower(testProject), compose.DownOptions{Timeout: &timeout, RemoveOrphans: true})
+	assert.NilError(t, err)
+}
+
 // TestDown_ConcurrencyIsBoundedAcrossServices guards against the same
 // per-service budget leak fixed on restart.go and in the stop plan:
 // InReverseDependencyOrder dispatches independent services concurrently, so
