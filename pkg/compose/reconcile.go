@@ -18,6 +18,7 @@ package compose
 
 import (
 	"cmp"
+	"container/heap"
 	"context"
 	"fmt"
 	"maps"
@@ -763,45 +764,43 @@ func (r *reconciler) serviceGraph() (*depgraph.Graph, error) {
 // visitInDependencyOrder processes services from leaves to roots so that
 // dependencies are reconciled before the services that depend on them.
 func (r *reconciler) visitInDependencyOrder(g *depgraph.Graph, visit func(types.ServiceConfig) error) error {
-	return r.visitVertices(g, func(v *depgraph.Vertex) map[string]*depgraph.Vertex { return v.Children }, visit)
+	return r.visitVertices(g, vertexChildren, vertexParents, visit)
 }
 
 // visitInReverseDependencyOrder processes services from roots to leaves: the
 // services that depend on a service are visited before it.
 func (r *reconciler) visitInReverseDependencyOrder(g *depgraph.Graph, visit func(types.ServiceConfig) error) error {
-	return r.visitVertices(g, func(v *depgraph.Vertex) map[string]*depgraph.Vertex { return v.Parents }, visit)
+	return r.visitVertices(g, vertexParents, vertexChildren, visit)
 }
 
+func vertexChildren(v *depgraph.Vertex) map[string]*depgraph.Vertex { return v.Children }
+func vertexParents(v *depgraph.Vertex) map[string]*depgraph.Vertex  { return v.Parents }
+
 // visitVertices visits every vertex, once all the vertices precedes returns for
-// it have been visited.
-func (r *reconciler) visitVertices(g *depgraph.Graph, precedes func(*depgraph.Vertex) map[string]*depgraph.Vertex, visit func(types.ServiceConfig) error) error {
-	visited := map[string]bool{}
-	// Sort vertex keys for deterministic plan output in tests
-	keys := slices.Sorted(maps.Keys(g.Vertices))
-	for {
-		// Find a vertex whose predecessors are all visited
-		var next *depgraph.Vertex
-		for _, k := range keys {
-			v := g.Vertices[k]
-			if visited[v.Key] {
-				continue
-			}
-			allPredecessorsVisited := true
-			for _, predecessor := range precedes(v) {
-				if !visited[predecessor.Key] {
-					allPredecessorsVisited = false
-					break
-				}
-			}
-			if allPredecessorsVisited {
-				next = v
-				break
+// it have been visited. follows is the inverse of precedes (depgraph keeps
+// Children and Parents mirrored). Among the vertices ready to be visited, the
+// one with the smallest key goes first, for a deterministic plan output in
+// tests. If a cycle leaves no vertex ready, the remaining ones are skipped.
+func (r *reconciler) visitVertices(g *depgraph.Graph, precedes, follows func(*depgraph.Vertex) map[string]*depgraph.Vertex, visit func(types.ServiceConfig) error) error {
+	// number of predecessors not visited yet, per vertex
+	pending := make(map[string]int, len(g.Vertices))
+	ready := make(readyQueue, 0, len(g.Vertices))
+	for k, v := range g.Vertices {
+		pending[k] = len(precedes(v))
+		if pending[k] == 0 {
+			ready = append(ready, k)
+		}
+	}
+	heap.Init(&ready)
+
+	for len(ready) > 0 {
+		next := g.Vertices[ready.pop()]
+		for _, successor := range follows(next) {
+			pending[successor.Key]--
+			if pending[successor.Key] == 0 {
+				ready.push(successor.Key)
 			}
 		}
-		if next == nil {
-			break // all visited
-		}
-		visited[next.Key] = true
 
 		service, err := r.project.GetService(next.Service)
 		if err != nil {
@@ -812,6 +811,38 @@ func (r *reconciler) visitVertices(g *depgraph.Graph, precedes func(*depgraph.Ve
 		}
 	}
 	return nil
+}
+
+// readyQueue is a min-heap of vertex keys.
+type readyQueue []string
+
+func (q readyQueue) Len() int           { return len(q) }
+func (q readyQueue) Less(i, j int) bool { return q[i] < q[j] }
+func (q readyQueue) Swap(i, j int)      { q[i], q[j] = q[j], q[i] }
+func (q *readyQueue) Push(x any)        { *q = append(*q, x.(string)) }
+func (q *readyQueue) Pop() any {
+	old := *q
+	last := old[len(old)-1]
+	*q = old[:len(old)-1]
+	return last
+}
+
+// push and pop are heap.Push and heap.Pop without boxing every key in an
+// interface value.
+func (q *readyQueue) push(key string) {
+	*q = append(*q, key)
+	heap.Fix(q, len(*q)-1)
+}
+
+func (q *readyQueue) pop() string {
+	top := (*q)[0]
+	last := len(*q) - 1
+	(*q)[0] = (*q)[last]
+	*q = (*q)[:last]
+	if last > 0 {
+		heap.Fix(q, 0)
+	}
+	return top
 }
 
 // reconcileService handles a single service: scale down, recreate diverged,
