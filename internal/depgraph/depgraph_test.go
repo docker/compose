@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
 	"gotest.tools/v3/assert"
@@ -444,5 +445,112 @@ func TestWith_RootNodesAndUp(t *testing.T) {
 			sort.Strings(visited)
 			assert.DeepEqual(t, tt.want, visited)
 		})
+	}
+}
+
+func serviceDependingOn(name string, dependencies ...string) types.ServiceConfig {
+	deps := types.DependsOnConfig{}
+	for _, dep := range dependencies {
+		deps[dep] = types.ServiceDependency{Condition: types.ServiceConditionStarted, Required: true}
+	}
+	return types.ServiceConfig{Name: name, WorkloadSpec: types.WorkloadSpec{DependsOn: deps}}
+}
+
+func TestHasCyclesFindsCycles(t *testing.T) {
+	tests := []struct {
+		name     string
+		services map[string][]string
+		want     []string // the reported path depends on map iteration order, so any rotation is valid
+	}{
+		{
+			name:     "self loop",
+			services: map[string][]string{"a": {"a"}},
+			want:     []string{"cycle found: a -> a"},
+		},
+		{
+			name:     "direct",
+			services: map[string][]string{"a": {"b"}, "b": {"a"}},
+			want:     []string{"cycle found: a -> b -> a", "cycle found: b -> a -> b"},
+		},
+		{
+			name:     "indirect",
+			services: map[string][]string{"a": {"b"}, "b": {"c"}, "c": {"a"}},
+			want:     []string{"cycle found: a -> b -> c -> a", "cycle found: b -> c -> a -> b", "cycle found: c -> a -> b -> c"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// map iteration is random: repeat to exercise several start vertices
+			for range 50 {
+				project := &types.Project{Services: types.Services{}}
+				for name, deps := range tt.services {
+					project.Services[name] = serviceDependingOn(name, deps...)
+				}
+				_, err := NewGraph(project, ServiceStopped)
+				assert.Assert(t, err != nil)
+				assert.Assert(t, is.Contains(tt.want, err.Error()))
+			}
+		})
+	}
+}
+
+func TestHasCyclesReportsPathFromRoot(t *testing.T) {
+	// c -> a <-> b: the reported path is the whole DFS stack, not only the cycle
+	g := &Graph{Vertices: map[string]*Vertex{}}
+	for _, name := range []string{"a", "b", "c"} {
+		g.Vertices[name] = &Vertex{Key: name, Children: map[string]*Vertex{}, Parents: map[string]*Vertex{}}
+	}
+	assert.NilError(t, g.AddEdge("c", "a"))
+	assert.NilError(t, g.AddEdge("a", "b"))
+	assert.NilError(t, g.AddEdge("b", "a"))
+
+	hasCycle, err := g.HasCycles()
+	assert.Assert(t, hasCycle)
+	assert.Assert(t, is.Contains([]string{
+		"cycle found: c -> a -> b -> a",
+		"cycle found: a -> b -> a",
+		"cycle found: b -> a -> b",
+	}, err.Error()))
+}
+
+func TestHasCyclesAcyclic(t *testing.T) {
+	g, err := NewGraph(createTestProject(), ServiceStopped)
+	assert.NilError(t, err)
+	hasCycle, err := g.HasCycles()
+	assert.NilError(t, err)
+	assert.Assert(t, !hasCycle)
+}
+
+// TestHasCyclesLayeredGraphIsFast builds layers of 4 services where each service
+// depends on the 4 services of the next layer: 4^13 distinct dependency paths
+// for 56 services. Walking every path (as HasCycles once did) takes several
+// seconds; remembering finished vertices makes it linear.
+func TestHasCyclesLayeredGraphIsFast(t *testing.T) {
+	const layers, width = 14, 4
+	name := func(layer, i int) string { return "l" + strconv.Itoa(layer) + "s" + strconv.Itoa(i) }
+
+	project := &types.Project{Services: types.Services{}}
+	for l := range layers {
+		for i := range width {
+			var deps []string
+			if l < layers-1 {
+				for j := range width {
+					deps = append(deps, name(l+1, j))
+				}
+			}
+			project.Services[name(l, i)] = serviceDependingOn(name(l, i), deps...)
+		}
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewGraph(project, ServiceStopped)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		assert.NilError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("cycle detection did not complete in time on a layered graph")
 	}
 }
