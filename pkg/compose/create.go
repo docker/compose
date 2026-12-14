@@ -1448,8 +1448,21 @@ func buildMount(project types.Project, volume types.ServiceVolumeConfig) (mount.
 	}, nil
 }
 
+// bindsOnlySELinux reports whether the bind options carry nothing a non-bind
+// mount cannot use. compose-go stores the relabel flag of a named volume
+// (`vol:/data:z`) in bind.selinux, and toBindString passes it on through
+// HostConfig.Binds, so warning about it would report a correct use as a
+// mistake.
+func bindsOnlySELinux(bind *types.ServiceVolumeBind) bool {
+	return bind.SELinux != "" &&
+		bind.Propagation == "" &&
+		!bool(bind.CreateHostPath) &&
+		bind.Recursive == "" &&
+		len(bind.Extensions) == 0
+}
+
 func buildMountOptions(volume types.ServiceVolumeConfig) (*mount.BindOptions, *mount.VolumeOptions, *mount.TmpfsOptions, *mount.ImageOptions) {
-	if volume.Type != types.VolumeTypeBind && volume.Bind != nil {
+	if volume.Type != types.VolumeTypeBind && volume.Bind != nil && !bindsOnlySELinux(volume.Bind) {
 		logrus.Warnf("mount of type `%s` should not define `bind` option", volume.Type)
 	}
 	if volume.Type != types.VolumeTypeVolume && volume.Volume != nil {

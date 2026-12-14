@@ -32,6 +32,7 @@ import (
 	mountTypes "github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"go.uber.org/mock/gomock"
 	"gotest.tools/v3/assert"
 	"gotest.tools/v3/assert/cmp"
@@ -665,4 +666,33 @@ func TestSetBlkio(t *testing.T) {
 	assert.Equal(t, resources.BlkioDeviceReadIOps[0].Rate, uint64(2))
 	assert.Equal(t, resources.BlkioDeviceWriteBps[0].Rate, uint64(3))
 	assert.Assert(t, resources.BlkioDeviceWriteIOps == nil)
+}
+
+func TestBuildMountOptionsNamedVolumeSELinux(t *testing.T) {
+	hook := logrustest.NewGlobal()
+
+	buildMountOptions(composetypes.ServiceVolumeConfig{
+		Type:   composetypes.VolumeTypeVolume,
+		Source: "probevol",
+		Target: "/data",
+		Bind:   &composetypes.ServiceVolumeBind{SELinux: "z"},
+		Volume: &composetypes.ServiceVolumeVolume{},
+	})
+
+	assert.Equal(t, len(hook.AllEntries()), 0, "a relabel flag on a named volume should not warn")
+
+	// anything other than the relabel flag is still reported
+	hook = logrustest.NewGlobal()
+
+	buildMountOptions(composetypes.ServiceVolumeConfig{
+		Type:   composetypes.VolumeTypeVolume,
+		Source: "probevol",
+		Target: "/data",
+		Bind:   &composetypes.ServiceVolumeBind{SELinux: "z", Propagation: "rshared"},
+		Volume: &composetypes.ServiceVolumeVolume{},
+	})
+
+	entries := hook.AllEntries()
+	assert.Equal(t, len(entries), 1)
+	assert.Equal(t, entries[0].Message, "mount of type `volume` should not define `bind` option")
 }
