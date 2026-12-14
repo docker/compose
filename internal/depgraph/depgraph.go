@@ -431,17 +431,11 @@ func (g *Graph) FilterParents(key string, status ServiceStatus) []*Vertex {
 
 // HasCycles detects cycles in the graph
 func (g *Graph) HasCycles() (bool, error) {
-	discovered := []string{}
-	finished := []string{}
+	state := make(map[string]visitState, len(g.Vertices))
 
 	for _, vertex := range g.Vertices {
-		path := []string{
-			vertex.Key,
-		}
-		if !slices.Contains(discovered, vertex.Key) && !slices.Contains(finished, vertex.Key) {
-			var err error
-			discovered, finished, err = g.visit(vertex.Key, path, discovered, finished)
-			if err != nil {
+		if state[vertex.Key] == unvisited {
+			if err := g.visit(vertex.Key, []string{vertex.Key}, state); err != nil {
 				return true, err
 			}
 		}
@@ -450,23 +444,30 @@ func (g *Graph) HasCycles() (bool, error) {
 	return false, nil
 }
 
-func (g *Graph) visit(key string, path []string, discovered []string, finished []string) ([]string, []string, error) {
-	discovered = append(discovered, key)
+// visitState is the progress of the depth-first search made by HasCycles.
+type visitState uint8
+
+const (
+	unvisited visitState = iota // not reached yet
+	visiting                    // on the current path: reaching it again means a cycle
+	visited                     // fully explored, no cycle reachable from it
+)
+
+func (g *Graph) visit(key string, path []string, state map[string]visitState) error {
+	state[key] = visiting
 
 	for _, v := range g.Vertices[key].Children {
 		path := append(path, v.Key)
-		if slices.Contains(discovered, v.Key) {
-			return nil, nil, fmt.Errorf("cycle found: %s", strings.Join(path, " -> "))
-		}
-
-		if !slices.Contains(finished, v.Key) {
-			if _, _, err := g.visit(v.Key, path, discovered, finished); err != nil {
-				return nil, nil, err
+		switch state[v.Key] {
+		case visiting:
+			return fmt.Errorf("cycle found: %s", strings.Join(path, " -> "))
+		case unvisited:
+			if err := g.visit(v.Key, path, state); err != nil {
+				return err
 			}
 		}
 	}
 
-	discovered = slices.DeleteFunc(discovered, func(s string) bool { return s == key })
-	finished = append(finished, key)
-	return discovered, finished, nil
+	state[key] = visited
+	return nil
 }
