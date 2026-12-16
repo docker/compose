@@ -152,6 +152,7 @@ type Operation struct {
 	CreateNodeID int                  // for OpRenameContainer/start-phase ops: ID of the CreateContainer node whose result to target (0 with Container set: rename that existing container)
 	Condition    string               // for OpWaitCondition: depends_on condition to wait for (service_healthy, ...)
 	HookIndex    int                  // for OpCreateHookContainer: position of the hook in the service's hook list
+	ID           string               // for OpRemoveNetwork: the ID of the network, when the plan was built from the networks the engine holds (Name otherwise)
 	// RemoveVolumes asks OpRemoveContainer to also remove the container's
 	// anonymous volumes — what removing a hook-runner container has always done.
 	RemoveVolumes bool
@@ -171,6 +172,19 @@ type Operation struct {
 	// a project down tolerate, as the containers are listed some time before
 	// they are acted on; creating or recreating containers does not.
 	IgnoreGone bool
+	// KeepInUse makes the removal of a resource that is still in use, or that
+	// the engine no longer has, an outcome and not a failure: the resource is
+	// left in place and the row says so (OpRemoveNetwork). It is what a
+	// teardown has always done with a network that containers outside the
+	// project still use.
+	KeepInUse bool
+	// Independent keeps the failure of this operation from cancelling the rest
+	// of the plan: the operations that do not depend on it go on, and the plan
+	// returns its error once they are done. The removals of the resources of a
+	// project (networks, volumes, images...) are independent of one another.
+	// Nothing may depend on an independent operation: its dependents would not be
+	// told that it failed.
+	Independent bool
 }
 
 // PlanNode is a single node in the reconciliation DAG. It represents one

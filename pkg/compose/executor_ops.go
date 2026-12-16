@@ -17,15 +17,19 @@
 package compose
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
+	"github.com/moby/moby/client/pkg/stringid"
 	"github.com/sirupsen/logrus"
 
 	"github.com/docker/compose/v5/internal/planning"
@@ -50,6 +54,60 @@ func (exec *planExecutor) execRemoveNetwork(ctx context.Context, op planning.Ope
 		return nil
 	}
 	return err
+}
+
+// execRemoveNetworkKeepInUse removes a network of a project that is torn down. A
+// network that has gone since it was listed, or that containers still use —
+// typically containers outside the project, which `down` leaves running — stays
+// as it is: the row ends on a warning, which says what holds it, and not on a
+// failure.
+func (exec *planExecutor) execRemoveNetworkKeepInUse(ctx context.Context, node *planning.PlanNode) error {
+	op := node.Operation
+	id := cmp.Or(op.ID, op.Name)
+	row := progressName(op)
+	kept := func(text string, details ...string) {
+		outcome := progress.New(row, api.Warning, text, details...)
+		exec.pctx.set(node.ID, operationResult{Outcome: &outcome})
+	}
+
+	inspected, err := exec.compose.apiClient().NetworkInspect(ctx, id, client.NetworkInspectOptions{})
+	if errdefs.IsNotFound(err) {
+		kept("No resource found to remove")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if attached := inspected.Network.Containers; len(attached) > 0 {
+		kept("Resource is still in use", "by "+attachedContainerNames(attached))
+		return nil
+	}
+
+	_, err = exec.compose.apiClient().NetworkRemove(ctx, id, client.NetworkRemoveOptions{})
+	switch {
+	case errdefs.IsNotFound(err):
+		kept("No resource found to remove")
+	case errdefs.IsConflict(err):
+		kept("Resource is still in use")
+	case err != nil:
+		return fmt.Errorf("failed to remove network %s: %w", op.Name, err)
+	}
+	return nil
+}
+
+// attachedContainerNames lists the containers keeping a network in use, so the
+// "still in use" warning tells the user what to stop or disconnect.
+func attachedContainerNames(endpoints map[string]network.EndpointResource) string {
+	names := make([]string, 0, len(endpoints))
+	for id, ep := range endpoints {
+		name := ep.Name
+		if name == "" {
+			name = stringid.TruncateID(id)
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return strings.Join(names, ", ")
 }
 
 func (exec *planExecutor) execDisconnectNetwork(ctx context.Context, op planning.Operation) error {

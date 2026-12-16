@@ -374,7 +374,7 @@ func (s *Service) removeRelayLinkNetwork(ctx context.Context, projectName, servi
 
 // RemoveLinkNetwork is the single place a relay-link network is
 // removed, shared by the up path (removeRelayLinkNetwork) and the down path
-// (ensureRelayLinkNetworksDown). Every caller removes the relay container
+// (the plan of down, see execRemoveNetworkKeepInUse). Every caller removes the relay container
 // first, but the daemon disconnects its endpoints asynchronously, so a
 // ContainerRemove that already returned can still race NetworkRemove: a
 // conflict (errdefs.IsConflict) is tolerated, left for a later up/down to

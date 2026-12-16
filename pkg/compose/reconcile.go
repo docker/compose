@@ -1803,8 +1803,8 @@ func (r *reconciler) planStopPhase() error {
 // planDownPhase plans the teardown of `compose down` for its containers: those
 // of the targeted services and of the services depending on them are stopped
 // and removed, in reverse dependency order, then the orphans when they are asked
-// for, then the pre_start hook containers a failed hook left behind. Networks,
-// volumes, images and jobs are not part of the plan.
+// for, then the pre_start hook containers a failed hook left behind, then the
+// networks. Volumes, images and jobs are not part of the plan.
 func (r *reconciler) planDownPhase() error {
 	targets := r.options.Services
 	if len(targets) > 0 {
@@ -1821,6 +1821,7 @@ func (r *reconciler) planDownPhase() error {
 		r.planDownOrphans()
 	}
 	r.planDownHookContainers()
+	r.planDownNetworks()
 	return nil
 }
 
@@ -1971,7 +1972,7 @@ func (r *reconciler) planDownHookContainers() {
 	for _, service := range slices.Sorted(maps.Keys(r.observed.HookContainers)) {
 		for i := range r.observed.HookContainers[service] {
 			hook := &r.observed.HookContainers[service][i]
-			r.plan.AddNode(planning.Operation{
+			r.removedContainers[hook.ID] = r.plan.AddNode(planning.Operation{
 				Type:          planning.OpRemoveContainer,
 				ResourceID:    "hook:" + hook.Name,
 				Cause:         "retained pre_start hook container",
@@ -1981,6 +1982,43 @@ func (r *reconciler) planDownHookContainers() {
 			}, "", gone...)
 		}
 	}
+}
+
+// planDownNetworks plans the removal of the networks of the project, once every
+// container is gone: the ones it declares and the engine holds under that name,
+// then the relay link networks of its provider services. A network that stays
+// in use, by containers the project does not own, is left in place and only
+// said so; a network that fails to be removed does not stop the others, nor the
+// other resources of the project.
+func (r *reconciler) planDownNetworks() {
+	gone := r.containersGone()
+	for _, key := range slices.Sorted(maps.Keys(r.project.Networks)) {
+		declared := r.project.Networks[key]
+		if declared.External {
+			continue
+		}
+		for _, observed := range r.observed.Networks[key] {
+			if observed.Name != declared.Name {
+				continue
+			}
+			r.planRemoveNetwork("network:"+key, observed, gone)
+		}
+	}
+	for _, link := range r.observed.LinkNetworks {
+		r.planRemoveNetwork("network:"+link.Name, link, gone)
+	}
+}
+
+func (r *reconciler) planRemoveNetwork(resourceID string, observed observedNetwork, after []*planning.PlanNode) {
+	r.plan.AddNode(planning.Operation{
+		Type:        planning.OpRemoveNetwork,
+		ResourceID:  resourceID,
+		Cause:       "down requested",
+		Name:        observed.Name,
+		ID:          observed.ID,
+		KeepInUse:   true,
+		Independent: true,
+	}, "", after...)
 }
 
 // planRestartPhase plans `compose restart`: the containers of every service of

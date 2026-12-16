@@ -28,9 +28,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/image"
-	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
-	"github.com/moby/moby/client/pkg/stringid"
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
@@ -151,6 +149,10 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 	// What comes next (networks, jobs, images, volumes) is only done once they
 	// are all gone.
 	observed := downObservedState(project, containers, hookContainers)
+	listingErrs := s.observeResourcesToRemove(ctx, projectName, observed)
+	if hookErr != nil {
+		listingErrs = append(listingErrs, hookErr)
+	}
 	plan, err := reconcile(ctx, project, observed, ReconcileOptions{
 		Scope:         ScopeDown,
 		Services:      options.Services,
@@ -161,15 +163,14 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 	if err != nil {
 		return err
 	}
+	// a resource that could not be listed may well exist: its error is returned,
+	// and nothing must claim there was nothing to remove
+	resourceToRemove = resourceToRemove || !plan.IsEmpty() || len(listingErrs) > 0
 	if err := s.newPlanExecutor(project, observed).run(ctx, plan); err != nil {
-		return errors.Join(err, hookErr)
-	}
-	if hookErr != nil {
-		return hookErr
+		return errors.Join(append([]error{err}, listingErrs...)...)
 	}
 
-	ops := s.ensureNetworksDown(ctx, project, limiter)
-	ops = append(ops, s.ensureRelayLinkNetworksDown(ctx, project, limiter)...)
+	var ops []downOp
 	// unlike a network, which stays while a container still uses it, nothing
 	// keeps a job that a partial down must leave alone
 	if len(options.Services) == 0 {
@@ -200,7 +201,22 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 	for _, op := range ops {
 		eg.Go(op)
 	}
-	return eg.Wait()
+	return errors.Join(append([]error{eg.Wait()}, listingErrs...)...)
+}
+
+// observeResourcesToRemove lists the resources `down` removes once its containers
+// are gone. What cannot be listed is not removed, and its error is returned for
+// the end of the teardown: the resources of a project are removed independently of
+// one another.
+func (s *composeService) observeResourcesToRemove(ctx context.Context, projectName string, observed *observedState) []error {
+	var errs []error
+	if err := s.observeNetworks(ctx, projectName, observed); err != nil {
+		errs = append(errs, fmt.Errorf("failed to list networks: %w", err))
+	}
+	if err := s.observeLinkNetworks(ctx, projectName, observed); err != nil {
+		errs = append(errs, err)
+	}
+	return errs
 }
 
 // A scoped down, run with services given, keeps a volume that a service other
@@ -365,95 +381,6 @@ func (s *composeService) removeDanglingImagesOp(ctx context.Context, projectName
 		s.events.On(progress.Removed(eventID))
 	}
 	return err
-}
-
-func (s *composeService) ensureNetworksDown(ctx context.Context, project *types.Project, limiter *semaphore.Weighted) []downOp {
-	var ops []downOp
-	for key, n := range project.Networks {
-		if n.External {
-			continue
-		}
-		// loop capture variable for op closure
-		networkKey := key
-		idOrName := n.Name
-		ops = append(ops, limitedDownOp(ctx, limiter, func() error {
-			return s.removeNetwork(ctx, networkKey, project.Name, idOrName)
-		}))
-	}
-	return ops
-}
-
-// attachedContainerNames lists the containers keeping a network in use, so the
-// "still in use" warning tells the user what to stop or disconnect. Those are
-// typically containers outside the project, which down leaves running.
-func attachedContainerNames(endpoints map[string]network.EndpointResource) string {
-	names := make([]string, 0, len(endpoints))
-	for id, ep := range endpoints {
-		name := ep.Name
-		if name == "" {
-			name = stringid.TruncateID(id)
-		}
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return strings.Join(names, ", ")
-}
-
-func (s *composeService) removeNetwork(ctx context.Context, composeNetworkName string, projectName string, name string) error {
-	res, err := s.apiClient().NetworkList(ctx, client.NetworkListOptions{
-		Filters: naming.ProjectFilter(projectName).Add("label", networkFilter(composeNetworkName)),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to list networks: %w", err)
-	}
-	networks := res.Items
-
-	if len(networks) == 0 {
-		return nil
-	}
-
-	eventName := "Network " + name
-	s.events.On(progress.Removing(eventName))
-
-	var found int
-	for _, net := range networks {
-		if net.Name != name {
-			continue
-		}
-		nwInspect, err := s.apiClient().NetworkInspect(ctx, net.ID, client.NetworkInspectOptions{})
-		if errdefs.IsNotFound(err) {
-			s.events.On(progress.New(eventName, api.Warning, "No resource found to remove"))
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		inspectedNetwork := nwInspect.Network
-		if len(inspectedNetwork.Containers) > 0 {
-			s.events.On(progress.New(eventName, api.Warning, "Resource is still in use", "by "+attachedContainerNames(inspectedNetwork.Containers)))
-			found++
-			continue
-		}
-
-		if _, err := s.apiClient().NetworkRemove(ctx, net.ID, client.NetworkRemoveOptions{}); err != nil {
-			if errdefs.IsNotFound(err) {
-				continue
-			}
-			s.events.On(progress.Error(eventName, err.Error()))
-			return fmt.Errorf("failed to remove network %s: %w", name, err)
-		}
-		s.events.On(progress.Removed(eventName))
-		found++
-	}
-
-	if found == 0 {
-		// in practice, it's extremely unlikely for this to ever occur, as it'd
-		// mean the network was present when we queried at the start of this
-		// method but was then deleted by something else in the interim
-		s.events.On(progress.New(eventName, api.Warning, "No resource found to remove"))
-		return nil
-	}
-	return nil
 }
 
 func (s *composeService) removeVolume(ctx context.Context, id string, projectName string) error {

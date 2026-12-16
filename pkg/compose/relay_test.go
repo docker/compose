@@ -17,7 +17,6 @@
 package compose
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -25,7 +24,6 @@ import (
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 	"go.uber.org/mock/gomock"
-	"golang.org/x/sync/semaphore"
 	"gotest.tools/v3/assert"
 
 	"github.com/docker/compose/v5/internal/naming"
@@ -69,19 +67,16 @@ func TestActualNetworksExcludesRelayLinkNetwork(t *testing.T) {
 	assert.Assert(t, !ok, "the relay-link network must not fold into a bogus empty-key entry")
 }
 
-// ensureRelayLinkNetworksDown removes every provider service's relay link
-// network on a full `down` — the path relay container removal itself
-// already takes generically (matched by ServiceLabel), but that a project's
-// own ensureNetworksDown never covers, since this network is never one of
-// project.Networks.
-// ensureRelayLinkNetworksDown looks up every relay-link network for the
-// project directly by label — never by walking project.Services and
-// checking Provider, which a project reconstructed from live containers
-// (docker compose down without an explicit compose file) never
-// repopulates. Services carries no Provider info at all here, on purpose:
-// this is exactly that reconstructed shape, and the cleanup must still
-// find and remove the network.
-func TestEnsureRelayLinkNetworksDown(t *testing.T) {
+// A down removes every provider service's relay link network, the path relay
+// container removal itself already takes generically (matched by ServiceLabel),
+// but that the networks a project declares never cover, since this one is never
+// one of project.Networks. The networks are looked up directly by label — never
+// by walking project.Services and checking Provider, which a project
+// reconstructed from live containers (docker compose down without an explicit
+// compose file) never repopulates. Services carries no Provider info at all
+// here, on purpose: this is exactly that reconstructed shape, and the cleanup
+// must still find and remove the network.
+func TestDownRemovesRelayLinkNetworks(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
 	apiMock, cli := prepareMocks(mockCtrl)
@@ -96,39 +91,30 @@ func TestEnsureRelayLinkNetworksDown(t *testing.T) {
 			"app": {Name: "app"},
 		},
 	}
-
+	apiMock.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
+		Filters: naming.ProjectFilter("p"),
+	}).Return(client.NetworkListResult{}, nil)
 	apiMock.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
 		Filters: naming.ProjectFilter("p").Add("label", api.RelayNetworkLabel),
 	}).Return(client.NetworkListResult{
 		Items: []network.Summary{{Network: network.Network{ID: "net-1", Name: "p_db_relay"}}},
 	}, nil)
+	apiMock.EXPECT().NetworkInspect(gomock.Any(), "net-1", gomock.Any()).Return(client.NetworkInspectResult{}, nil)
 	apiMock.EXPECT().NetworkRemove(gomock.Any(), "net-1", gomock.Any()).Return(client.NetworkRemoveResult{}, nil)
 
-	ops := svc.ensureRelayLinkNetworksDown(t.Context(), project, nil)
-	assert.Equal(t, len(ops), 1)
-	for _, op := range ops {
-		assert.NilError(t, op())
-	}
-}
+	observed := downObservedState(project, nil, nil)
+	assert.NilError(t, svc.observeNetworks(t.Context(), "p", observed))
+	assert.NilError(t, svc.observeLinkNetworks(t.Context(), "p", observed))
+	assert.DeepEqual(t, observed.LinkNetworks, []observedNetwork{{ID: "net-1", Name: "p_db_relay", ProjectName: "p"}})
 
-// With no relay-link network there is no op at all, so down's "No resource
-// found to remove" warning stays reachable for a project with nothing else.
-func TestEnsureRelayLinkNetworksDownNoNetworkNoOp(t *testing.T) {
-	mockCtrl := gomock.NewController(t)
-	defer mockCtrl.Finish()
-	apiMock, cli := prepareMocks(mockCtrl)
-	tested, err := NewComposeService(cli)
+	plan, err := reconcile(t.Context(), project, observed, ReconcileOptions{Scope: ScopeDown}, noPrompt)
 	assert.NilError(t, err)
-	svc := tested.(*composeService)
-
-	apiMock.EXPECT().NetworkList(gomock.Any(), gomock.Any()).Return(client.NetworkListResult{}, nil)
-
-	assert.Equal(t, len(svc.ensureRelayLinkNetworksDown(t.Context(), &types.Project{Name: "p"}, nil)), 0)
+	assert.NilError(t, svc.newPlanExecutor(project, observed).run(t.Context(), plan))
 }
 
-// A failing lookup must not abort down's other cleanup: it comes back as an
-// op carrying the error, run alongside the rest.
-func TestEnsureRelayLinkNetworksDownSurfacesListError(t *testing.T) {
+// A failing lookup is returned as it is: down goes on with the rest of its
+// cleanup, and returns it once that is done.
+func TestObserveLinkNetworksListError(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
 	apiMock, cli := prepareMocks(mockCtrl)
@@ -139,80 +125,23 @@ func TestEnsureRelayLinkNetworksDownSurfacesListError(t *testing.T) {
 	apiMock.EXPECT().NetworkList(gomock.Any(), gomock.Any()).
 		Return(client.NetworkListResult{}, errors.New("daemon unavailable"))
 
-	ops := svc.ensureRelayLinkNetworksDown(t.Context(), &types.Project{Name: "p"}, nil)
-	assert.Equal(t, len(ops), 1)
-	assert.ErrorContains(t, ops[0](), "daemon unavailable")
+	err = svc.observeLinkNetworks(t.Context(), "p", emptyObservedState("p"))
+	assert.ErrorContains(t, err, "daemon unavailable")
 }
 
 // A network whose relay container removal hasn't been reflected by the
 // daemon's async disconnect yet must be left in place, not fail the whole
 // down — a later down retries and finds it gone.
-func TestEnsureRelayLinkNetworksDownToleratesStillInUse(t *testing.T) {
+func TestRemoveRelayLinkNetworkToleratesStillInUse(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
 	apiMock, cli := prepareMocks(mockCtrl)
 	tested, err := NewComposeService(cli)
 	assert.NilError(t, err)
-	svc := tested.(*composeService)
 
-	apiMock.EXPECT().NetworkList(gomock.Any(), gomock.Any()).Return(client.NetworkListResult{
-		Items: []network.Summary{{Network: network.Network{ID: "net-1", Name: "p_db_relay"}}},
-	}, nil)
+	apiMock.EXPECT().NetworkInspect(gomock.Any(), "net-1", gomock.Any()).Return(client.NetworkInspectResult{}, nil)
 	apiMock.EXPECT().NetworkRemove(gomock.Any(), "net-1", gomock.Any()).
 		Return(client.NetworkRemoveResult{}, conflictError{})
 
-	ops := svc.ensureRelayLinkNetworksDown(t.Context(), &types.Project{Name: "p"}, nil)
-	assert.Equal(t, len(ops), 1)
-	assert.NilError(t, ops[0]())
-}
-
-// One op per network: a failure removing one relay-link network must not
-// stop the others from being cleaned up.
-func TestEnsureRelayLinkNetworksDownOpsAreIndependent(t *testing.T) {
-	mockCtrl := gomock.NewController(t)
-	defer mockCtrl.Finish()
-	apiMock, cli := prepareMocks(mockCtrl)
-	tested, err := NewComposeService(cli)
-	assert.NilError(t, err)
-	svc := tested.(*composeService)
-
-	apiMock.EXPECT().NetworkList(gomock.Any(), gomock.Any()).Return(client.NetworkListResult{
-		Items: []network.Summary{
-			{Network: network.Network{ID: "net-1", Name: "p_db_relay"}},
-			{Network: network.Network{ID: "net-2", Name: "p_cache_relay"}},
-		},
-	}, nil)
-	apiMock.EXPECT().NetworkRemove(gomock.Any(), "net-1", gomock.Any()).
-		Return(client.NetworkRemoveResult{}, errors.New("transient daemon error"))
-	apiMock.EXPECT().NetworkRemove(gomock.Any(), "net-2", gomock.Any()).Return(client.NetworkRemoveResult{}, nil)
-
-	ops := svc.ensureRelayLinkNetworksDown(t.Context(), &types.Project{Name: "p"}, nil)
-	assert.Equal(t, len(ops), 2)
-	assert.ErrorContains(t, ops[0](), "transient daemon error")
-	assert.NilError(t, ops[1]())
-}
-
-// Like its siblings, every relay-link network removal gates itself on the
-// shared down limiter: with no slot available, the op never reaches the
-// engine.
-func TestEnsureRelayLinkNetworksDownHonorsLimiter(t *testing.T) {
-	mockCtrl := gomock.NewController(t)
-	defer mockCtrl.Finish()
-	apiMock, cli := prepareMocks(mockCtrl)
-	tested, err := NewComposeService(cli)
-	assert.NilError(t, err)
-	svc := tested.(*composeService)
-
-	apiMock.EXPECT().NetworkList(gomock.Any(), gomock.Any()).Return(client.NetworkListResult{
-		Items: []network.Summary{{Network: network.Network{ID: "net-1", Name: "p_db_relay"}}},
-	}, nil)
-
-	limiter := semaphore.NewWeighted(1)
-	assert.NilError(t, limiter.Acquire(t.Context(), 1))
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	ops := svc.ensureRelayLinkNetworksDown(ctx, &types.Project{Name: "p"}, limiter)
-	assert.Equal(t, len(ops), 1)
-	assert.ErrorIs(t, ops[0](), context.Canceled)
+	assert.NilError(t, removeNetworks(t, tested.(*composeService), observedNetwork{ID: "net-1", Name: "p_db_relay"}))
 }
