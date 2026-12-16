@@ -75,6 +75,13 @@ const (
 	// Job operations
 	// OpRemoveJob removes a job from the engine's jobs registry.
 	OpRemoveJob OperationType = 50
+
+	// Image operations
+	// OpRemoveImage removes an image of the project, by reference.
+	OpRemoveImage OperationType = 60
+	// OpRemoveDanglingImages removes a set of dangling images, by ID, and tells
+	// about them as a whole on one row.
+	OpRemoveDanglingImages OperationType = 61
 )
 
 // PlanPhase situates a node in the plan lifecycle. The Create phase converges
@@ -134,6 +141,10 @@ func (o OperationType) String() string {
 		return "CreateHookContainer"
 	case OpRemoveJob:
 		return "RemoveJob"
+	case OpRemoveImage:
+		return "RemoveImage"
+	case OpRemoveDanglingImages:
+		return "RemoveDanglingImages"
 	default:
 		return fmt.Sprintf("Unknown(%d)", int(o))
 	}
@@ -162,6 +173,8 @@ type Operation struct {
 	// engine holds: the ID of the network (OpRemoveNetwork, Name otherwise), the
 	// name a job is registered under (OpRemoveJob).
 	ID string
+	// Images are the IDs of the images OpRemoveDanglingImages removes.
+	Images []string
 	// RemoveVolumes asks OpRemoveContainer to also remove the container's
 	// anonymous volumes — what removing a hook-runner container has always done.
 	RemoveVolumes bool
@@ -183,7 +196,7 @@ type Operation struct {
 	IgnoreGone bool
 	// KeepInUse makes the removal of a resource that is still in use, or that
 	// the engine no longer has, an outcome and not a failure: the resource is
-	// left in place and the row says so (OpRemoveNetwork, OpRemoveJob). It is
+	// left in place and the row says so (OpRemoveNetwork, OpRemoveJob, OpRemoveImage). It is
 	// what a teardown has always done with a network that containers outside the
 	// project still use.
 	KeepInUse bool

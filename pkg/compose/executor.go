@@ -70,6 +70,10 @@ type planExecutor struct {
 	independentMu   sync.Mutex
 	independentErrs []error
 
+	// limiter is the --parallel budget of the plan being run, for the operations
+	// that fan out by themselves (OpRemoveDanglingImages).
+	limiter *semaphore.Weighted
+
 	// waitTimeout, when non-zero, bounds OpWaitCondition nodes only (see
 	// executeNode) -- not the rest of the plan, and with its OWN fresh
 	// window per wait node rather than a single shared deadline counted
@@ -263,6 +267,7 @@ func (exec *planExecutor) begin(plan *planning.Plan) (*planRun, error) {
 		events:           events,
 		limiter:          concurrency.NewLimiter(exec.compose.maxConcurrency),
 	}
+	exec.limiter = rs.limiter
 
 	var createNodes, startNodes []*planning.PlanNode
 	for _, node := range plan.Nodes {
@@ -434,7 +439,9 @@ func (p *phaseCancel) fail(node *planning.PlanNode, events api.EventProcessor, g
 // waitDependencies runs outside any plan stay outside the cap for the same
 // reason.
 func acquireNodeSlot(ctx context.Context, limiter *semaphore.Weighted, node *planning.PlanNode) (func(), error) {
-	if node.Operation.Type == planning.OpWaitCondition {
+	if node.Operation.Type == planning.OpWaitCondition || node.Operation.Type == planning.OpRemoveDanglingImages {
+		// the second one spends the slots of its own removals, and holding one
+		// for them to wait for would starve it
 		return func() {}, nil
 	}
 	if err := concurrency.Acquire(ctx, limiter); err != nil {
@@ -655,6 +662,10 @@ func (exec *planExecutor) executeNode(ctx context.Context, node *planning.PlanNo
 		return exec.execRemoveNetwork(ctx, op)
 	case planning.OpRemoveJob:
 		return exec.execRemoveJob(ctx, node)
+	case planning.OpRemoveImage:
+		return exec.execRemoveImage(ctx, node)
+	case planning.OpRemoveDanglingImages:
+		return exec.compose.removeProjectDanglingImages(ctx, op.Name, op.Images, exec.limiter)
 	case planning.OpDisconnectNetwork:
 		return exec.execDisconnectNetwork(ctx, op)
 	case planning.OpConnectNetwork:
