@@ -322,6 +322,69 @@ func TestPlanDown_ProviderWithoutContainer(t *testing.T) {
 `)+"\n")
 }
 
+// hookRunner is a pre_start hook container a failed run left behind.
+func hookRunner(service string) observedContainer {
+	oc := observedServiceContainer(service, 0, container.StateCreated, "")
+	oc.Name = "myproject-" + service + "-pre_start-0"
+	oc.ID = oc.Name + "-id"
+	oc.Summary.ID = oc.ID
+	oc.Summary.Labels[api.HookLabel] = preStartHookType
+	return oc
+}
+
+// The pre_start hook containers a failed run retained are removed once every
+// container of the teardown is gone, whether they belong to a service of the
+// model or to one that left it. Removing one is best effort, with its volumes.
+func TestPlanDown_RetainedHookContainersGoLast(t *testing.T) {
+	project := &types.Project{
+		Name: "myproject",
+		Services: types.Services{
+			"db":  {Name: "db"},
+			"api": startedDependency("api", "db"),
+		},
+	}
+	observed := observedRunning("db", "api")
+	observed.Orphans = []observedContainer{orphanContainer("gone", 2)}
+	observed.HookContainers = map[string][]observedContainer{
+		"db":   {hookRunner("db")},
+		"gone": {hookRunner("gone")},
+	}
+	options := downScopeOptions()
+	options.RemoveOrphans = true
+
+	plan, err := reconcile(t.Context(), project, observed, options, noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:api:1, StopContainer, down requested
+[1] -> #2 service:api:1, RemoveContainer, down requested
+[2] -> #3 service:db:1, StopContainer, down requested
+[3] -> #4 service:db:1, RemoveContainer, down requested
+[2,4] -> #5 orphan:myproject-gone-2, StopContainer, orphaned container
+[5] -> #6 orphan:myproject-gone-2, RemoveContainer, orphaned container
+[2,4,6] -> #7 hook:myproject-db-pre_start-0, RemoveContainer, retained pre_start hook container
+[2,4,6] -> #8 hook:myproject-gone-pre_start-0, RemoveContainer, retained pre_start hook container
+`)+"\n")
+	for _, node := range plan.Nodes[6:] {
+		assert.Assert(t, node.Operation.BestEffort)
+		assert.Assert(t, node.Operation.RemoveVolumes)
+	}
+}
+
+// Hook containers are removed even when the teardown has no other container.
+func TestPlanDown_RetainedHookContainersAlone(t *testing.T) {
+	project := &types.Project{Name: "myproject", Services: types.Services{"db": {Name: "db"}}}
+	observed := emptyObserved()
+	observed.HookContainers = map[string][]observedContainer{"db": {hookRunner("db")}}
+
+	plan, err := reconcile(t.Context(), project, observed, downScopeOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 hook:myproject-db-pre_start-0, RemoveContainer, retained pre_start hook container
+`)+"\n")
+}
+
 // The plan of the teardown has no network, no volume, nothing to create or start.
 func TestPlanDown_PlansNothingButTheContainers(t *testing.T) {
 	project := &types.Project{

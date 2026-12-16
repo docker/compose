@@ -141,10 +141,16 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 		tornDown = graph.WithDependents(options.Services)
 	}
 
+	// the retained hook containers are a best-effort sweep, as they were once the
+	// others were gone: not listing them must not leave the containers of the
+	// project running
+	hookContainers, hookErr := s.preStartHookContainers(ctx, projectName, options.Services)
+
 	// the containers go first, as a plan: those of the services in reverse
-	// dependency order, then the orphans. What comes next (hook containers,
-	// networks, jobs, images, volumes) is only done once they are all gone.
-	observed := downObservedState(project, containers)
+	// dependency order, then the orphans, then the retained hook containers.
+	// What comes next (networks, jobs, images, volumes) is only done once they
+	// are all gone.
+	observed := downObservedState(project, containers, hookContainers)
 	plan, err := reconcile(ctx, project, observed, ReconcileOptions{
 		Scope:         ScopeDown,
 		Services:      options.Services,
@@ -156,11 +162,10 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 		return err
 	}
 	if err := s.newPlanExecutor(project, observed).run(ctx, plan); err != nil {
-		return err
+		return errors.Join(err, hookErr)
 	}
-
-	if err := s.removePreStartHookContainers(ctx, projectName, options.Services); err != nil {
-		return err
+	if hookErr != nil {
+		return hookErr
 	}
 
 	ops := s.ensureNetworksDown(ctx, project, limiter)
@@ -516,8 +521,10 @@ func (s *composeService) removeResource(eventID string, op func() error) error {
 // downObservedState is the state of the containers `down` has listed, as the
 // plan sees them: those of every service of the project, whatever they are
 // (the one-offs of a service included when they were listed), and the ones that
-// belong to no service of it, which are removed when the orphans are.
-func downObservedState(project *types.Project, containers Containers) *observedState {
+// belong to no service of it, which are removed when the orphans are. The hook
+// containers are those the project retained after a failed pre_start hook, of
+// any service, the one that left the model included.
+func downObservedState(project *types.Project, containers Containers, hookContainers Containers) *observedState {
 	state := &observedState{
 		ProjectName:    project.Name,
 		Containers:     map[string][]observedContainer{},
@@ -533,6 +540,10 @@ func downObservedState(project *types.Project, containers Containers) *observedS
 	}
 	for _, ctr := range containers.filter(isOrphaned(project)) {
 		state.Orphans = append(state.Orphans, toObservedContainer(ctr))
+	}
+	for _, ctr := range hookContainers {
+		service := ctr.Labels[api.ServiceLabel]
+		state.HookContainers[service] = append(state.HookContainers[service], toObservedContainer(ctr))
 	}
 	return state
 }
@@ -580,13 +591,12 @@ func (s *composeService) getProjectWithResources(ctx context.Context, containers
 	return project, nil
 }
 
-// removePreStartHookContainers force-removes any pre_start hook containers that
-// were retained after a failed hook run. These containers are created without a
+// preStartHookContainers lists the pre_start hook containers that were retained
+// after a failed hook run. These containers are created without a
 // ConfigHashLabel, so getContainers and the normal teardown path never see them;
 // without this step they would survive compose down. When services is non-empty
-// the cleanup is scoped to those services; otherwise the whole project is swept.
-// Individual removal failures are logged at warn level and do not abort teardown.
-func (s *composeService) removePreStartHookContainers(ctx context.Context, projectName string, services []string) error {
+// the listing is scoped to those services; otherwise the whole project is swept.
+func (s *composeService) preStartHookContainers(ctx context.Context, projectName string, services []string) (Containers, error) {
 	var filters []client.Filters
 	if len(services) == 0 {
 		f := naming.ProjectFilter(projectName)
@@ -600,22 +610,18 @@ func (s *composeService) removePreStartHookContainers(ctx context.Context, proje
 			filters = append(filters, f)
 		}
 	}
+	var hooks Containers
 	for _, f := range filters {
 		res, err := s.apiClient().ContainerList(ctx, client.ContainerListOptions{
 			All:     true,
 			Filters: f,
 		})
 		if err != nil {
-			return err
+			// what was listed is still removed: the failure is reported, not
+			// the reason to leave those behind
+			return hooks, err
 		}
-		for _, ctr := range res.Items {
-			if _, removeErr := s.apiClient().ContainerRemove(ctx, ctr.ID, client.ContainerRemoveOptions{
-				Force:         true,
-				RemoveVolumes: true,
-			}); removeErr != nil {
-				logrus.Warnf("failed to remove retained pre_start hook container %s: %v", ctr.ID, removeErr)
-			}
-		}
+		hooks = append(hooks, res.Items...)
 	}
-	return nil
+	return hooks, nil
 }
