@@ -196,7 +196,7 @@ func TestDown_ConcurrencyIsBoundedAcrossServices(t *testing.T) {
 	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
 		Return(client.ContainerListResult{Items: containers}, nil)
 	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
-		Return(client.ContainerListResult{}, nil) // removePreStartHookContainers lookup
+		Return(client.ContainerListResult{}, nil) // preStartHookContainers lookup
 
 	// no relay-link network for this project (no provider service involved)
 	apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
@@ -238,7 +238,7 @@ func TestDown_ImagePruningSharesConcurrencyBudgetAcrossOps(t *testing.T) {
 	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
 		Return(client.ContainerListResult{}, nil)
 	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
-		Return(client.ContainerListResult{}, nil) // removePreStartHookContainers lookup
+		Return(client.ContainerListResult{}, nil) // preStartHookContainers lookup
 
 	apiClient.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
 		Filters: naming.ProjectFilter("prj").Add("dangling", "false"),
@@ -294,7 +294,7 @@ func TestDown_NetworkAndImageRemovalShareConcurrencyBudget(t *testing.T) {
 	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
 		Return(client.ContainerListResult{}, nil)
 	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
-		Return(client.ContainerListResult{}, nil) // removePreStartHookContainers lookup
+		Return(client.ContainerListResult{}, nil) // preStartHookContainers lookup
 
 	apiClient.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
 		Filters: naming.ProjectFilter("prj").Add("dangling", "false"),
@@ -1025,7 +1025,7 @@ func TestDownRemoveImages_NoLabel(t *testing.T) {
 	assert.NilError(t, err)
 }
 
-// hookFilterListOpt returns the ContainerListOptions used by removePreStartHookContainers.
+// hookFilterListOpt returns the ContainerListOptions used by preStartHookContainers.
 // When services are provided the filter is scoped per service; otherwise it matches the
 // whole project. The argument order must match the production code: project → service → hook.
 func hookFilterListOpt(services ...string) client.ContainerListOptions {
@@ -1667,6 +1667,54 @@ func TestDownRemovesRetainedPreStartHookContainers(t *testing.T) {
 	assert.NilError(t, err)
 }
 
+// TestDownHookContainersListingFailureStillRemovesTheContainers guards that a
+// failure to list the retained hook containers does not stop down before the
+// containers of the project are removed: it is reported once they are gone.
+func TestDownHookContainersListingFailureStillRemovesTheContainers(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	api, cli := prepareMocks(mockCtrl)
+	expectNoJobsEngine(api)
+	tested, err := NewComposeService(cli)
+	assert.NilError(t, err)
+
+	listErr := errors.New("connection refused")
+	api.EXPECT().ContainerList(gomock.Any(), projectFilterListOpt(false)).Return(
+		client.ContainerListResult{Items: []container.Summary{testContainer("service1", "123", false)}}, nil)
+	api.EXPECT().ContainerList(gomock.Any(), hookFilterListOpt()).Return(client.ContainerListResult{}, listErr)
+	api.EXPECT().VolumeList(gomock.Any(), gomock.Any()).Return(client.VolumeListResult{}, nil).AnyTimes()
+	api.EXPECT().NetworkList(gomock.Any(), gomock.Any()).Return(client.NetworkListResult{}, nil).AnyTimes()
+	api.EXPECT().ContainerStop(gomock.Any(), "123", gomock.Any()).Return(client.ContainerStopResult{}, nil)
+	api.EXPECT().ContainerRemove(gomock.Any(), "123", client.ContainerRemoveOptions{Force: true}).Return(client.ContainerRemoveResult{}, nil)
+
+	err = tested.Down(t.Context(), strings.ToLower(testProject), compose.DownOptions{})
+	assert.ErrorContains(t, err, listErr.Error())
+}
+
+// The hook containers listed before a listing fails are still returned, to be
+// removed: a scoped down lists them service by service.
+func TestPreStartHookContainersKeepsWhatWasListedBeforeAFailure(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	api, cli := prepareMocks(mockCtrl)
+	tested, err := NewComposeService(cli)
+	assert.NilError(t, err)
+	svc := tested.(*composeService)
+
+	listErr := errors.New("connection refused")
+	api.EXPECT().ContainerList(gomock.Any(), hookFilterListOpt("a")).
+		Return(client.ContainerListResult{Items: []container.Summary{{ID: "hook-a"}}}, nil)
+	api.EXPECT().ContainerList(gomock.Any(), hookFilterListOpt("b")).
+		Return(client.ContainerListResult{}, listErr)
+
+	hooks, err := svc.preStartHookContainers(t.Context(), strings.ToLower(testProject), []string{"a", "b"})
+	assert.ErrorIs(t, err, listErr)
+	assert.Equal(t, len(hooks), 1)
+	assert.Equal(t, hooks[0].ID, "hook-a")
+}
+
 // TestDownHookContainerRemovalFailureIsNonFatal verifies that a failure to remove a
 // retained hook container is logged as a warning but does not abort compose down.
 func TestDownHookContainerRemovalFailureIsNonFatal(t *testing.T) {
@@ -1718,7 +1766,7 @@ func TestDownHookContainerRemovalFailureIsNonFatal(t *testing.T) {
 // their teardown, in the executor.
 func tearDown(t *testing.T, svc *composeService, project *types.Project, containers ...container.Summary) error {
 	t.Helper()
-	observed := downObservedState(project, containers)
+	observed := downObservedState(project, containers, nil)
 	plan, err := reconcile(t.Context(), project, observed, ReconcileOptions{Scope: ScopeDown}, noPrompt)
 	assert.NilError(t, err)
 	return svc.newPlanExecutor(project, observed).run(t.Context(), plan)

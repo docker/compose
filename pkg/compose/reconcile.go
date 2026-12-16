@@ -1803,7 +1803,8 @@ func (r *reconciler) planStopPhase() error {
 // planDownPhase plans the teardown of `compose down` for its containers: those
 // of the targeted services and of the services depending on them are stopped
 // and removed, in reverse dependency order, then the orphans when they are asked
-// for. Networks, volumes, images and jobs are not part of the plan.
+// for, then the pre_start hook containers a failed hook left behind. Networks,
+// volumes, images and jobs are not part of the plan.
 func (r *reconciler) planDownPhase() error {
 	targets := r.options.Services
 	if len(targets) > 0 {
@@ -1819,6 +1820,7 @@ func (r *reconciler) planDownPhase() error {
 	if r.options.RemoveOrphans {
 		r.planDownOrphans()
 	}
+	r.planDownHookContainers()
 	return nil
 }
 
@@ -1941,6 +1943,43 @@ func (r *reconciler) planDownOrphans() {
 			Container:  &oc.Summary,
 			IgnoreGone: true,
 		}, stop)
+	}
+}
+
+// containersGone returns the nodes after which every container the teardown
+// removes is gone: the removals, and the end of the services that have none
+// to make (a provider service, whose plugin is part of the teardown).
+func (r *reconciler) containersGone() []*planning.PlanNode {
+	gone := slices.Clone(r.teardownEnds)
+	for _, removal := range r.removedContainers {
+		if !slices.Contains(gone, removal) {
+			gone = append(gone, removal)
+		}
+	}
+	slices.SortFunc(gone, func(a, b *planning.PlanNode) int { return cmp.Compare(a.ID, b.ID) })
+	return gone
+}
+
+// planDownHookContainers plans the removal of the pre_start hook containers a
+// failed hook run left behind, once every other container is gone: the runner
+// shares the volumes and the networks of its service. They are not replicas
+// nor orphans, and carry no config hash, hence their own observed set. A
+// removal that fails only warns, the same as the purge of a stale runner by a
+// plan that creates them: a runner that stays does not stop the teardown.
+func (r *reconciler) planDownHookContainers() {
+	gone := r.containersGone()
+	for _, service := range slices.Sorted(maps.Keys(r.observed.HookContainers)) {
+		for i := range r.observed.HookContainers[service] {
+			hook := &r.observed.HookContainers[service][i]
+			r.plan.AddNode(planning.Operation{
+				Type:          planning.OpRemoveContainer,
+				ResourceID:    "hook:" + hook.Name,
+				Cause:         "retained pre_start hook container",
+				Container:     &hook.Summary,
+				RemoveVolumes: true,
+				BestEffort:    true,
+			}, "", gone...)
+		}
 	}
 }
 

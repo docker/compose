@@ -168,7 +168,7 @@ type observedVolume struct {
 // all. Accepted corner: a runner whose service left the model is only
 // classified (and swept by --remove-orphans) while some remaining service
 // still declares pre_start hooks -- `down` removes it by hook label
-// regardless (see removePreStartHookContainers).
+// regardless (see preStartHookContainers).
 func (s *composeService) mergeHookContainers(ctx context.Context, project *types.Project, raw Containers) (Containers, error) {
 	hasPreStartHooks := false
 	for _, svc := range project.Services {

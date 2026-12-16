@@ -380,7 +380,7 @@ func TestPreStart_ExplicitHookImageUsed(t *testing.T) {
 // purge, index for the start-phase lookup — and the ABSENCE of a
 // ConfigHashLabel: getCreateConfigs stamps one unconditionally, but a runner
 // carrying it would stop being invisible to ps/start's default listing and
-// to down's normal teardown path (see removePreStartHookContainers).
+// to down's normal teardown path (see preStartHookContainers).
 func TestPreStart_CreateNameAndLabels(t *testing.T) {
 	tested, apiClient := newPreStartTestService(t)
 
