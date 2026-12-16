@@ -39,7 +39,6 @@ import (
 	"go.uber.org/mock/gomock"
 	"gotest.tools/v3/assert"
 
-	"github.com/docker/compose/v5/internal/concurrency"
 	jobsv0 "github.com/docker/compose/v5/internal/jobsapi"
 	"github.com/docker/compose/v5/internal/naming"
 	"github.com/docker/compose/v5/internal/planning"
@@ -246,8 +245,8 @@ func TestDown_ConcurrencyIsBoundedAcrossServices(t *testing.T) {
 }
 
 // TestDown_ImagePruningSharesConcurrencyBudgetAcrossOps guards against a
-// regression flagged in review: removeTaggedImagesOp and
-// removeDanglingImagesOp each opened their own bounded errgroup sized to the
+// regression flagged in review: the removal of the tagged images and the one
+// of the dangling images each opened their own bounded errgroup sized to the
 // full maxConcurrency budget, but run concurrently as two independent down
 // ops -- so combined image-removal calls could reach 2x maxConcurrency
 // instead of sharing one budget, the same class of leak
@@ -1074,14 +1073,11 @@ func prepareMocks(mockCtrl *gomock.Controller) (*mocks.MockAPIClient, *mocks.Moc
 
 // TestEnsureImagesDown_TaggedImageListingFailureStaysVisibleWithoutAbortingDown
 // guards the sibling fix to #14219 found during review: ImagesToPrune's own
-// listing call used to run synchronously inside ensureImagesDown and abort
-// it on failure, before down() ever scheduled the network/volume ops it had
-// already built — the same hazard class fixed for dangling images.
-// ensureImagesDown can no longer return an error at all (enforced by its
-// signature), so a listing failure can only surface once
-// removeTaggedImagesOp actually runs as one of down's concurrently
-// scheduled ops, and it must not prevent the sibling dangling-images op
-// from running fine on its own.
+// listing call used to run synchronously and abort the image removal on
+// failure, before down() ever scheduled the network/volume ops it had already
+// built — the same hazard class fixed for dangling images. A listing failure
+// is reported with the rest of the teardown, and it must not prevent the
+// dangling images from being listed and removed on their own.
 func TestEnsureImagesDown_TaggedImageListingFailureStaysVisibleWithoutAbortingDown(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
@@ -1101,12 +1097,8 @@ func TestEnsureImagesDown_TaggedImageListingFailureStaysVisibleWithoutAbortingDo
 		Filters: naming.ProjectFilter("prj").Add("dangling", "true"),
 	}).Return(client.ImageListResult{}, nil)
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	opErr := ops[0]()
-	assert.Error(t, opErr, listErr.Error())
-	assert.NilError(t, ops[1]()) // dangling-images op is independent, still runs fine
+	opErr := runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true})
+	assert.Error(t, opErr, listErr.Error()) // the dangling images are independent, and still listed
 
 	assert.Equal(t, len(rec.resources), 1)
 	assert.Equal(t, rec.resources[0].ID, "Tagged images")
@@ -1131,7 +1123,7 @@ func (liveCtx) String() string {
 }
 
 // TestRemoveTaggedImagesOp_ContinuesAfterOneImageFails guards a regression
-// caught in review: removeTaggedImagesOp used to share its errgroup's
+// caught in review: the removal of the tagged images used to share its errgroup's
 // derived ctx with every image removal via errgroup.WithContext, so a real
 // failure on one image canceled that ctx and made every image still queued
 // behind it fail with "context canceled" instead of actually being
@@ -1162,7 +1154,11 @@ func TestRemoveTaggedImagesOp_ContinuesAfterOneImageFails(t *testing.T) {
 	apiClient.EXPECT().ImageRemove(liveCtx{}, "repo/c:latest", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, nil)
 
-	opErr := svc.removeTaggedImagesOp(t.Context(), project, ImagePruneOptions{Mode: ImagePruneLocal, RemoveOrphans: true}, concurrency.NewLimiter(1))
+	apiClient.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
+		Filters: naming.ProjectFilter("prj").Add("dangling", "true"),
+	}).Return(client.ImageListResult{}, nil)
+
+	opErr := runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true})
 	assert.ErrorContains(t, opErr, daemonErr.Error())
 
 	// dispatch order across images is no longer deterministic now that the
@@ -1177,6 +1173,7 @@ func TestRemoveTaggedImagesOp_ContinuesAfterOneImageFails(t *testing.T) {
 	sort.Strings(events)
 	assert.DeepEqual(t, events, []string{
 		"Image repo/a:latest: Removing",
+		"Image repo/a:latest: i/o timeout", // the row of the failure says it, and does not stay on "Removing"
 		"Image repo/b:latest: Removed",
 		"Image repo/b:latest: Removing",
 		"Image repo/c:latest: Removed",
@@ -1214,10 +1211,7 @@ func TestEnsureImagesDown_ReportsDanglingImagesAsOneGroupedEvent(t *testing.T) {
 
 	// RemoveOrphans:true bypasses the per-service keep check so this test
 	// stays focused on the single-grouped-event behavior.
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	for _, op := range ops {
-		assert.NilError(t, op())
-	}
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true}))
 
 	events := make([]string, len(rec.resources))
 	for i, e := range rec.resources {
@@ -1263,10 +1257,7 @@ func TestEnsureImagesDown_SparesDanglingImagesOfOrphanedServices(t *testing.T) {
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:web-dangling", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, nil)
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local"}, nil)
-	for _, op := range ops {
-		assert.NilError(t, op())
-	}
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local"}))
 }
 
 // TestEnsureImagesDown_RemoveOrphansAlsoTakesDanglingImages guards that
@@ -1298,10 +1289,7 @@ func TestEnsureImagesDown_RemoveOrphansAlsoTakesDanglingImages(t *testing.T) {
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:orphan-dangling", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, nil)
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	for _, op := range ops {
-		assert.NilError(t, op())
-	}
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true}))
 }
 
 // newDanglingImagesFixture sets up a composeService with a capturing event
@@ -1335,11 +1323,7 @@ func TestEnsureImagesDown_NoDanglingImagesToRemove(t *testing.T) {
 		Filters: naming.ProjectFilter("prj").Add("dangling", "true"),
 	}).Return(client.ImageListResult{}, nil)
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-	for _, op := range ops {
-		assert.NilError(t, op())
-	}
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true}))
 
 	assert.DeepEqual(t, rec.resources, []compose.Resource(nil))
 }
@@ -1358,11 +1342,7 @@ func TestEnsureImagesDown_AllDanglingImagesSparedStaysSilent(t *testing.T) {
 	}}, nil)
 	// no ImageRemove expectation — a call for the spared image fails the test
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local"}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-	for _, op := range ops {
-		assert.NilError(t, op())
-	}
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local"}))
 
 	assert.DeepEqual(t, rec.resources, []compose.Resource(nil))
 }
@@ -1373,7 +1353,7 @@ func TestEnsureImagesDown_AllDanglingImagesSparedStaysSilent(t *testing.T) {
 // (we don't yet know whether it would have been a no-op or a real removal),
 // must surface as a visible error, and — critically — must not prevent the
 // rest of `down` from running: the op reports its own failure and returns
-// it, but `ensureImagesDown` itself never aborts because of it, so sibling
+// it, but the removal itself never aborts because of it, so sibling
 // ops (networks, volumes, containers) still get scheduled and run.
 func TestEnsureImagesDown_DanglingListFailureStaysVisibleWithoutAbortingDown(t *testing.T) {
 	apiClient, svc, rec, project := newDanglingImagesFixture(t)
@@ -1382,14 +1362,9 @@ func TestEnsureImagesDown_DanglingListFailureStaysVisibleWithoutAbortingDown(t *
 		Filters: naming.ProjectFilter("prj").Add("dangling", "true"),
 	}).Return(client.ImageListResult{}, listErr)
 
-	// ensureImagesDown itself must not fail: the listing error is only
-	// surfaced when the returned op actually runs, same as every other
-	// down op, so it can't block ops collected/scheduled around it.
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	opErr := ops[1]()
+	// the listing error is reported with the end of the teardown, so it can't
+	// block the other resources removed around it.
+	opErr := runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true})
 	assert.Error(t, opErr, listErr.Error())
 
 	events := make([]string, len(rec.resources))
@@ -1421,11 +1396,7 @@ func TestEnsureImagesDown_PartialRemovalFailureStaysVisibleAlongsideRemoved(t *t
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:fails", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, errdefs.ErrPermissionDenied.WithMessage("permission denied"))
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	opErr := ops[1]()
+	opErr := runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true})
 	assert.ErrorContains(t, opErr, "sha256:fails")
 
 	assert.Equal(t, len(rec.resources), 2)
@@ -1452,11 +1423,7 @@ func TestEnsureImagesDown_TotalRemovalFailureReportsPlainError(t *testing.T) {
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:fails", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, errdefs.ErrPermissionDenied.WithMessage("permission denied"))
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	opErr := ops[1]()
+	opErr := runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true})
 	assert.ErrorContains(t, opErr, "sha256:fails")
 
 	assert.Equal(t, len(rec.resources), 2)
@@ -1488,11 +1455,7 @@ func TestEnsureImagesDown_TotalFailureAlsoMentionsStillInUse(t *testing.T) {
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:fails", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, errdefs.ErrPermissionDenied.WithMessage("permission denied"))
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	opErr := ops[1]()
+	opErr := runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true})
 	assert.ErrorContains(t, opErr, "sha256:fails")
 
 	assert.Equal(t, len(rec.resources), 2)
@@ -1522,11 +1485,7 @@ func TestEnsureImagesDown_AllEligibleStillInUseDoesNotClaimRemoved(t *testing.T)
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:in-use", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, errdefs.ErrConflict.WithMessage("image is being used by a container"))
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	assert.NilError(t, ops[1]())
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true}))
 
 	assert.Equal(t, len(rec.resources), 2)
 	assert.Equal(t, rec.resources[0].ID, "Dangling images")
@@ -1556,11 +1515,7 @@ func TestEnsureImagesDown_MixedRemovedAndStillInUseKeepsBothVisible(t *testing.T
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:in-use", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, errdefs.ErrConflict.WithMessage("image is being used by a container"))
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	assert.NilError(t, ops[1]())
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true}))
 
 	assert.Equal(t, len(rec.resources), 2)
 	assert.Equal(t, rec.resources[0].ID, "Dangling images")
@@ -1593,11 +1548,7 @@ func TestEnsureImagesDown_PartialFailureAlsoMentionsStillInUse(t *testing.T) {
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:fails", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, errdefs.ErrPermissionDenied.WithMessage("permission denied"))
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	opErr := ops[1]()
+	opErr := runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true})
 	assert.ErrorContains(t, opErr, "sha256:fails")
 
 	assert.Equal(t, len(rec.resources), 2)
@@ -1625,11 +1576,7 @@ func TestEnsureImagesDown_AllEligibleAlreadyGoneReportsNoResourceFound(t *testin
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:already-gone", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, errdefs.ErrNotFound.WithMessage("already removed"))
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	assert.NilError(t, ops[1]())
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true}))
 
 	assert.Equal(t, len(rec.resources), 2)
 	assert.Equal(t, rec.resources[0].ID, "Dangling images")
@@ -2106,4 +2053,15 @@ func TestExecStopAndRemoveContainerGone(t *testing.T) {
 			}
 		})
 	}
+}
+
+// runImagesDown removes the images `down` is asked to, the way it does: they are
+// listed, then removed through the plan once there is no container left.
+func runImagesDown(t *testing.T, svc *composeService, project *types.Project, options compose.DownOptions) error {
+	t.Helper()
+	state := &observedState{ProjectName: project.Name}
+	errs := svc.observeImages(t.Context(), project, options, state)
+	plan, err := reconcile(t.Context(), &types.Project{Name: project.Name}, state, ReconcileOptions{Scope: ScopeDown}, noPrompt)
+	assert.NilError(t, err)
+	return errors.Join(append([]error{svc.newPlanExecutor(project, state).run(t.Context(), plan)}, errs...)...)
 }

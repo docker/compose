@@ -97,10 +97,8 @@ func (exec *planExecutor) execRemoveNetworkKeepInUse(ctx context.Context, node *
 }
 
 // execRemoveJob removes a job from the engine's jobs registry. Run history is
-// kept by default. A job that has gone since it was listed, or that the engine
-// reports still in use, is an outcome of the row and not a failure.
+// kept by default.
 func (exec *planExecutor) execRemoveJob(ctx context.Context, node *planning.PlanNode) error {
-	op := node.Operation
 	if exec.compose.dryRun {
 		return nil // see registerScheduledJobs
 	}
@@ -108,16 +106,31 @@ func (exec *planExecutor) execRemoveJob(ctx context.Context, node *planning.Plan
 	if err != nil {
 		return err
 	}
-	err = jobsv0.MapError(jc.Remove(ctx, &jobsv0.RemoveRequest{JobRef: op.ID}))
+	err = jobsv0.MapError(jc.Remove(ctx, &jobsv0.RemoveRequest{JobRef: node.Operation.ID}))
+	return exec.keepRemovalOutcome(node, err)
+}
+
+// execRemoveImage removes an image of the project, by reference.
+func (exec *planExecutor) execRemoveImage(ctx context.Context, node *planning.PlanNode) error {
+	_, err := exec.compose.apiClient().ImageRemove(ctx, node.Operation.Name, client.ImageRemoveOptions{})
+	return exec.keepRemovalOutcome(node, err)
+}
+
+// keepRemovalOutcome ends the row of a removal that found its resource in use,
+// or gone, on a warning and not on a failure, as removeResource does: it is the
+// outcome of the removal and the resource is left as it is. Any other error is
+// the failure of the node.
+func (exec *planExecutor) keepRemovalOutcome(node *planning.PlanNode, err error) error {
 	stillInUse, alreadyGone := classifyRemovalError(err)
+	row := progressName(node.Operation)
 	switch {
 	case stillInUse:
-		outcome := progress.New(progressName(op), api.Warning, "Resource is still in use")
+		outcome := progress.New(row, api.Warning, "Resource is still in use")
 		exec.pctx.set(node.ID, operationResult{Outcome: &outcome})
 	case alreadyGone:
-		outcome := progress.New(progressName(op), api.Done, "Warning: No resource found to remove")
+		outcome := progress.New(row, api.Done, "Warning: No resource found to remove")
 		exec.pctx.set(node.ID, operationResult{Outcome: &outcome})
-	case err != nil:
+	default:
 		return err
 	}
 	return nil

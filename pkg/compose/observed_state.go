@@ -66,6 +66,11 @@ type observedState struct {
 	// Jobs are the jobs the engine's registry holds for the project, which only a
 	// teardown observes.
 	Jobs []observedJob
+	// TaggedImages and DanglingImages are the images of the project a teardown
+	// removes when it is asked to: the tagged ones by reference, the dangling
+	// ones by ID. Only a teardown observes them.
+	TaggedImages   []string
+	DanglingImages []string
 }
 
 // observedJob is a job of the engine's jobs registry.

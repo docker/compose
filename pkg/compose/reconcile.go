@@ -1804,7 +1804,7 @@ func (r *reconciler) planStopPhase() error {
 // of the targeted services and of the services depending on them are stopped
 // and removed, in reverse dependency order, then the orphans when they are asked
 // for, then the pre_start hook containers a failed hook left behind, then the
-// networks, then the jobs. Volumes and images are not part of the plan.
+// networks, then the jobs and the images. Volumes are not part of the plan.
 func (r *reconciler) planDownPhase() error {
 	targets := r.options.Services
 	if len(targets) > 0 {
@@ -1823,6 +1823,7 @@ func (r *reconciler) planDownPhase() error {
 	r.planDownHookContainers()
 	r.planDownNetworks()
 	r.planDownJobs()
+	r.planDownImages()
 	return nil
 }
 
@@ -2023,6 +2024,35 @@ func (r *reconciler) planDownJobs() {
 			Name:        job.Name,
 			ID:          job.Ref,
 			KeepInUse:   true,
+			Independent: true,
+		}, "", gone...)
+	}
+}
+
+// planDownImages plans the removal of the images of the project that `down` was
+// asked to remove, once every container is gone: the tagged ones one by one, the
+// dangling ones as a whole, as they have no name to tell them apart by. One that
+// is in use, or gone, is left as it is and said so, and a failure does not stop
+// the others.
+func (r *reconciler) planDownImages() {
+	gone := r.containersGone()
+	for _, ref := range r.observed.TaggedImages {
+		r.plan.AddNode(planning.Operation{
+			Type:        planning.OpRemoveImage,
+			ResourceID:  "image:" + ref,
+			Cause:       "down requested",
+			Name:        ref,
+			KeepInUse:   true,
+			Independent: true,
+		}, "", gone...)
+	}
+	if len(r.observed.DanglingImages) > 0 {
+		r.plan.AddNode(planning.Operation{
+			Type:        planning.OpRemoveDanglingImages,
+			ResourceID:  "images:dangling",
+			Cause:       "down requested",
+			Name:        "Dangling images",
+			Images:      r.observed.DanglingImages,
 			Independent: true,
 		}, "", gone...)
 	}

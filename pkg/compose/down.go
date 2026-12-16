@@ -23,7 +23,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/errdefs"
@@ -150,6 +149,9 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 	// are all gone.
 	observed := downObservedState(project, containers, hookContainers)
 	listingErrs := s.observeResourcesToRemove(ctx, project, observed, len(options.Services) == 0)
+	if imageProject != nil {
+		listingErrs = append(listingErrs, s.observeImages(ctx, imageProject, options, observed)...)
+	}
 	if hookErr != nil {
 		listingErrs = append(listingErrs, hookErr)
 	}
@@ -171,10 +173,6 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 	}
 
 	var ops []downOp
-	if imageProject != nil {
-		ops = append(ops, s.ensureImagesDown(ctx, imageProject, options, limiter)...)
-	}
-
 	if options.Volumes {
 		scoped := len(options.Services) > 0
 		ops = append(ops, s.ensureVolumesDown(ctx, project, scoped, tornDown, limiter)...)
@@ -255,81 +253,42 @@ func usedByOtherServices(project *types.Project, volumeKey string, services []st
 	return false
 }
 
-func (s *composeService) ensureImagesDown(ctx context.Context, project *types.Project, options api.DownOptions, limiter *semaphore.Weighted) []downOp {
-	pruneOpts := ImagePruneOptions{
+// observeImages lists the images `down --rmi` removes, the tagged ones of the
+// project and its dangling ones, with the same rules for both: images of declared
+// services outside the teardown set are kept, and so are orphan images unless
+// RemoveOrphans is set. A listing that fails is reported under the row of the
+// images it was for, and the other one is listed all the same.
+func (s *composeService) observeImages(ctx context.Context, project *types.Project, options api.DownOptions, state *observedState) []error {
+	var errs []error
+	limiter := concurrency.NewLimiter(s.maxConcurrency)
+
+	tagged, err := NewImagePruner(s.apiClient(), project, limiter).ImagesToPrune(ctx, ImagePruneOptions{
 		Mode:          options.Images,
 		RemoveOrphans: options.RemoveOrphans,
-	}
-
-	var ops []downOp
-	if pruneOpts.Mode != ImagePruneNone {
-		ops = append(ops, func() error {
-			return s.removeTaggedImagesOp(ctx, project, pruneOpts, limiter)
-		})
-
-		// Apply the same rules to dangling and tagged images: keep images
-		// of declared services outside the teardown set and keep orphan
-		// images unless RemoveOrphans is set.
-		keep := func(img image.Summary) bool {
-			return !imageBelongsToKnownService(project, options.RemoveOrphans, img)
-		}
-		projectName := project.Name
-		ops = append(ops, func() error {
-			return s.removeDanglingImagesOp(ctx, projectName, keep, limiter)
-		})
-	}
-	return ops
-}
-
-// removeTaggedImagesOp computes the project's tagged images to prune and
-// removes them, deferring the listing (which itself calls the daemon and
-// can fail) to when the op actually runs, for the same reason
-// removeDanglingImagesOp does: a listing failure here must not abort
-// sibling down ops (network, volumes, dangling images), since — unlike
-// this op — they've already been scheduled onto the same errgroup by the
-// time `ensureImagesDown` used to fail synchronously.
-//
-// limiter is shared with the rest of down's ops (see down()'s comment) so
-// this op's fan-out doesn't spend its own full maxConcurrency budget on top
-// of removeDanglingImagesOp's, which runs concurrently with it.
-func (s *composeService) removeTaggedImagesOp(ctx context.Context, project *types.Project, pruneOpts ImagePruneOptions, limiter *semaphore.Weighted) error {
-	images, err := NewImagePruner(s.apiClient(), project, limiter).ImagesToPrune(ctx, pruneOpts)
+	})
 	if err != nil {
 		s.events.On(progress.Error("Tagged images", err.Error()))
-		return err
+		errs = append(errs, err)
 	}
+	state.TaggedImages = tagged
 
-	var mu sync.Mutex
-	var errs []error
-	// concurrency.ForEach's own error handling isn't used here since a single
-	// image failure must not cancel the shared errgroup ctx (see
-	// TestRemoveTaggedImagesOp_ContinuesAfterOneImageFails) -- every failure
-	// is collected instead, so fn itself always returns nil.
-	_ = concurrency.ForEach(ctx, limiter, images, func(ctx context.Context, img string) error {
-		if err := s.removeResource("Image "+img, func() error {
-			_, err := s.apiClient().ImageRemove(ctx, img, client.ImageRemoveOptions{})
-			return err
-		}); err != nil {
-			mu.Lock()
-			errs = append(errs, err)
-			mu.Unlock()
-		}
-		return nil
-	})
-	return errors.Join(errs...)
+	keep := func(img image.Summary) bool {
+		return !imageBelongsToKnownService(project, options.RemoveOrphans, img)
+	}
+	dangling, err := s.eligibleDanglingImages(ctx, project.Name, keep)
+	if err != nil {
+		s.events.On(progress.Error("Dangling images", err.Error()))
+		errs = append(errs, err)
+	}
+	for _, img := range dangling {
+		state.DanglingImages = append(state.DanglingImages, img.ID)
+	}
+	return errs
 }
 
-// removeDanglingImagesOp lists a project's dangling images and removes those
-// not spared by keep, deferring both the listing and the removal to when the
-// op actually runs so a failure here can't abort the rest of `down` (this op
-// runs concurrently with the other resource-removal ops, same as any of
-// them).
-//
-// It stays silent when there's nothing to remove, mirroring removeNetwork's
-// silent skip. A listing failure surfaces under the "Dangling images" label
-// as a plain error rather than the normal Removing/Removed progression,
-// since at that point we don't know whether it would have been a no-op or
-// a real removal.
+// removeProjectDanglingImages removes the dangling images of a project, and
+// tells about them as one row, whatever their number: an image ID means nothing
+// to the user.
 //
 // A removal failure keeps the "Removed" label only if at least one image
 // actually got removed — with the error visible alongside it, not
@@ -339,15 +298,10 @@ func (s *composeService) removeTaggedImagesOp(ctx context.Context, project *type
 // removed either: stillInUse (a real, not-yet-achieved goal) is checked
 // separately, the same distinction removeResource already makes per tagged
 // image (an already-gone image simply isn't counted in either bucket).
-func (s *composeService) removeDanglingImagesOp(ctx context.Context, projectName string, keep func(image.Summary) bool, limiter *semaphore.Weighted) error {
-	eventID := "Dangling images"
-	eligible, err := s.eligibleDanglingImages(ctx, projectName, keep)
-	if err != nil {
-		s.events.On(progress.Error(eventID, err.Error()))
-		return err
-	}
-	if len(eligible) == 0 {
-		return nil
+func (s *composeService) removeProjectDanglingImages(ctx context.Context, eventID string, ids []string, limiter *semaphore.Weighted) error {
+	eligible := make([]image.Summary, len(ids))
+	for i, id := range ids {
+		eligible[i] = image.Summary{ID: id}
 	}
 
 	s.events.On(progress.Removing(eventID))

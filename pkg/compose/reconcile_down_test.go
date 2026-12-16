@@ -484,6 +484,30 @@ func TestPlanDown_JobsGoOnceTheContainersAre(t *testing.T) {
 	}
 }
 
+// The images down is asked to remove go once the containers are: the tagged ones
+// one by one, the dangling ones together as they have no name.
+func TestPlanDown_ImagesGoOnceTheContainersAre(t *testing.T) {
+	project := &types.Project{Name: "myproject", Services: types.Services{"db": {Name: "db"}}}
+	observed := observedRunning("db")
+	observed.TaggedImages = []string{"myproject-db:latest", "repo/other:1"}
+	observed.DanglingImages = []string{"sha256:aaa", "sha256:bbb"}
+
+	plan, err := reconcile(t.Context(), project, observed, downScopeOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:db:1, StopContainer, down requested
+[1] -> #2 service:db:1, RemoveContainer, down requested
+[2] -> #3 image:myproject-db:latest, RemoveImage, down requested
+[2] -> #4 image:repo/other:1, RemoveImage, down requested
+[2] -> #5 images:dangling, RemoveDanglingImages, down requested
+`)+"\n")
+	assert.DeepEqual(t, plan.Nodes[4].Operation.Images, []string{"sha256:aaa", "sha256:bbb"})
+	for _, node := range plan.Nodes[2:] {
+		assert.Assert(t, node.Operation.Independent, node.Operation.ResourceID)
+	}
+}
+
 // A resource the engine does not have is not planned: no network, no volume,
 // nothing to create or start.
 func TestPlanDown_PlansNothingButTheContainers(t *testing.T) {
