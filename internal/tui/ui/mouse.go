@@ -127,6 +127,7 @@ func (m Model) dispatch(a hitAct, dbl bool) (tea.Model, tea.Cmd) {
 			c := m.ck.clone()
 			c.tab = a.n
 			m.ck = c
+			return m.askInspect()
 		}
 		return m, nil
 	case hitCursor, hitCell:

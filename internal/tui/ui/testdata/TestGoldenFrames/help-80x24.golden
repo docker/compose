@@ -1,24 +1,24 @@
  ◆ compose  shop  ○ watch off · ✔ 3 ● 3 ◔ 1 ✗ 1                  ● engine 14:06 
   1╭─ Keys · cockpit ───────────────────────────────────────────────────────╮   
-▌ ✗│                                                                        │hy 
-─ l│  Look around                                                           │s ─
-api│   ← →  tab        move the focus along the service strip               │   
-pro│   1-9             show only that service's logs (more digits add or r… │   
-api│   0  esc          all services                                         │3/…
-que│   @               pick the services whose logs are shown               │   
-wor│   l               solo the focused service's logs                      │   
-db │   enter           details of the focused service                       │   
-api│   ]  [            next / previous tab of the focus card (Diagnosis, L… │   
-que│   !               why is it failing? (probe log, errors, dependencies… │   
-api│                                                                        │4/…
-mai│  Act (a verb opens a picker: enter = focused, digit = that service, *… │2 …
-wor│   r               restart                                              │   
-pro│   s  S            stop · start                                         │   
-db │   p               pause · unpause                                      │ W…
-api│   e               shell in the service                                 │   
-que│   o               open the first published port in the browser         │   
-─ a│   R               force-recreate (asks)                                │s ─
+▌ ✗│  About  compose v2.40.3  ·  engine 29.1.2  ·  context desktop-linux    │hy 
+─ l│                                                                        │s ─
+api│  Look around                                                           │   
+pro│   ← →  tab        move the focus along the service strip               │   
+api│   1-9             show only that service's logs (more digits add or r… │3/…
+que│   0  esc          all services                                         │   
+wor│   @               pick the services whose logs are shown               │   
+db │   l               solo the focused service's logs                      │   
+api│   enter           details of the focused service                       │   
+que│   ]  [            next / previous tab of the focus card (Diagnosis, L… │   
+api│   !               why is it failing? (probe log, errors, dependencies… │4/…
+mai│                                                                        │2 …
+wor│  Act (a verb opens a picker: enter = focused, digit = that service, *… │   
+pro│   r               restart                                              │   
+db │   s  S            stop · start                                         │ W…
+api│   p               pause · unpause                                      │   
+que│   e               shell in the service                                 │   
+─ a│   o               open the first published port in the browser         │s ─
 14:│                                                                        │   
 14:│   esc  close   1–18 of 44 · ↑↓ scroll                                  │   
-  r╰────────────────────────────────────────────────────────────────────────╯it 
+  r╰────────────────────────────────────────────────────────────────────────╯uit
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

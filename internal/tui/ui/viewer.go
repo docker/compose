@@ -381,17 +381,3 @@ func (m Model) viewViewer(r rend) string {
 	title := p.txt(t.faint, "$ ") + p.bold(t.fg, ansi.Truncate(v.cli, width-14, t.ch("…", "~")))
 	return p.box(title, p.txt(t.muted, "output"), body, width, height, t.accent)
 }
-
-// cleanLine makes a line of output safe to draw: no escape sequences, a
-// carriage return keeps what was written last (progress lines), tabs are spaces.
-func cleanLine(s string) string {
-	s = ansi.Strip(s)
-	if i := strings.LastIndex(s, "\r"); i >= 0 {
-		if rest := s[i+1:]; rest != "" {
-			s = rest
-		} else {
-			s = strings.TrimRight(s[:i], "\r")
-		}
-	}
-	return strings.ReplaceAll(s, "\t", "    ")
-}

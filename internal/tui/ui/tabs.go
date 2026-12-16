@@ -19,9 +19,8 @@ import (
 	"strconv"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-
-	"github.com/docker/compose/v5/internal/tui/client"
 )
 
 // The focus card and the details overlay have tabs: the diagnosis first
@@ -46,11 +45,11 @@ func (r rend) tabStrip(active int, width int) string {
 	return r.pad(r.sp(1)+strings.Join(parts, r.txt(t.faint, t.ch("│", "|"))), width)
 }
 
-func (m Model) cycleTab(d int) Model {
+func (m Model) cycleTab(d int) (Model, tea.Cmd) {
 	c := m.ck.clone()
 	c.tab = (c.tab + d + len(tabNames)) % len(tabNames)
 	m.ck = c
-	return m
+	return m.askInspect() // the Health and Inspect tabs show what the engine says
 }
 
 // serviceTab renders the active tab of a service into at most height rows
@@ -234,7 +233,7 @@ func (c *cockpit) inspectTab(m Model, r rend, name string, width int) []string {
 		b = append(b, r.pad(r.sp(1)+r.txt(t.stateColor(ct.State), t.glyph(ct.State, m.spin))+r.sp(1)+r.bold(t.fg, ct.Name)+r.txt(t.muted, "  "+ct.Status), width))
 	}
 	if !have {
-		return append(b, "", r.sp(1)+r.txt(t.muted, "reading the engine… "+t.glyph(client.StateBuilding, m.spin)))
+		return append(b, "", c.reading(m, r, name, "reading the engine…"))
 	}
 	if ie.err != "" {
 		return append(b, "", r.sp(1)+r.txt(t.muted, "engine: "+ie.err))

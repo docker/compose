@@ -20,5 +20,5 @@ que│ Recent errors                               heuristic · last 200 lines �
 ─ a│  ERROR  amqp: dial tcp queue:5672: connect: connection refused (ret…×4 │s ─
 14:│                                                                        │   
 14:│  l api logs  r restart  b rebuild  e shell  ! next problem  esc close  │   
-  r╰────────────────────────────────────────────────────────────────────────╯it 
+  r╰────────────────────────────────────────────────────────────────────────╯uit
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

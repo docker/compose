@@ -132,6 +132,7 @@ func (m Model) Init() tea.Cmd {
 		tea.RequestBackgroundColor,
 		resolveCmd(m.opts.Context, m.opts.Client),
 		projectsCmd(m.opts.Context, m.opts.Client),
+		pingCmd(m.opts.Context, m.opts.Client),
 	}
 	if !m.opts.NoTick {
 		cmds = append(cmds, tickCmd())
@@ -236,6 +237,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case pingMsg:
+		m.env = m.opts.Client.Env() // the engine's version is known after the first answer
 		m.engineOK = msg.err == nil
 		if msg.err != nil {
 			m.engineEr = msg.err.Error()
@@ -302,6 +304,11 @@ func (m Model) onTick() (tea.Model, tea.Cmd) {
 	if m.screen == scrProjects {
 		var cmd tea.Cmd
 		m, cmd = m.maybePreview()
+		cmds = append(cmds, cmd)
+	}
+	if m.screen == scrCockpit {
+		var cmd tea.Cmd
+		m, cmd = m.askInspect()
 		cmds = append(cmds, cmd)
 	}
 	return m, tea.Batch(cmds...)
@@ -403,7 +410,7 @@ func (m Model) render() string {
 	frame := m.renderMarked(reg)
 	frame, rects := extractHits(frame, reg)
 	m.hits.set(rects)
-	return frame
+	return sanitizeFrame(frame)
 }
 
 func (m Model) renderMarked(reg *hitReg) string {

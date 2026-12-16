@@ -46,7 +46,9 @@ func TestFirstTimeUserTasks(t *testing.T) {
 	t.Run("start a project that is not running", func(t *testing.T) {
 		h := newHarness(t, harnessOpts{w: 120, h: 40, dark: true, fake: stoppedShop()})
 		h.pressHint("open") // the project list says what enter does
-		h.pressHint("up")
+		h.pressHint("up…")
+		h.mustContain("$ docker compose up -d") // the dialog opens on the plain command
+		h.pressHint("run")
 		assert.DeepEqual(t, h.fake.Calls(), []string{"docker compose up -d"})
 	})
 	t.Run("build every service", func(t *testing.T) {

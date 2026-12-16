@@ -44,6 +44,10 @@ func (e *statsEngine) Ping(context.Context, mobyclient.PingOptions) (mobyclient.
 	return mobyclient.PingResult{}, nil
 }
 
+func (e *statsEngine) ServerVersion(context.Context, mobyclient.ServerVersionOptions) (mobyclient.ServerVersionResult, error) {
+	return mobyclient.ServerVersionResult{Version: "29.0.0"}, nil
+}
+
 func (e *statsEngine) ContainerInspect(context.Context, string, mobyclient.ContainerInspectOptions) (mobyclient.ContainerInspectResult, error) {
 	return mobyclient.ContainerInspectResult{}, errors.New("not scripted")
 }

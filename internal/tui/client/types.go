@@ -50,7 +50,10 @@ func (r Ref) HasModel() bool { return len(r.ConfigFiles) > 0 }
 type Env struct {
 	Context       string // docker context name
 	Host          string // daemon endpoint
-	ServerVersion string
+	ServerVersion string // version of the engine, once it answered
+	// ComposeVersion is the version of this Compose, as `docker compose version`
+	// prints it ("v2.40.3", "1da84f7.m" for a make build, "dev abc1234" otherwise).
+	ComposeVersion string
 }
 
 // ProjectSummary is one row of the project list (`docker compose ls`).

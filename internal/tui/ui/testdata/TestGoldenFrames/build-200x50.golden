@@ -1,4 +1,4 @@
- ◆ compose  shop  │  ○ watch off  │  8 services  ✔ 3 ● 3 ◔ 1 ✗ 1  │  compose.yaml + compose.override.yaml  ~/src/shop                            context desktop-linux  │  ● engine 29.1.2  │  14:06:22 
+ ◆ compose  shop  │  ○ watch off  │  8 services  ✔ 3 ● 3 ◔ 1 ✗ 1  │  compose.yaml + compose.override.yaml  ~/src/shop        context desktop-linux  │  compose v2.40.3  │  ● engine 29.1.2  │  14:06:22 
                                                                                                                                                                                                         
 ╭───────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮
 │ 1 api                 │ │ 2 cache              │ │ 3 db                 │ │ 4 mail               │ │ 5 proxy              │ │ 6 queue              │ │ 7 web                │ │ 8 worker ×2          │
@@ -17,22 +17,22 @@
 │ 14:06:02.510 db     │ LOG duration: 1.551 ms  statement: SE│                                                                            │                                                            │
 │ 14:06:03.004 worker │ warn worker[2] job 8812 retrying: ups│   b  build ‹ always (rebuild what has a build section) ›                   │                         every 10s · timeout 5s · retries 3 │
 │ 14:06:04.411 api    │ WARN http: GET /health 503 5001ms — d│   p  pull  ‹ per service (its pull_policy) ›                               │S http://localhost:8080/health                              │
-│ 14:06:05.016 proxy  │ INF GET /api/products 200 14ms router│                                                                            │✗  503 Service Unavailable                               5s │
-│ 14:06:06.137 api    │ ERROR amqp: dial tcp queue:5672: conn│   ◉ 1 ✗ api             build → shop-api:dev                               │✗  503 Service Unavailable                               5s │
-│ 14:06:07.840 queue  │ info Ready to start client connection│ ▸ ◉ 2 ✔ cache           redis:7                                            │✗  timeout after 5s                                      5s │
-│ 14:06:09.913 worker │ info worker[1] job 8810 done in 412ms│   ○ 3 ✔ db              postgres:17                                        │✔  200 OK                                              12ms │
-│ 14:06:10.221 db     │ LOG checkpoint starting: time        │   ○ 4 ● mail            axllent/mailpit                                    │                                                            │
-│ 14:06:12.004 api    │ WARN http: GET /health 503 5002ms — d│   ○ 5 ● proxy           traefik:v3                                         │                                                  condition │
-│ 14:06:13.388 queue  │ warn Waiting for Mnesia tables for 30│   ○ 6 ◔ queue           rabbitmq:4-management                              │ ✔ healthy     service_healthy                              │
-│ 14:06:14.137 api    │ ERROR amqp: dial tcp queue:5672: conn│   ○ 7 ✔ web             build → shop-web:dev                               │ ✔ healthy     service_started                              │
-│ 14:06:15.770 mail   │ INF [smtp] message 1f3a from orders@s│   ○ 8 ● worker          shop-worker:dev                                    │ ◔ starting    service_healthy                   ◀ blocking │
-│ 14:06:17.250 worker │ warn worker[2] job 8813 retrying: ups│                                                                            │                                                            │
-│ 14:06:18.940 proxy  │ INF GET /api/cart 503 5003ms router=a│  target 2 of 8 marked                                                      │rs                               heuristic · last 200 lines │
-│ 14:06:20.006 db     │ LOG duration: 0.912 ms  statement: UP│  $ docker compose up -d --build api cache                                  │p: dial tcp queue:5672: connect: connection refused (ret…×4 │
-│ 14:06:21.412 api    │ WARN http: GET /health 503 5001ms — d│                                                                            │                                                            │
-│ 14:06:22.030 queue  │ info Server startup complete; 14 plug│  enter run  space mark  a all  n none  / find  f more flags  esc cancel    │80→8080                                                     │
-│                                                            ╰────────────────────────────────────────────────────────────────────────────╯op-api:dev                                                  │
-│                                                                                                                           │ │  watch   sync ./api                                                    │
+│ 14:06:05.016 proxy  │ INF GET /api/products 200 14ms router│  [ ] r recreate  [ ] d no-deps  [ ] o orphans  [ ] w wait                  │✗  503 Service Unavailable                               5s │
+│ 14:06:06.137 api    │ ERROR amqp: dial tcp queue:5672: conn│                                                                            │✗  503 Service Unavailable                               5s │
+│ 14:06:07.840 queue  │ info Ready to start client connection│   ◉ 1 ✗ api             build → shop-api:dev                               │✗  timeout after 5s                                      5s │
+│ 14:06:09.913 worker │ info worker[1] job 8810 done in 412ms│ ▸ ◉ 2 ✔ cache           redis:7                                            │✔  200 OK                                              12ms │
+│ 14:06:10.221 db     │ LOG checkpoint starting: time        │   ○ 3 ✔ db              postgres:17                                        │                                                            │
+│ 14:06:12.004 api    │ WARN http: GET /health 503 5002ms — d│   ○ 4 ● mail            axllent/mailpit                                    │                                                  condition │
+│ 14:06:13.388 queue  │ warn Waiting for Mnesia tables for 30│   ○ 5 ● proxy           traefik:v3                                         │ ✔ healthy     service_healthy                              │
+│ 14:06:14.137 api    │ ERROR amqp: dial tcp queue:5672: conn│   ○ 6 ◔ queue           rabbitmq:4-management                              │ ✔ healthy     service_started                              │
+│ 14:06:15.770 mail   │ INF [smtp] message 1f3a from orders@s│   ○ 7 ✔ web             build → shop-web:dev                               │ ◔ starting    service_healthy                   ◀ blocking │
+│ 14:06:17.250 worker │ warn worker[2] job 8813 retrying: ups│   ○ 8 ● worker          shop-worker:dev                                    │                                                            │
+│ 14:06:18.940 proxy  │ INF GET /api/cart 503 5003ms router=a│                                                                            │rs                               heuristic · last 200 lines │
+│ 14:06:20.006 db     │ LOG duration: 0.912 ms  statement: UP│  target 2 of 8 marked                                                      │p: dial tcp queue:5672: connect: connection refused (ret…×4 │
+│ 14:06:21.412 api    │ WARN http: GET /health 503 5001ms — d│  $ docker compose up -d --build api cache                                  │                                                            │
+│ 14:06:22.030 queue  │ info Server startup complete; 14 plug│                                                                            │80→8080                                                     │
+│                                                            │  enter run  space mark  a all  n none  / find  f more flags  esc cancel    │op-api:dev                                                  │
+│                                                            ╰────────────────────────────────────────────────────────────────────────────╯nc ./api                                                    │
 │                                                                                                                           │ │          rebuild go.mod                                                │
 │                                                                                                                           │ │                                                                        │
 │                                                                                                                           │ │ Latest logs                                                        api │
@@ -46,5 +46,5 @@
 │ 14:04:08  ✗ health  api          api unhealthy                                                                                                                                                       │
 │ 13:56:22  ✔ start   cache, db, … started 8 containers                                                                                                                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  r  restart   b  build   s  stop  │   !  why   enter  details   1-9  solo  │   W  watch   U  up   u  up…   D  down  │   /  search  │   ctrl+p  palette  │   P  projects  │   ?  help   q  quit         
+  r  restart   b  build   s  stop   e  shell  │   !  why   enter  details   1-9  solo  │   W  watch   U  up…   D  down  │   /  search  │   ctrl+p  palette  │   P  projects  │   ?  help   q  quit      
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                                                                                             8 services · 9 containers · 1 with a problem 

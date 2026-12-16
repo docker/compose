@@ -17,6 +17,8 @@
 package ui
 
 import (
+	"crypto/rand"
+	hexEncode "encoding/hex"
 	"regexp"
 	"strconv"
 	"strings"
@@ -60,7 +62,7 @@ func (r rend) hit(a hitAct, s string) string {
 		return s
 	}
 	r.reg.acts = append(r.reg.acts, a)
-	return "\x1b]777;h;" + strconv.Itoa(len(r.reg.acts)-1) + "\x07" + s + "\x1b]777;e\x07"
+	return "\x1b]777;h;" + hitNonce + ";" + strconv.Itoa(len(r.reg.acts)-1) + "\x07" + s + "\x1b]777;e;" + hitNonce + "\x07"
 }
 
 // hitLines marks every line of a block (a box, a tile) separately.
@@ -129,7 +131,17 @@ func (b *hitBox) at(x, y int) (hitAct, bool) {
 	return best.act, found
 }
 
-var hitMark = regexp.MustCompile("\x1b\\]777;(?:h;(\\d+)|e)\x07")
+// hitNonce is a secret of this process: a string from a compose file or the
+// engine cannot contain a valid mark, whatever escape bytes it holds.
+var hitNonce = func() string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return hexEncode.EncodeToString(b[:])
+}()
+
+var hitMark = regexp.MustCompile("\x1b\\]777;(?:h;" + hitNonce + ";(\\d+)|e;" + hitNonce + ")\x07")
 
 // extractHits removes the marks from a frame and returns the regions they delimited.
 func extractHits(frame string, reg *hitReg) (string, []hitRect) {

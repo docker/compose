@@ -18,6 +18,7 @@ package compose
 
 import (
 	"os"
+	"runtime/debug"
 	"testing"
 
 	"github.com/docker/cli/cli-plugins/metadata"
@@ -31,4 +32,20 @@ func TestTuiSelfIsThisBinaryStandaloneAndDockerComposeAsAPlugin(t *testing.T) {
 	assert.DeepEqual(t, tuiSelf(), []string{exe})
 	t.Setenv(metadata.ReexecEnvvar, "/usr/bin/docker")
 	assert.DeepEqual(t, tuiSelf(), []string{"/usr/bin/docker", "compose"})
+}
+
+func TestTuiVersionIsWhatComposeVersionPrintsAndDegradesForDevBuilds(t *testing.T) {
+	none := func() (*debug.BuildInfo, bool) { return nil, false }
+	assert.Equal(t, tuiVersion("v2.40.3", none), "v2.40.3")
+	assert.Equal(t, tuiVersion("1da84f7.m", none), "1da84f7.m")
+	assert.Equal(t, tuiVersion("dev", none), "dev")
+	assert.Equal(t, tuiVersion("", none), "dev")
+	withVCS := func(modified string) func() (*debug.BuildInfo, bool) {
+		return func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: "0123456789abcdef"}, {Key: "vcs.modified", Value: modified}}}, true
+		}
+	}
+	assert.Equal(t, tuiVersion("dev", withVCS("false")), "dev 0123456")
+	assert.Equal(t, tuiVersion("dev", withVCS("true")), "dev 0123456+")
+	assert.Equal(t, tuiVersion("v2.40.3", withVCS("true")), "v2.40.3")
 }

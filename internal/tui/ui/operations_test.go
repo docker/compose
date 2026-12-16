@@ -36,12 +36,12 @@ func TestUpShowsBuildProgressThenTheFullFailure(t *testing.T) {
 		client.OpUpdate{Resource: "build", Text: "#7 [web 4/9] RUN npm ci", Status: "working"},
 	)
 	h := newHarness(t, harnessOpts{w: 120, h: 40, dark: true, fake: f})
-	h.keysSeq("enter", "U")
+	h.keysSeq("enter", "U", "enter")
 	h.waitContain("failed to solve")             // the activity line says what failed...
 	h.mustContain("✗ port is already allocated") // ...and the canvas keeps the whole error
 	h.mustContain("! why")
 	// still usable: the stack can be tried again
-	h.key("U")
+	h.keysSeq("U", "enter")
 	assert.Equal(t, len(h.fake.Calls()), 2)
 }
 
@@ -166,7 +166,7 @@ func TestEditedComposeFileIsFlaggedUntilUpApplies(t *testing.T) {
 	h := newHarness(t, harnessOpts{w: 120, h: 40, dark: true, fake: f})
 	h.key("enter")
 	h.mustContain("compose.yaml changed since the containers were created")
-	h.key("U")
+	h.keysSeq("U", "enter")
 	h.waitFor("the operation to finish", func() bool { return !h.m.ck.opRunning() })
 	assert.Assert(t, !h.contains("changed since the containers were created"), h.screen())
 }

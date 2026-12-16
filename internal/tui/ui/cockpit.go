@@ -51,10 +51,9 @@ type activity struct {
 }
 
 type inspEntry struct {
-	in   client.Inspection
-	err  string
-	at   time.Time
-	busy bool
+	in  client.Inspection
+	err string
+	at  time.Time
 }
 
 type session struct {
@@ -124,7 +123,8 @@ type cockpit struct {
 	ticks       int
 	seen        map[string]stateAt
 
-	stats     map[string]series // CPU and memory history by service
+	inspAsked map[string]time.Time // when the engine was last asked about a service
+	stats     map[string]series    // CPU and memory history by service
 	statsBusy bool
 	lastStats time.Time
 	building  map[string][2]int // build step (done, total) by service, while an operation builds it
@@ -235,8 +235,10 @@ func snapshotCmd(ctx context.Context, cl client.Client, ref client.Ref, id int) 
 	}
 }
 
-func inspectCmd(ctx context.Context, cl client.Client, ref client.Ref, id int, service string) tea.Cmd {
+func inspectCmd(root context.Context, cl client.Client, ref client.Ref, id int, service string) tea.Cmd {
 	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(root, inspectDeadline)
+		defer cancel()
 		in, err := cl.Inspect(ctx, ref, service)
 		return inspectMsg{sess: id, service: service, in: in, err: err}
 	}
@@ -386,23 +388,100 @@ func (m Model) onSnapshot(msg snapshotMsg) (Model, tea.Cmd) {
 	}
 	c.prob = min(c.prob, max(len(problemsOf(c.snap))-1, 0))
 	m.ck = c
-	return m, c.inspectFocusCmd(m)
+	return m.askInspect()
 }
 
-// inspectFocusCmd refreshes the engine's view of the focused service when it
-// has a problem (for the focus card and the diagnosis).
-func (c *cockpit) inspectFocusCmd(m Model) tea.Cmd {
-	if !c.have || c.focus >= len(c.snap.Services) {
-		return nil
+// What the engine is asked about, and when. The inspection feeds the Health and
+// Inspect tabs, the probe log of the diagnosis and the "restarts" of a card:
+// it is read for the focused service and for the one of an open card or
+// diagnosis, again every inspectEvery while it is on screen. A call that does not answer
+// is given up after inspectDeadline, and the screen says so after
+// inspectPatience instead of reading for ever.
+const (
+	inspectEvery    = 4 * time.Second
+	inspectPatience = 8 * time.Second
+	inspectDeadline = 10 * time.Second
+	// at most this many questions are out at once, whatever the focus does
+	inspectMaxInFlight = 3
+)
+
+// inspectTargets are the services whose inspection is on screen or about to be.
+func (m Model) inspectTargets() []string {
+	c := m.ck
+	var out []string
+	add := func(n string) {
+		if n != "" && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
 	}
-	svc := c.snap.Services[c.focus]
-	if !svc.State().Faulty() && svc.State() != client.StateStarting {
-		return nil
+	if c.have && c.focus < len(c.snap.Services) {
+		add(c.snap.Services[c.focus].Name) // the focus card shows its probe log whatever its state
 	}
-	if e, ok := c.insp[svc.Name]; ok && (e.busy || m.now.Sub(e.at) < 4*time.Second) {
-		return nil
+	if m.ov.kind == ovCard || m.ov.kind == ovDiag {
+		add(m.ov.service)
 	}
-	return inspectCmd(m.opts.Context, m.opts.Client, c.ref, c.id, svc.Name)
+	return out
+}
+
+// askInspect asks the engine about what is on screen and is due.
+func (m Model) askInspect() (Model, tea.Cmd) {
+	if m.ck == nil || m.screen != scrCockpit || !m.ck.have || m.ck.stale {
+		return m, nil
+	}
+	c := m.ck
+	var cc *cockpit
+	var cmds []tea.Cmd
+	inFlight := 0
+	for n, asked := range c.inspAsked {
+		if e, ok := c.insp[n]; (!ok || e.at.Before(asked)) && m.now.Sub(asked) < inspectDeadline {
+			inFlight++
+		}
+	}
+	for _, n := range m.inspectTargets() {
+		if inFlight >= inspectMaxInFlight {
+			break
+		}
+		asked, wasAsked := c.inspAsked[n]
+		e, answered := c.insp[n]
+		switch {
+		case wasAsked && (!answered || e.at.Before(asked)):
+			continue // the question is still out
+		case answered && m.now.Sub(e.at) < inspectEvery:
+			continue
+		}
+		if cc == nil {
+			cc = c.clone()
+			cc.inspAsked = maps.Clone(c.inspAsked)
+			if cc.inspAsked == nil {
+				cc.inspAsked = map[string]time.Time{}
+			}
+		}
+		cc.inspAsked[n] = m.now
+		inFlight++
+		cmds = append(cmds, inspectCmd(m.opts.Context, m.opts.Client, c.ref, c.id, n))
+	}
+	if cc != nil {
+		m.ck = cc
+	}
+	return m, tea.Batch(cmds...)
+}
+
+// waiting says that the engine has been asked about a service for too long.
+func (c *cockpit) waitedTooLong(m Model, name string) bool {
+	t, ok := c.inspAsked[name]
+	return ok && m.now.Sub(t) >= inspectPatience
+}
+
+// reading is the line shown while an inspection is awaited.
+func (c *cockpit) reading(m Model, r rend, name, what string) string {
+	t := r.t
+	if c.stale {
+		return r.sp(1) + r.txt(t.warn, "engine unreachable — what was read last is shown, nothing new can be")
+	}
+	if c.waitedTooLong(m, name) {
+		return r.sp(1) + r.txt(t.warn, "the engine did not answer in "+since(m.now.Sub(c.inspAsked[name]))+" — giving up at "+since(inspectDeadline))
+	}
+	return r.sp(1) + r.txt(t.muted, what+" "+t.glyph(client.StateBuilding, m.spin))
 }
 
 func (c *cockpit) matches(l logbuf.Line) bool {
@@ -429,7 +508,7 @@ func (c *cockpit) addLogs(lines []client.LogLine) {
 	ls := make([]logbuf.Line, 0, len(lines))
 	fresh := 0
 	for _, l := range lines {
-		bl := logbuf.Line{Time: l.Time, Service: l.Service, Replica: l.Replica, Text: clip(l.Text), Stderr: l.Stderr, Note: l.Note}
+		bl := logbuf.Line{Time: l.Time, Service: l.Service, Replica: l.Replica, Text: clip(cleanLine(l.Text)), Stderr: l.Stderr, Note: l.Note}
 		ls = append(ls, bl)
 		if c.matches(bl) {
 			fresh++

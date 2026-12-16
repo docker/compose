@@ -157,22 +157,36 @@ func (c *cockpit) header(m Model, r rend, width int, compact bool) string {
 		if !m.engineOK {
 			eng = r.bold(t.err, t.ch("✗", "x")+" engine down")
 		}
-		return r.lr(left, eng+r.sp(1)+r.txt(t.sub, m.now.Format("15:04")+" "), width)
+		right := eng + r.sp(1) + r.txt(t.sub, m.now.Format("15:04")+" ")
+		if with := m.composeTag(r, false) + right; w(left)+w(with)+2 <= width { // the version only when there is room
+			right = with
+		}
+		return r.lr(left, right, width)
 	}
 	sep := r.txt(t.faint, "  "+t.ch("│", "|")+"  ")
-	right := ""
-	if ctx := m.env.Context; ctx != "" {
-		right = r.txt(t.muted, "context ") + r.txt(t.sub, ctx) + sep
-	}
-	if m.engineOK {
-		right += r.txt(t.ok, t.ch("●", "*")) + r.txt(t.muted, " engine ")
-		if m.env.ServerVersion != "" {
-			right += r.txt(t.sub, m.env.ServerVersion)
+	mkRight := func(withVersion bool) string {
+		right := ""
+		if ctx := m.env.Context; ctx != "" {
+			right = r.txt(t.muted, "context ") + r.txt(t.sub, ctx) + sep
 		}
-	} else {
-		right += r.bold(t.err, t.ch("✗", "x")+" engine unreachable")
+		if withVersion {
+			right += m.composeTag(r, true)
+		}
+		if m.engineOK {
+			right += r.txt(t.ok, t.ch("●", "*")) + r.txt(t.muted, " engine ")
+			if m.env.ServerVersion != "" {
+				right += r.txt(t.sub, m.env.ServerVersion)
+			}
+		} else {
+			right += r.bold(t.err, t.ch("✗", "x")+" engine unreachable")
+		}
+		return right + sep + r.txt(t.sub, m.now.Format("15:04:05")+" ")
 	}
-	right += sep + r.txt(t.sub, m.now.Format("15:04:05")+" ")
+	// the version goes first when the line is full: never the logo, the engine or the clock
+	right := mkRight(true)
+	if w(left)+w(right)+2 > width {
+		right = mkRight(false)
+	}
 	// optional parts, in order of importance, while they fit
 	optional := []string{sep + watch}
 	if summary != "" {
@@ -848,7 +862,7 @@ func (c *cockpit) launchpadLines(r rend, height int) []string {
 		}
 	}
 	lines = append(lines, "",
-		r.footerKeys([][2]string{{"U", "up"}, {"u", "up… (pick services, build, pull)"}, {"b", "build…"}, {"W", "up + watch"}, {"?", "help"}}),
+		r.footerKeys([][2]string{{"U", "up… (all, or pick services · build · pull)"}, {"b", "build…"}, {"W", "up + watch"}, {"?", "help"}}),
 		r.sp(1)+r.txt(t.faint, "$ ")+r.txt(t.muted, "docker compose up -d"))
 	for len(lines) < height {
 		lines = append(lines, "")
@@ -908,9 +922,9 @@ func (c *cockpit) activityLines(m Model, r rend, width, n int, compact bool) []s
 		out = append(out, c.activityLine(m, r, c.acts[i], width, compact))
 	}
 	if len(out) == 0 {
-		msg := "No operation yet — U up · u up… · W watch · r restart · b build. Each one shows its docker compose command here."
+		msg := "No operation yet — U up… · W watch · r restart · b build. Each one shows its docker compose command here."
 		if compact {
-			msg = "No operation yet — U up · u up… · W watch · r restart · b build"
+			msg = "No operation yet — U up… · W watch · r restart · b build"
 		}
 		out = append(out, r.sp(1)+r.txt(r.t.muted, msg))
 	}
@@ -947,8 +961,7 @@ func (c *cockpit) hints() []keyHint {
 		{"1-9", "solo", 2, 1},
 		{"@", "scope", 6, 1},
 		{"W", "watch", 2, 2},
-		{"U", "up", 2, 2},
-		{"u", "up…", 5, 2},
+		{"U", "up…", 2, 2},
 		{"D", "down", 2, 2},
 		{"/", "search", 5, 3},
 		{"w", "wrap", 6, 3},

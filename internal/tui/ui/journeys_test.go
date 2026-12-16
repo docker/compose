@@ -49,7 +49,7 @@ func TestJourneyBudget(t *testing.T) {
 		check func(t *testing.T, h *harness)
 	}
 	journeys := []journey{
-		{"J1 start the stack", stoppedShop, []string{"enter", "U"}, func(t *testing.T, h *harness) {
+		{"J1 start the stack", stoppedShop, []string{"enter", "U", "enter"}, func(t *testing.T, h *harness) {
 			assert.Assert(t, slices.Contains(h.fake.Calls(), "docker compose up -d"), "%v", h.fake.Calls())
 			h.mustContain("up")
 		}},

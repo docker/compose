@@ -52,6 +52,7 @@ type Engine interface {
 	Ping(ctx context.Context, options mobyclient.PingOptions) (mobyclient.PingResult, error)
 	ContainerInspect(ctx context.Context, containerID string, options mobyclient.ContainerInspectOptions) (mobyclient.ContainerInspectResult, error)
 	ContainerStats(ctx context.Context, containerID string, options mobyclient.ContainerStatsOptions) (mobyclient.ContainerStatsResult, error)
+	ServerVersion(ctx context.Context, options mobyclient.ServerVersionOptions) (mobyclient.ServerVersionResult, error)
 }
 
 // Config wires the SDK client to its host command.
@@ -67,6 +68,8 @@ type Config struct {
 	// Cwd is the working directory, used to name a project whose file is broken.
 	Cwd  string
 	Host string
+	// Version is this Compose's version for display (the one `docker compose version` prints).
+	Version string
 	// Self is the command that runs this compose (the binary itself when
 	// standalone, `docker compose` as a plugin); empty means `docker compose`.
 	Self []string
@@ -77,10 +80,11 @@ type Client struct {
 	cfg  Config
 	read api.Compose // long-lived, for the read-only calls
 
-	mu     sync.Mutex
-	models map[string]modelAt
-	runs   map[string]*client.JobRun // last run of each job started here, by project/job
-	cpu    map[string]cpuSample      // previous stats sample of each container, for the CPU delta
+	mu            sync.Mutex
+	models        map[string]modelAt
+	runs          map[string]*client.JobRun // last run of each job started here, by project/job
+	cpu           map[string]cpuSample      // previous stats sample of each container, for the CPU delta
+	serverVersion string                    // the engine's version, learned by the first Ping
 }
 
 // modelAt is a loaded project model and when it was loaded: the compose file
@@ -106,13 +110,29 @@ var _ client.Client = (*Client)(nil)
 
 // Env implements client.Client.
 func (c *Client) Env() client.Env {
-	return client.Env{Context: c.cfg.ContextName, Host: c.cfg.Host}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return client.Env{Context: c.cfg.ContextName, Host: c.cfg.Host, ComposeVersion: c.cfg.Version, ServerVersion: c.serverVersion}
 }
 
 // Ping implements client.Client.
 func (c *Client) Ping(ctx context.Context) error {
-	_, err := c.cfg.Engine.Ping(ctx, mobyclient.PingOptions{})
-	return err
+	if _, err := c.cfg.Engine.Ping(ctx, mobyclient.PingOptions{}); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	known := c.serverVersion != ""
+	c.mu.Unlock()
+	if !known { // until it is known, best effort, bounded: the header shows it
+		vctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if v, err := c.cfg.Engine.ServerVersion(vctx, mobyclient.ServerVersionOptions{}); err == nil {
+			c.mu.Lock()
+			c.serverVersion = v.Version
+			c.mu.Unlock()
+		}
+	}
+	return nil
 }
 
 // Projects implements client.Client.

@@ -58,6 +58,7 @@ type Fake struct {
 	outputCall []string
 	cmdCalls   []string
 	blockOut   bool
+	inspected  []string
 	history    map[string][]client.Event // project → events of the past, replayed by Events when since reaches back
 	stats      map[string]client.Usage   // container id → base sample
 	statsCalls [][]string
@@ -75,7 +76,7 @@ type Fake struct {
 // New returns an empty fake.
 func New() *Fake {
 	return &Fake{
-		EnvInfo:   client.Env{Context: "desktop-linux", Host: "unix:///var/run/docker.sock", ServerVersion: "29.1.2"},
+		EnvInfo:   client.Env{Context: "desktop-linux", Host: "unix:///var/run/docker.sock", ServerVersion: "29.1.2", ComposeVersion: "v2.40.3"},
 		files:     map[string]client.Ref{},
 		snaps:     map[string]client.Snapshot{},
 		inspects:  map[string]client.Inspection{},
@@ -398,6 +399,7 @@ func (f *Fake) Watch(ctx context.Context, ref client.Ref, sink func(client.LogLi
 func (f *Fake) Inspect(_ context.Context, ref client.Ref, service string) (client.Inspection, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.inspected = append(f.inspected, service)
 	if in, ok := f.inspects[ref.Name+"/"+service]; ok {
 		return in, nil
 	}
@@ -579,4 +581,11 @@ func (f *Fake) Command(ref client.Ref, act client.Action) (*exec.Cmd, error) {
 	f.cmdCalls = append(f.cmdCalls, act.CLI(ref))
 	f.mu.Unlock()
 	return exec.Command("true"), nil
+}
+
+// InspectCalls returns the services the engine was asked about, in order.
+func (f *Fake) InspectCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.inspected...)
 }

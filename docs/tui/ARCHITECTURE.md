@@ -99,6 +99,13 @@ An open overlay hides the marks of the screen under it. A click is the key press
 selection (`hitCursor`, `hitFocus`, `hitTab`, `hitCell`), so every guard of the keys applies. A stray click does not
 close a running mutating command or a form that has been edited. `Options.NoMouse` / `COMPOSE_TUI_NO_MOUSE`.
 
+## What comes from outside is never trusted on the screen
+
+Strings from compose files, the engine, paths and container output may hold escape bytes. The click marks carry a secret
+nonce (a string cannot forge one), log lines and command output are cleaned when they arrive (`cleanLine`), and every
+frame is reduced to text and SGR colours before it is drawn (`sanitizeFrame`): no cursor move, screen clear, title,
+alternate-screen switch or other control sequence can come from data.
+
 ## Docker Desktop and the plain Engine
 
 Nothing branches on the context name. Differences that show: CPU% is relative to

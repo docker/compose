@@ -11,6 +11,8 @@ opens the command palette, `?` lists every key, `q` quits. It needs a terminal
 
 ## The cockpit
 
+The top line says where you are: the project, the services, and on the right the docker **context**, the **Compose version** in use (what `docker compose version` prints for this binary; `dev <commit>` for a development build), the **engine** and its version, the time. On a narrow terminal the Compose version goes first; `?` always starts with it.
+
 * **Service strip** — one tile per service: state (✔ healthy, ✗ unhealthy, ◔ starting,
   building n/m while this TUI builds it), CPU and memory when the tile is wide enough.
   `1`–`9` solo a service's logs, `0` shows all, `@` picks several, `←` `→` `tab` move the focus.
@@ -29,8 +31,7 @@ opens the command palette, `?` lists every key, `q` quits. It needs a terminal
 |---|---|
 | `r` `s` `S` `p` `e` `o` | restart · stop · start · pause · shell · open the first port; a picker asks which service (`enter` = the focused one, a digit = that one, `*` = all) |
 | `R` `x` `ctrl+k` | force-recreate · remove stopped containers · kill — always ask first |
-| `U` | `docker compose up -d`, at once |
-| `u` / `b` | **up… / build…** dialog: space marks services, `a` marks all, `n` none, `b` cycles build (missing only → always → never), `p` cycles pull (policy → always → missing → never); the exact command is shown before `enter` runs it |
+| `U` (or `u`) / `b` | **up / build** dialog, like the ones of `@` and `D`; it opens on the plain `docker compose up -d` (nothing marked = every service, build missing images only, pull per service), `enter` runs it: space marks services, `a` marks all, `n` none, `b` cycles build (missing only → always → never), `p` cycles pull (policy → always → missing → never), `r` force-recreate, `d` --no-deps, `o` --remove-orphans, `w` --wait (the last three run the classic command in the viewer); `f` opens the full form of `up` with everything kept; the exact command is shown before `enter` runs it. Reachable from the cockpit, the launchpad, the details and the diagnosis, by key and by mouse |
 | `W` | watch on / off (starts the stack first when needed) |
 | `D` | `down`; `v` adds volumes, `i` images (red); armed one second after it opens |
 | `ctrl+p` | palette: type part of an action and a service (“rst api”, “logs db”, “down”); the command is shown |

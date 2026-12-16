@@ -101,9 +101,8 @@ func helpSections(screen screenID) []helpSection {
 			{"ctrl+k", "kill (asks)"},
 		}},
 		{"The project", []helpRow{
-			{"U", "up (detached), at once"},
-			{"u", "up…: pick the services (space marks, a all), build / no build, pull policy — shows the command"},
-			{"b", "build…: the same dialog, rebuilding (up --build): all services or the marked ones"},
+			{"U  u", "up…: opens on plain docker compose up -d; pick the services (space marks, a all), build / pull, recreate, no-deps, orphans, wait; the command is shown, enter runs it"},
+			{"b", "build…: the same dialog, rebuilding (up --build); f opens the full form of up"},
 			{"W", "watch on / off (starts the stack first if needed)"},
 			{"D", "down — asks; v adds volumes, i images"},
 		}},
@@ -129,7 +128,13 @@ func helpSections(screen screenID) []helpSection {
 
 func (m Model) helpLines(r rend) []string {
 	t := r.t
-	var out []string
+	out := []string{r.sp(1) + r.bold(t.fg, "About") + r.txt(t.muted, "  compose ") + r.txt(t.sub, orDefault(m.env.ComposeVersion, "unknown version"))}
+	if v := m.env.ServerVersion; v != "" {
+		out[0] += r.txt(t.muted, "  ·  engine ") + r.txt(t.sub, v)
+	}
+	if ctx := m.env.Context; ctx != "" {
+		out[0] += r.txt(t.muted, "  ·  context ") + r.txt(t.sub, ctx)
+	}
 	for _, sec := range helpSections(m.screen) {
 		out = append(out, "", r.sp(1)+r.bold(t.fg, sec.title))
 		for _, row := range sec.rows {

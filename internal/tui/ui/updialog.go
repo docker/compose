@@ -25,7 +25,7 @@ import (
 	"github.com/docker/compose/v5/internal/tui/client"
 )
 
-// upDialog is the "up…" dialog behind `u` and `b`: which services, build or
+// upDialog is the "up" dialog behind `U` (and `u`) and `b`: which services, build or
 // not, pull or not — and the exact command it will run.
 type upDialog struct {
 	kind      client.OpKind
@@ -37,6 +37,9 @@ type upDialog struct {
 	pull      client.PullMode
 	filter    string
 	filtering bool
+	// options of `up` that are not the build or the pull: r --force-recreate,
+	// d --no-deps, o --remove-orphans, w --wait
+	recreate, noDeps, orphans, wait bool
 	// cursorIsTarget: nothing marked means the service under the cursor (b on a
 	// running stack); otherwise it means every service (up, or a stack not created yet).
 	cursorIsTarget bool
@@ -91,7 +94,43 @@ func (d upDialog) runnable() bool {
 }
 
 func (d upDialog) action() client.Action {
-	return client.Action{Kind: d.kind, Services: d.targets(), Build: d.build, Pull: d.pull}
+	kind := d.kind
+	if d.recreate {
+		kind = client.OpRecreate
+	}
+	if d.generic() {
+		return d.genericAction()
+	}
+	return client.Action{Kind: kind, Services: d.targets(), Build: d.build, Pull: d.pull}
+}
+
+// generic: an option the SDK path does not take (--no-deps, --remove-orphans,
+// --wait) makes the dialog run the classic command, in the viewer, like the form.
+func (d upDialog) generic() bool { return d.noDeps || d.orphans || d.wait }
+
+func (d upDialog) genericAction() client.Action {
+	a := client.Action{Command: "up", Kind: client.OpUp, Services: d.targets(), Flags: []client.FlagValue{{Name: "detach"}}}
+	flag := func(name string, vals ...string) {
+		a.Flags = append(a.Flags, client.FlagValue{Name: name, Values: vals})
+	}
+	switch {
+	case d.kind == client.OpBuild && d.build == client.BuildDefault, d.build == client.BuildAlways:
+		flag("build")
+	case d.build == client.BuildNever:
+		flag("no-build")
+	}
+	if d.pull != client.PullDefault {
+		flag("pull", string(d.pull))
+	}
+	for _, o := range []struct {
+		on   bool
+		name string
+	}{{d.recreate, "force-recreate"}, {d.noDeps, "no-deps"}, {d.orphans, "remove-orphans"}, {d.wait, "wait"}} {
+		if o.on {
+			flag(o.name)
+		}
+	}
+	return a
 }
 
 // cycleBuild steps through the build modes. The build… dialog is a rebuild:
@@ -151,6 +190,9 @@ func (m Model) openUp(kind client.OpKind) (Model, tea.Cmd) {
 		return m.toast(why, true)
 	}
 	c := m.ck
+	if c.loadProblem() != "" && !c.snap.Loaded {
+		return m.toast("the compose file is invalid: "+firstLine(c.loadProblem()), true)
+	}
 	if len(c.snap.Services) == 0 {
 		return m.toast("no service to act on yet", true)
 	}
@@ -218,6 +260,14 @@ func (m Model) keysUp(k tea.KeyPressMsg) (Model, tea.Cmd) {
 		d = d.markAll()
 	case "n":
 		d.marks = map[string]bool{}
+	case "r":
+		d.recreate = !d.recreate
+	case "d":
+		d.noDeps = !d.noDeps
+	case "o":
+		d.orphans = !d.orphans
+	case "w":
+		d.wait = !d.wait
 	case "b":
 		d = d.cycleBuild()
 	case "p":
@@ -232,10 +282,14 @@ func (m Model) keysUp(k tea.KeyPressMsg) (Model, tea.Cmd) {
 					fl.marks[s] = true
 				}
 			}
-			f.setBool("build", act.BuildsAlways())
-			f.setBool("no-build", act.Build == client.BuildNever)
-			if fl := f.field("pull"); fl != nil && act.Pull != client.PullDefault {
-				fl.choice = slices.Index(fl.choices, string(act.Pull))
+			f.setBool("build", d.build == client.BuildAlways || d.kind == client.OpBuild && d.build == client.BuildDefault)
+			f.setBool("no-build", d.build == client.BuildNever)
+			f.setBool("force-recreate", d.recreate)
+			f.setBool("no-deps", d.noDeps)
+			f.setBool("remove-orphans", d.orphans)
+			f.setBool("wait", d.wait)
+			if fl := f.field("pull"); fl != nil && d.pull != client.PullDefault {
+				fl.choice = slices.Index(fl.choices, string(d.pull))
 			}
 		})
 	case "enter":
@@ -243,6 +297,12 @@ func (m Model) keysUp(k tea.KeyPressMsg) (Model, tea.Cmd) {
 			return m.toast("no service matches the filter: nothing to run", true)
 		}
 		m.ov = overlay{}
+		if d.generic() {
+			if why, ok := m.mutable(); !ok {
+				return m.toast(why, true)
+			}
+			return m.openViewer(d.action(), true)
+		}
 		return m.runAction(d.action())
 	default:
 		d = d.markDigit(s)
@@ -287,7 +347,15 @@ func (m Model) viewUp(r rend) string {
 		}
 		return p.hitKey(key, p.sp(1)+p.keycap(key)+p.sp(1)+p.txt(t.muted, padRight(name, 6))+p.bold(col, "‹ "+val+" ›"))
 	}
-	body = append(body, mode("b", "build", buildModeLabel(d.build), d.build != client.BuildDefault), mode("p", "pull", pullModeLabel(d.pull), d.pull != client.PullDefault), "")
+	opt := func(on bool, key, label string) string {
+		box := p.txt(t.muted, "[ ]")
+		if on {
+			box = p.bold(t.accent, "[x]")
+		}
+		return p.hitKey(key, box+p.sp(1)+p.bold(t.accent, key)+p.sp(1)+p.txt(t.fg, label))
+	}
+	body = append(body, mode("b", "build", buildModeLabel(d.build), d.build != client.BuildDefault), mode("p", "pull", pullModeLabel(d.pull), d.pull != client.PullDefault),
+		p.sp(1)+opt(d.recreate, "r", "recreate")+p.sp(2)+opt(d.noDeps, "d", "no-deps")+p.sp(2)+opt(d.orphans, "o", "orphans")+p.sp(2)+opt(d.wait, "w", "wait"), "")
 	act := d.action()
 	cli := wrapText(act.CLI(m.ck.ref), width-8)
 	// services: a window around the cursor, so that a large project still fits

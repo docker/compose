@@ -1,4 +1,4 @@
- ◆ compose  shop  │  ○ watch off  │  8 services  ✔ 3 ● 3 ◔ 1 ✗ 1  │  compose.yaml + compose.override.yaml  ~/src/shop                            context desktop-linux  │  ● engine 29.1.2  │  14:06:22 
+ ◆ compose  shop  │  ○ watch off  │  8 services  ✔ 3 ● 3 ◔ 1 ✗ 1  │  compose.yaml + compose.override.yaml  ~/src/shop        context desktop-linux  │  compose v2.40.3  │  ● engine 29.1.2  │  14:06:22 
                                                                                                                                                                                                         
 ╭───────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮
 │ 1 api                 │ │ 2 cache              │ │ 3 db                 │ │ 4 mail               │ │ 5 proxy              │ │ 6 queue              │ │ 7 web                │ │ 8 worker ×2          │
@@ -16,22 +16,22 @@
 │ 14:06:02.133 api    │ ERROR amqp: dial tcp queue:5672: │                                                                                    │ ◔ starting                                             │
 │ 14:06:02.510 db     │ LOG duration: 1.551 ms  statement│  › ▏type: an action or a service — “rst api”, “logs db”, “down”                    │                                                        │
 │ 14:06:03.004 worker │ warn worker[2] job 8812 retrying:│                                                                                    │                     every 10s · timeout 5s · retries 3 │
-│ 14:06:04.411 api    │ WARN http: GET /health 503 5001ms│ ▸ up — start the stack                                        docker compose up -d │tp://localhost:8080/health                              │
-│ 14:06:05.016 proxy  │ INF GET /api/products 200 14ms ro│   up… — choose services, build, pull                                             u │03 Service Unavailable                               5s │
-│ 14:06:06.137 api    │ ERROR amqp: dial tcp queue:5672: │   build… — choose services to rebuild                                            b │03 Service Unavailable                               5s │
-│ 14:06:07.840 queue  │ info Ready to start client connec│   down — stop and remove the project          docker compose down --remove-orphans │imeout after 5s                                      5s │
-│ 14:06:09.913 worker │ info worker[1] job 8810 done in 4│   watch on / off                                              docker compose watch │00 OK                                              12ms │
-│ 14:06:10.221 db     │ LOG checkpoint starting: time    │   diagnose the focused problem                                                   ! │                                                        │
-│ 14:06:12.004 api    │ WARN http: GET /health 503 5002ms│   details of the focused service                                             enter │                                              condition │
-│ 14:06:13.388 queue  │ warn Waiting for Mnesia tables fo│   next tab of the focus card                                                     ] │ealthy     service_healthy                              │
-│ 14:06:14.137 api    │ ERROR amqp: dial tcp queue:5672: │   logs: follow on / off                                                          f │ealthy     service_started                              │
-│ 14:06:15.770 mail   │ INF [smtp] message 1f3a from orde│   logs: wrap long lines on / off                                                 w │tarting    service_healthy                   ◀ blocking │
-│ 14:06:17.250 worker │ warn worker[2] job 8813 retrying:│   logs: timestamps on / off                                                      t │                                                        │
-│ 14:06:18.940 proxy  │ INF GET /api/cart 503 5003ms rout│   logs: search                                                                   / │                             heuristic · last 200 lines │
-│ 14:06:20.006 db     │ LOG duration: 0.912 ms  statement│   logs: pick the services shown                                                  @ │ial tcp queue:5672: connect: connection refused (ret…×4 │
-│ 14:06:21.412 api    │ WARN http: GET /health 503 5001ms│   logs: all services                                                             0 │                                                        │
+│ 14:06:04.411 api    │ WARN http: GET /health 503 5001ms│ ▸ up — start the stack (choose services and options)          docker compose up -d │tp://localhost:8080/health                              │
+│ 14:06:05.016 proxy  │ INF GET /api/products 200 14ms ro│   build… — choose services to rebuild                                            b │03 Service Unavailable                               5s │
+│ 14:06:06.137 api    │ ERROR amqp: dial tcp queue:5672: │   down — stop and remove the project          docker compose down --remove-orphans │03 Service Unavailable                               5s │
+│ 14:06:07.840 queue  │ info Ready to start client connec│   watch on / off                                              docker compose watch │imeout after 5s                                      5s │
+│ 14:06:09.913 worker │ info worker[1] job 8810 done in 4│   diagnose the focused problem                                                   ! │00 OK                                              12ms │
+│ 14:06:10.221 db     │ LOG checkpoint starting: time    │   details of the focused service                                             enter │                                                        │
+│ 14:06:12.004 api    │ WARN http: GET /health 503 5002ms│   next tab of the focus card                                                     ] │                                              condition │
+│ 14:06:13.388 queue  │ warn Waiting for Mnesia tables fo│   logs: follow on / off                                                          f │ealthy     service_healthy                              │
+│ 14:06:14.137 api    │ ERROR amqp: dial tcp queue:5672: │   logs: wrap long lines on / off                                                 w │ealthy     service_started                              │
+│ 14:06:15.770 mail   │ INF [smtp] message 1f3a from orde│   logs: timestamps on / off                                                      t │tarting    service_healthy                   ◀ blocking │
+│ 14:06:17.250 worker │ warn worker[2] job 8813 retrying:│   logs: search                                                                   / │                                                        │
+│ 14:06:18.940 proxy  │ INF GET /api/cart 503 5003ms rout│   logs: pick the services shown                                                  @ │                             heuristic · last 200 lines │
+│ 14:06:20.006 db     │ LOG duration: 0.912 ms  statement│   logs: all services                                                             0 │ial tcp queue:5672: connect: connection refused (ret…×4 │
+│ 14:06:21.412 api    │ WARN http: GET /health 503 5001ms│   back to the project list                                                       P │                                                        │
 │ 14:06:22.030 queue  │ info Server startup complete; 14 │                                                                                    │080                                                     │
-│                                                        │  enter run  tab flags  ↑↓ move  ctrl+u clear  esc close  144 matches               │pi:dev                                                  │
+│                                                        │  enter run  tab flags  ↑↓ move  ctrl+u clear  esc close  143 matches               │pi:dev                                                  │
 │                                                        ╰────────────────────────────────────────────────────────────────────────────────────╯/api                                                    │
 │                                                                                                                           │ │          rebuild go.mod                                                │
 │                                                                                                                           │ │                                                                        │
@@ -46,5 +46,5 @@
 │ 14:04:08  ✗ health  api          api unhealthy                                                                                                                                                       │
 │ 13:56:22  ✔ start   cache, db, … started 8 containers                                                                                                                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  r  restart   b  build   s  stop  │   !  why   enter  details   1-9  solo  │   W  watch   U  up   u  up…   D  down  │   /  search  │   ctrl+p  palette  │   P  projects  │   ?  help   q  quit         
+  r  restart   b  build   s  stop   e  shell  │   !  why   enter  details   1-9  solo  │   W  watch   U  up…   D  down  │   /  search  │   ctrl+p  palette  │   P  projects  │   ?  help   q  quit      
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                                                                                             8 services · 9 containers · 1 with a problem 

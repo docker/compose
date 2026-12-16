@@ -1,12 +1,12 @@
  ◆ compose  shop  ○ watch off · ✔ 3 ● 3 ◔ 1 ✗ 1                  ● engine 14:06 
  1✗api  2✔cache   3✔db   4●mail  5●proxy  6◔queue  7✔web  8●worker×2            
 ▌ ✗ api is unhealthy  ·  waits on queue ◔ starting                    1/1 ! why 
-─ l╭─ db · details ──────────────────────────────────────────── esc closes ─╮s ─
-api│   Diagnosis │ Logs │ Health │ Stats │ Config │ Inspect                 │   
-pro│  ✔ HEALTHY                                                             │   
-api│ Healthcheck                                                            │3/…
-que│  $ pg_isready                                                          │   
-wor│  reading the probe log… ⣾                                              │   
+─ logs · all services ───────────────────────────────── ● following · 23 lines ─
+api╭─ db · details ──────────────────────────────────────────── esc closes ─╮   
+pro│   Diagnosis │ Logs │ Health │ Stats │ Config │ Inspect                 │   
+api│  ✔ HEALTHY                                                             │3/…
+que│ Healthcheck                                                            │   
+wor│  engine: no inspection for db                                          │   
 db │                                                                        │   
 api│ Recent errors                               heuristic · last 200 lines │   
 que│  none in the buffered lines                                            │   
@@ -20,5 +20,5 @@ que│  ] next tab  r restart  b build  e shell  l solo logs  esc close       �
 ─ a╰────────────────────────────────────────────────────────────────────────╯s ─
 14:05  ✔ start   queue   started 1 container                                    
 14:04  ✗ health  api     api unhealthy                                          
-  r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
+  r  restart  │   !  why  │   W  watch   U  up…   D  down  │   ?  help   q  quit
   FOLLOW ●   SCOPE all   FOCUS db   WATCH off                                   

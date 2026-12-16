@@ -213,19 +213,30 @@ func (m Model) header(r rend, where string, width int) string {
 	}
 	left := logo + r.sp(1) + r.bold(t.fg, where) + m.settingsPills(r)
 	sep := r.txt(t.faint, "  "+t.ch("│", "|")+"  ")
-	right := ""
 	ctx := m.env.Context
 	if ctx == "" {
 		ctx = m.env.Host
 	}
 	eng := r.txt(t.ok, t.ch("●", "*")) + r.txt(t.sub, " engine")
+	if m.env.ServerVersion != "" && width >= 100 {
+		eng += r.txt(t.sub, " "+m.env.ServerVersion)
+	}
 	if !m.engineOK {
 		eng = r.bold(t.err, t.ch("✗", "x")+" engine unreachable")
 	}
+	clock := r.txt(t.faint, "  ") + r.txt(t.sub, m.now.Format("15:04:05")+" ")
+	context := ""
 	if width >= 100 && ctx != "" {
-		right = r.txt(t.muted, "context ") + r.txt(t.sub, ctx) + sep
+		context = r.txt(t.muted, "context ") + r.txt(t.sub, ctx) + sep
 	}
-	right += eng + r.txt(t.faint, "  ") + r.txt(t.sub, m.now.Format("15:04:05")+" ")
+	// the version goes first when the line is full: never the logo, the engine or the clock
+	right := context + m.composeTag(r, width >= 100) + eng + clock
+	if w(left)+w(right)+2 > width {
+		right = context + eng + clock
+	}
+	if w(left)+w(right)+2 > width {
+		right = eng + clock
+	}
 	return r.lr(left, right, width)
 }
 
@@ -474,4 +485,17 @@ func (m Model) keysCard(r rend, width int) string {
 			r.bold(t.accent, "!") + r.txt(t.sub, " why  ") + r.bold(t.accent, "D") + r.txt(t.sub, " down"),
 	}
 	return r.box(r.bold(t.fg, "Keys"), r.txt(t.muted, "? opens the full list"), body, width, len(body)+2, t.border)
+}
+
+// composeTag is the version of this Compose, as the header shows it.
+func (m Model) composeTag(r rend, withSep bool) string {
+	v := m.env.ComposeVersion
+	if v == "" {
+		return ""
+	}
+	tag := r.txt(r.t.muted, "compose ") + r.txt(r.t.sub, v)
+	if withSep {
+		return tag + r.txt(r.t.faint, "  "+r.t.ch("│", "|")+"  ")
+	}
+	return tag + r.sp(2)
 }

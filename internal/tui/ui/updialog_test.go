@@ -103,7 +103,7 @@ func TestPullFailureSaysWhatToDo(t *testing.T) {
 	f := stoppedShop()
 	f.FailRun(client.OpUp, errors.New("pull access denied for agents-demo, repository does not exist or may require authorization"))
 	h := newHarness(t, harnessOpts{w: 140, h: 40, dark: true, fake: f})
-	h.keysSeq("enter", "U")
+	h.keysSeq("enter", "U", "enter")
 	h.waitContain("pull access denied")
 	h.mustContain("agents-demo cannot be pulled")
 	h.mustContain("Built by this project")
@@ -196,7 +196,7 @@ func TestPullHintsFitTheNarrowLaunchpad(t *testing.T) {
 	f := stoppedShop()
 	f.FailRun(client.OpUp, errors.New("pull access denied for agents-demo, repository does not exist"))
 	h := newHarness(t, harnessOpts{w: 80, h: 30, dark: true, fake: f})
-	h.keysSeq("enter", "U")
+	h.keysSeq("enter", "U", "enter")
 	h.waitContain("pull access denied")
 	for _, line := range strings.Split(h.screen(), "\n") {
 		assert.Assert(t, !strings.Contains(line, "…") || !strings.Contains(line, "→"), line)
@@ -206,4 +206,74 @@ func TestPullHintsFitTheNarrowLaunchpad(t *testing.T) {
 
 func TestABuildFailureDoesNotSuggestPulling(t *testing.T) {
 	assert.Equal(t, len(pullFailureHints(`failed to solve: busybox:nope: failed to resolve source metadata: not found`)), 0)
+}
+
+// The up dialog: what the human asked for, "the same popup as scope or down",
+// opening on the plain command, from every place U is.
+func TestUpOpensOnThePlainCommandAndRunsIt(t *testing.T) {
+	h := newHarness(t, harnessOpts{w: 120, h: 40, dark: true, fake: stoppedShop()})
+	h.keysSeq("enter", "U")
+	h.mustContain("up › which services?")
+	h.mustContain("$ docker compose up -d")
+	h.mustContain("target all 8 services")
+	assert.Assert(t, !strings.Contains(h.screen(), "--build"))
+	assert.Equal(t, len(h.fake.Calls()), 0, "U opens the dialog, it does not run")
+	h.key("enter")
+	assert.DeepEqual(t, h.fake.Calls(), []string{"docker compose up -d"})
+}
+
+func TestUpDialogOptions(t *testing.T) {
+	h := newHarness(t, harnessOpts{w: 120, h: 40, dark: true, fake: stoppedShop()})
+	h.keysSeq("enter", "U", "space", "down", "space", "b", "p", "r")
+	h.mustContain("$ docker compose up -d --build --pull always --force-recreate api cache")
+	h.key("enter")
+	acts := h.fake.Actions()
+	assert.Equal(t, len(acts), 1)
+	assert.Equal(t, acts[0].Kind, client.OpRecreate)
+	assert.DeepEqual(t, acts[0].Services, []string{"api", "cache"})
+	assert.Equal(t, acts[0].Build, client.BuildAlways)
+	assert.Equal(t, acts[0].Pull, client.PullAlways)
+}
+
+func TestUpDialogOptionsTheSDKDoesNotTakeRunTheClassicCommand(t *testing.T) {
+	h := newHarness(t, harnessOpts{w: 120, h: 40, dark: true, fake: stoppedShop()})
+	h.keysSeq("enter", "U", "d", "o", "w")
+	h.mustContain("$ docker compose up -d --no-deps --remove-orphans --wait")
+	h.key("enter")
+	h.waitContain("exit 0")
+	assert.DeepEqual(t, h.fake.OutputCalls(), []string{"docker compose up -d --no-deps --remove-orphans --wait"})
+	assert.Equal(t, len(h.fake.Calls()), 0)
+}
+
+func TestUpDialogIsReachableFromTheLaunchpadTheCockpitTheDetailsAndTheDiagnosis(t *testing.T) {
+	for name, keys := range map[string][]string{
+		"launchpad": {"enter", "U"},
+		"u alias":   {"enter", "u"},
+		"details":   {"enter", "enter", "U"},
+		"diagnosis": {"enter", "!", "U"},
+	} {
+		f := stoppedShop()
+		if name == "details" || name == "diagnosis" {
+			f = nil
+		}
+		h := newHarness(t, harnessOpts{w: 120, h: 40, dark: true, fake: f})
+		h.keysSeq(keys...)
+		assert.Assert(t, h.m.ov.kind == ovUp, name)
+		h.mustContain("$ docker compose up -d")
+	}
+	// and by mouse: the keycap in the footer
+	h := newHarness(t, harnessOpts{w: 120, h: 40, dark: true, fake: stoppedShop()})
+	h.key("enter")
+	h.click("up…")
+	assert.Assert(t, h.m.ov.kind == ovUp)
+	h.click("recreate") // an option box
+	h.mustContain("$ docker compose up -d --force-recreate")
+	h.click("run")
+	assert.DeepEqual(t, h.fake.Calls(), []string{"docker compose up -d --force-recreate"})
+}
+
+func TestUpDialogFFormKeepsTheOptions(t *testing.T) {
+	h := newHarness(t, harnessOpts{w: 120, h: 40, dark: true, fake: stoppedShop()})
+	h.keysSeq("enter", "U", "r", "d", "f")
+	h.mustContain("$ docker compose up -d --force-recreate --no-deps")
 }

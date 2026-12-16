@@ -20,5 +20,5 @@ queue  │ info Server startup complete; 14 plugins started.
 ─ activity ─────────────────────────────────────────────── ops + engine events ─
 14:05  ✔ start   queue   started 1 container                                    
 14:04  ✗ health  api     api unhealthy                                          
-  r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
+  r  restart  │   !  why  │   W  watch   U  up…   D  down  │   ?  help   q  quit
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

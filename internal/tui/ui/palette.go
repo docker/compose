@@ -190,8 +190,7 @@ func (m Model) paletteBase() []palItem {
 	c := m.ck
 	ref := c.ref
 	items := []palItem{
-		{label: "up — start the stack", hint: client.Action{Kind: client.OpUp}.CLI(ref), key: "U"},
-		{label: "up… — choose services, build, pull", hint: "u", key: "u"},
+		{label: "up — start the stack (choose services and options)", hint: client.Action{Kind: client.OpUp}.CLI(ref), key: "U"},
 		{label: "build… — choose services to rebuild", hint: "b", key: "b"},
 		{label: "down — stop and remove the project", hint: client.Action{Kind: client.OpDown, Orphans: true}.CLI(ref), key: "D"},
 		{label: "watch on / off", hint: "docker compose watch", key: "W"},

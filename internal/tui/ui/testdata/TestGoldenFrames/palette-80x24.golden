@@ -3,22 +3,22 @@
 ▌ ✗ │                                                                      │why 
 ─ lo│  › ▏type: an action or a service — “rst api”, “logs db”, “down”      │es ─
 api │                                                                      │    
-prox│ ▸ up — start the stack                          docker compose up -d │    
-api │   up… — choose services, build, pull                               u │ 3/…
-queu│   build… — choose services to rebuild                              b │    
-work│   down — stop and remove the pr…docker compose down --remove-orphans │    
-db  │   watch on / off                                docker compose watch │    
-api │   diagnose the focused problem                                     ! │    
-queu│   details of the focused service                               enter │    
-api │   next tab of the focus card                                       ] │ 4/…
-mail│   logs: follow on / off                                            f │.2 …
-work│   logs: wrap long lines on / off                                   w │    
-prox│   logs: timestamps on / off                                        t │    
-db  │   logs: search                                                     / │' W…
-api │   logs: pick the services shown                                    @ │    
-queu│   logs: all services                                               0 │    
+prox│ ▸ up — start the stack (choose services and opt…docker compose up -d │    
+api │   build… — choose services to rebuild                              b │ 3/…
+queu│   down — stop and remove the pr…docker compose down --remove-orphans │    
+work│   watch on / off                                docker compose watch │    
+db  │   diagnose the focused problem                                     ! │    
+api │   details of the focused service                               enter │    
+queu│   next tab of the focus card                                       ] │    
+api │   logs: follow on / off                                            f │ 4/…
+mail│   logs: wrap long lines on / off                                   w │.2 …
+work│   logs: timestamps on / off                                        t │    
+prox│   logs: search                                                     / │    
+db  │   logs: pick the services shown                                    @ │' W…
+api │   logs: all services                                               0 │    
+queu│   back to the project list                                         P │    
 ─ ac│                                                                      │ts ─
-14:0│  enter run  tab flags  ↑↓ move  ctrl+u clear  esc close  144 matches │    
+14:0│  enter run  tab flags  ↑↓ move  ctrl+u clear  esc close  143 matches │    
 14:0╰──────────────────────────────────────────────────────────────────────╯    
-  r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
+  r  restart  │   !  why  │   W  watch   U  up…   D  down  │   ?  help   q  quit
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

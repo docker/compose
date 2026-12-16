@@ -19,6 +19,7 @@ package compose
 import (
 	"context"
 	"os"
+	"runtime/debug"
 	"slices"
 
 	"github.com/compose-spec/compose-go/v2/types"
@@ -27,6 +28,7 @@ import (
 	"github.com/docker/cli/cli/command"
 	"github.com/spf13/cobra"
 
+	"github.com/docker/compose/v5/internal"
 	"github.com/docker/compose/v5/internal/tui"
 	"github.com/docker/compose/v5/internal/tui/client/sdk"
 	"github.com/docker/compose/v5/pkg/api"
@@ -74,6 +76,7 @@ func runTUI(ctx context.Context, cmd *cobra.Command, dockerCli command.Cli, back
 		},
 		Cwd:         cwd(),
 		Self:        tuiSelf(),
+		Version:     tuiVersion(internal.Version, debug.ReadBuildInfo),
 		ContextName: dockerCli.CurrentContext(),
 		Host:        dockerCli.DockerEndpoint().Host,
 	})
@@ -123,4 +126,30 @@ func tuiSelf() []string {
 		return []string{exe}
 	}
 	return []string{"docker", "compose"}
+}
+
+// tuiVersion is the version shown in the header: the one `docker compose version`
+// prints for this build. A build that was not given one ("dev") shows the commit
+// it was built from when the toolchain recorded it.
+func tuiVersion(version string, buildInfo func() (*debug.BuildInfo, bool)) string {
+	if version != "" && version != "dev" {
+		return version
+	}
+	if bi, ok := buildInfo(); ok {
+		rev, dirty := "", ""
+		for _, s := range bi.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				rev = s.Value
+			case "vcs.modified":
+				if s.Value == "true" {
+					dirty = "+"
+				}
+			}
+		}
+		if len(rev) >= 7 {
+			return "dev " + rev[:7] + dirty
+		}
+	}
+	return "dev"
 }

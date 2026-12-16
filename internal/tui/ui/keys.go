@@ -124,9 +124,9 @@ func (m Model) keysOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.ov = overlay{}
 			return m, nil
 		case "]", "tab":
-			return m.cycleTab(1), nil
+			return m.cycleTab(1)
 		case "[", "shift+tab":
-			return m.cycleTab(-1), nil
+			return m.cycleTab(-1)
 		}
 		m.ov = overlay{}
 		return m.keysCockpit(k)
@@ -146,8 +146,11 @@ func (m Model) keysDiag(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			cc.prob = (cc.prob + 1) % len(probs)
 			m.ck = cc
 			m.ov.service = probs[cc.prob].service
-			return m, inspectCmd(m.opts.Context, m.opts.Client, cc.ref, cc.id, m.ov.service)
+			return m.askInspect()
 		}
+	case "U", "u":
+		m.ov = overlay{}
+		return m.openUp(client.OpUp)
 	case "l":
 		svc := m.ov.service
 		m.ov = overlay{}
@@ -240,7 +243,7 @@ func (m Model) keysCockpit(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	s := k.String()
-	if (s == "b" || s == "u") && c.have {
+	if (s == "b" || s == "u" || s == "U") && c.have {
 		if s == "b" {
 			return m.openUp(client.OpBuild)
 		}
@@ -258,9 +261,9 @@ func (m Model) keysCockpit(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		cc.scope, cc.skip, cc.follow = map[string]bool{}, 0, true
 		m.ck = cc
 	case "]":
-		return m.cycleTab(1), nil
+		return m.cycleTab(1)
 	case "[":
-		return m.cycleTab(-1), nil
+		return m.cycleTab(-1)
 	case "right", "tab":
 		return m.moveFocus(1)
 	case "left", "shift+tab":
@@ -274,11 +277,7 @@ func (m Model) keysCockpit(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		if n > 0 {
 			m.ov = overlay{kind: ovCard, service: c.snap.Services[c.focus].Name}
-			return m, c.inspectFocusCmd(m)
-		}
-	case "U":
-		if c.have {
-			return m.runAction(client.Action{Kind: client.OpUp})
+			return m.askInspect()
 		}
 	case "W":
 		if c.have {
@@ -379,7 +378,7 @@ func (m Model) moveFocus(d int) (tea.Model, tea.Cmd) {
 	cc := c.clone()
 	cc.focus = (cc.focus + d + n) % n
 	m.ck = cc
-	return m, cc.inspectFocusCmd(m)
+	return m, nil // the tick asks the engine once the focus rests: holding an arrow must not ask about every service
 }
 
 func (m Model) openDiag() (tea.Model, tea.Cmd) {
@@ -396,7 +395,7 @@ func (m Model) openDiag() (tea.Model, tea.Cmd) {
 	}
 	m.ck = cc
 	m.ov = overlay{kind: ovDiag, service: p.service}
-	return m, inspectCmd(m.opts.Context, m.opts.Client, cc.ref, cc.id, p.service)
+	return m.askInspect()
 }
 
 func (m Model) logHeight() int {
@@ -407,5 +406,5 @@ func (m Model) setFocus(i int) (tea.Model, tea.Cmd) {
 	cc := m.ck.clone()
 	cc.focus = i
 	m.ck = cc
-	return m, cc.inspectFocusCmd(m)
+	return m, nil // the tick asks the engine once the focus rests
 }

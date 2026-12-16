@@ -152,7 +152,7 @@ func (c *cockpit) healthLinesN(m Model, r rend, svc client.Service, ie inspEntry
 	case !haveInsp:
 		return []string{
 			r.section("Healthcheck", "", width), r.sp(1) + r.txt(t.muted, "$ ") + r.txt(t.fg, svc.Healthcheck),
-			r.sp(1) + r.txt(t.muted, "reading the probe log… "+t.glyph(client.StateBuilding, m.spin)),
+			c.reading(m, r, svc.Name, "reading the probe log…"),
 		}
 	}
 	meta := ""

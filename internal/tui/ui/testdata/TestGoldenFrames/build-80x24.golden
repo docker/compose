@@ -1,10 +1,10 @@
  ◆ compose  shop  ○ watch off · ✔ 3 ● 3 ◔ 1 ✗ 1                  ● engine 14:06 
   1✗api   2✔cache  3✔db  4●mail  5●proxy  6◔queue  7✔web  8●worker×2            
-▌ ✗ api is unhealthy  ·  waits on queue ◔ starting                    1/1 ! why 
-─ lo╭─ build › which services? ─────────────────────────── u up…  b build ─╮es ─
-api │                                                                      │    
-prox│   b  build ‹ always (rebuild what has a build section) ›             │    
-api │   p  pull  ‹ per service (its pull_policy) ›                         │ 3/…
+▌ ✗ ╭─ build › which services? ─────────────────────────── u up…  b build ─╮why 
+─ lo│                                                                      │es ─
+api │   b  build ‹ always (rebuild what has a build section) ›             │    
+prox│   p  pull  ‹ per service (its pull_policy) ›                         │    
+api │  [ ] r recreate  [ ] d no-deps  [ ] o orphans  [ ] w wait            │ 3/…
 queu│                                                                      │    
 work│   ◉ 1 ✗ api             build → shop-api:dev                         │    
 db  │ ▸ ◉ 2 ✔ cache           redis:7                                      │    
@@ -20,5 +20,5 @@ queu│                                                                      │
 ─ ac│  enter run  space mark  a all  n none  / find  f more flags  esc ca… │ts ─
 14:0╰──────────────────────────────────────────────────────────────────────╯    
 14:04  ✗ health  api     api unhealthy                                          
-  r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
+  r  restart  │   !  why  │   W  watch   U  up…   D  down  │   ?  help   q  quit
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  
