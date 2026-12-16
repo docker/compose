@@ -1,0 +1,417 @@
+/*
+   Copyright 2026 Docker Compose CLI authors
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
+package ui
+
+import (
+	"context"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/docker/compose/v5/internal/tui/client"
+)
+
+// NonTTYMessage is what the command says when it is not attached to a terminal.
+const NonTTYMessage = `docker compose tui needs an interactive terminal; use "docker compose ps", "logs -f" or "events --json" in scripts`
+
+// Minimum terminal size.
+const (
+	minW, minH = 80, 24
+	logCap     = 20000 // lines kept per service
+)
+
+// Options configures the model.
+type Options struct {
+	Context  context.Context
+	Client   client.Client
+	Theme    Theme
+	ReadOnly bool
+	// Home and StartDir seed the directory browser.
+	Home     string
+	StartDir string
+	// Clock returns the current time; tests freeze it.
+	Clock func() time.Time
+	// NoTick disables the periodic tick (tests).
+	NoTick bool
+	// LogCap overrides the per-service log cap.
+	LogCap int
+	// OpenURL opens a URL in the browser; nil uses the OS opener.
+	OpenURL func(url string) error
+}
+
+type screenID int
+
+const (
+	scrProjects screenID = iota
+	scrBrowser
+	scrCockpit
+)
+
+// Model is the root Bubble Tea model.
+type Model struct {
+	opts   Options
+	th     Theme
+	width  int
+	height int
+	now    time.Time
+	spin   int
+
+	env      client.Env
+	engineOK bool
+	engineEr string
+
+	screen screenID
+	prev   screenID // where esc from the browser goes
+	note   note
+	noteID int
+
+	proj projectsState
+	br   browserState
+	ck   *cockpit
+
+	ov overlay
+
+	sessID int
+}
+
+type note struct {
+	text string
+	bad  bool
+	id   int
+}
+
+// New builds the model.
+func New(opts Options) Model {
+	if opts.Clock == nil {
+		opts.Clock = time.Now
+	}
+	if opts.Context == nil {
+		opts.Context = context.Background()
+	}
+	if opts.LogCap == 0 {
+		opts.LogCap = logCap
+	}
+	m := Model{opts: opts, th: opts.Theme, now: opts.Clock(), env: opts.Client.Env(), engineOK: true, screen: scrProjects}
+	m.proj.loading = true
+	return m
+}
+
+// Init starts the first effects: background colour, project resolution, list.
+func (m Model) Init() tea.Cmd {
+	cmds := []tea.Cmd{
+		tea.RequestBackgroundColor,
+		resolveCmd(m.opts.Context, m.opts.Client),
+		projectsCmd(m.opts.Context, m.opts.Client),
+	}
+	if !m.opts.NoTick {
+		cmds = append(cmds, tickCmd())
+	}
+	return tea.Batch(cmds...)
+}
+
+// Shutdown cancels every running effect. It is safe to call twice.
+func (m Model) Shutdown() {
+	if m.ck != nil {
+		m.ck.shutdown()
+	}
+}
+
+// ───────────────────────────── messages ─────────────────────────────
+
+type tickMsg struct{}
+
+type (
+	resolvedMsg struct{ ref *client.Ref }
+	projectsMsg struct {
+		list []client.ProjectSummary
+		err  error
+	}
+	openedMsg struct {
+		ref client.Ref
+		err error
+		src string
+	}
+	dirMsg struct {
+		path     string
+		composes []string
+		count    int
+		err      error
+	}
+	armMsg   struct{ id int }
+	noteMsg  struct{ id int }
+	pingMsg  struct{ err error }
+	urlMsg   struct{ err error }
+	shellMsg struct{ err error }
+)
+
+func tickCmd() tea.Cmd {
+	return tea.Tick(250*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+func resolveCmd(ctx context.Context, c client.Client) tea.Cmd {
+	return func() tea.Msg {
+		ref, _ := c.Resolve(ctx)
+		return resolvedMsg{ref: ref}
+	}
+}
+
+func projectsCmd(ctx context.Context, c client.Client) tea.Cmd {
+	return func() tea.Msg {
+		list, err := c.Projects(ctx)
+		return projectsMsg{list: list, err: err}
+	}
+}
+
+func openCmd(ctx context.Context, c client.Client, paths []string) tea.Cmd {
+	return func() tea.Msg {
+		ref, err := c.Open(ctx, paths)
+		return openedMsg{ref: ref, err: err, src: paths[0]}
+	}
+}
+
+func pingCmd(ctx context.Context, c client.Client) tea.Cmd {
+	return func() tea.Msg { return pingMsg{err: c.Ping(ctx)} }
+}
+
+// ───────────────────────────── update ─────────────────────────────
+
+// Update is pure: it returns the next model and the effects to run.
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.br = m.br.resize(m.width, m.height)
+		return m, nil
+	case tea.BackgroundColorMsg:
+		if !m.th.NoColor {
+			ascii, noColor := m.th.ASCII, m.th.NoColor
+			m.th = NewTheme(msg.IsDark())
+			m.th.ASCII, m.th.NoColor = ascii, noColor
+		}
+		return m, nil
+	case tickMsg:
+		return m.onTick()
+	case noteMsg:
+		if m.note.id == msg.id {
+			m.note = note{id: msg.id}
+		}
+		return m, nil
+	case pingMsg:
+		m.engineOK = msg.err == nil
+		if msg.err != nil {
+			m.engineEr = msg.err.Error()
+		}
+		return m, nil
+	case resolvedMsg:
+		return m.onResolved(msg)
+	case projectsMsg:
+		return m.onProjects(msg)
+	case openedMsg:
+		return m.onOpened(msg)
+	case armMsg:
+		if m.ov.kind == ovConfirm && m.ov.cf.id == msg.id {
+			m.ov.cf.armed = true
+		}
+		return m, nil
+	case urlMsg:
+		if msg.err != nil {
+			return m.toast("cannot open the browser: "+firstLine(msg.err.Error()), true)
+		}
+		return m, nil
+	case shellMsg:
+		if msg.err != nil {
+			return m.toast("shell: "+msg.err.Error(), true)
+		}
+		return m, nil
+	case tea.KeyPressMsg:
+		return m.onKey(msg)
+	}
+	if m.ck == nil {
+		switch s := msg.(type) {
+		case sessionMsg:
+			s.s.cancel() // the project was left before its session started
+			return m, nil
+		case opStart:
+			s.run.cancel()
+			return m, nil
+		case watchStart:
+			s.run.cancel()
+			return m, nil
+		}
+	}
+	if m.ck != nil {
+		if mm, cmd, ok := m.ck.update(m, msg); ok {
+			return mm, cmd
+		}
+	}
+	// Everything else (directory reads of the file picker, scans) belongs to
+	// the browser.
+	return m.updateBrowser(msg)
+}
+
+func (m Model) onTick() (tea.Model, tea.Cmd) {
+	m.now = m.opts.Clock()
+	m.spin++
+	cmds := []tea.Cmd{tickCmd()}
+	if m.ck != nil {
+		cmds = append(cmds, m.ck.onTick(&m)...)
+	}
+	return m, tea.Batch(cmds...)
+}
+
+func (m Model) toast(text string, bad bool) (Model, tea.Cmd) {
+	m.noteID++
+	m.note = note{text: text, bad: bad, id: m.noteID}
+	id := m.noteID
+	return m, tea.Tick(6*time.Second, func(time.Time) tea.Msg { return noteMsg{id: id} })
+}
+
+func (m Model) onResolved(msg resolvedMsg) (tea.Model, tea.Cmd) {
+	m.proj.here = msg.ref
+	m.proj.resolved = true
+	m.proj = m.proj.rebuild(true)
+	return m, nil
+}
+
+func (m Model) onProjects(msg projectsMsg) (tea.Model, tea.Cmd) {
+	m.proj.loading = false
+	if msg.err != nil {
+		m.proj.err = msg.err.Error()
+		m.engineOK = false
+		m.engineEr = msg.err.Error()
+		m.proj = m.proj.rebuild(false)
+		return m, nil
+	}
+	m.engineOK, m.engineEr, m.proj.err = true, "", ""
+	m.proj.list = msg.list
+	m.proj.fetched = true
+	m.proj = m.proj.rebuild(!m.proj.placed)
+	return m, nil
+}
+
+func (m Model) onOpened(msg openedMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		return m.toast("cannot open "+filepath.Base(msg.src)+": "+firstLine(msg.err.Error()), true)
+	}
+	return m.openProject(msg.ref)
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+// openProject switches to the cockpit of ref.
+func (m Model) openProject(ref client.Ref) (tea.Model, tea.Cmd) {
+	var cmds []tea.Cmd
+	if m.ck != nil {
+		cmds = append(cmds, m.ck.stopCmd())
+	}
+	m.sessID++
+	m.ck = newCockpit(m.opts, ref, m.sessID)
+	m.screen = scrCockpit
+	m.ov = overlay{}
+	cmds = append(cmds, startSessionCmd(m.opts.Context, m.opts.Client, ref, m.sessID), snapshotCmd(m.opts.Context, m.opts.Client, ref, m.sessID))
+	return m, tea.Batch(cmds...)
+}
+
+func (m Model) leaveCockpit() (tea.Model, tea.Cmd) {
+	if m.runningOps() > 0 {
+		return m.toast("an operation is still running: wait for it, or press q to quit", true)
+	}
+	var cmd tea.Cmd
+	if m.ck != nil {
+		cmd = m.ck.stopCmd()
+		m.ck = nil
+	}
+	m.screen = scrProjects
+	m.ov = overlay{}
+	m.proj.loading = !m.proj.fetched
+	return m, tea.Batch(cmd, projectsCmd(m.opts.Context, m.opts.Client))
+}
+
+// ───────────────────────────── view ─────────────────────────────
+
+// View renders the current screen.
+func (m Model) View() tea.View {
+	v := tea.NewView("")
+	v.AltScreen = true
+	if m.width == 0 {
+		v.Content = "starting…"
+		return v
+	}
+	v.Content = m.render()
+	return v
+}
+
+func (m Model) render() string {
+	if m.width < minW || m.height < minH {
+		r := rend{t: m.th}
+		msg := r.bold(m.th.warn, "Terminal too small") + "\n" + r.txt(m.th.sub, sizeMsg(m.width, m.height))
+		return placeCenter(msg, m.width, m.height)
+	}
+	var base string
+	dim := m.ov.kind != ovNone
+	th := m.th
+	if dim && !th.NoColor {
+		th = th.dimmed()
+	}
+	switch m.screen {
+	case scrProjects:
+		base = m.viewProjects(rend{t: th})
+	case scrBrowser:
+		base = m.viewBrowser(rend{t: th})
+	case scrCockpit:
+		base = m.ck.view(m, rend{t: th})
+	}
+	if dim {
+		return splice(base, m.viewOverlay(rend{t: m.th}), m.width, m.height)
+	}
+	return base
+}
+
+// openURLCmd asks the desktop to open url.
+func openURLCmd(open func(string) error, url string) tea.Cmd {
+	if open == nil {
+		open = osOpenURL
+	}
+	return func() tea.Msg { return urlMsg{err: open(url)} }
+}
+
+// osOpenURL opens url the way each OS does.
+func osOpenURL(url string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}

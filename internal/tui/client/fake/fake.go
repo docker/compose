@@ -1,0 +1,354 @@
+/*
+   Copyright 2026 Docker Compose CLI authors
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
+// Package fake is an in-memory client.Client: deterministic, no daemon. The
+// unit tests, the golden frames and the offline VHS demos drive the UI with it.
+package fake
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/docker/compose/v5/internal/tui/client"
+)
+
+// Fake implements client.Client.
+type Fake struct {
+	mu sync.Mutex
+
+	EnvInfo client.Env
+	// PingErr makes Ping and Snapshot fail, to script an unreachable engine.
+	PingErr error
+	// OpDelay is how long Run takes, so that progress is observable.
+	OpDelay time.Duration
+
+	here     *client.Ref
+	projects []client.ProjectSummary
+	files    map[string]client.Ref
+	snaps    map[string]client.Snapshot
+	inspects map[string]client.Inspection
+	tails    map[string][]client.LogLine
+
+	logSubs   map[int]chan client.LogLine
+	eventSubs map[int]chan client.Event
+	nextSub   int
+
+	calls []string
+}
+
+// New returns an empty fake.
+func New() *Fake {
+	return &Fake{
+		EnvInfo:   client.Env{Context: "desktop-linux", Host: "unix:///var/run/docker.sock", ServerVersion: "29.1.2"},
+		files:     map[string]client.Ref{},
+		snaps:     map[string]client.Snapshot{},
+		inspects:  map[string]client.Inspection{},
+		tails:     map[string][]client.LogLine{},
+		logSubs:   map[int]chan client.LogLine{},
+		eventSubs: map[int]chan client.Event{},
+	}
+}
+
+// AddProject registers a project; files are the paths Open resolves to it.
+func (f *Fake) AddProject(sum client.ProjectSummary, snap client.Snapshot, tail []client.LogLine, files ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.projects = append(f.projects, sum)
+	snap.Ref = sum.Ref
+	f.snaps[sum.Ref.Name] = snap
+	f.tails[sum.Ref.Name] = tail
+	for _, p := range files {
+		f.files[p] = sum.Ref
+	}
+}
+
+// SetHere sets the project resolved from the working directory.
+func (f *Fake) SetHere(ref *client.Ref) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.here = ref
+}
+
+// SetInspection scripts the engine's answer for a service.
+func (f *Fake) SetInspection(project, service string, in client.Inspection) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.inspects[project+"/"+service] = in
+}
+
+// SetSnapshot replaces the state of a project.
+func (f *Fake) SetSnapshot(snap client.Snapshot) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.snaps[snap.Ref.Name] = snap
+}
+
+// SetPingErr makes the engine unreachable (nil restores it).
+func (f *Fake) SetPingErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.PingErr = err
+}
+
+// Calls returns the CLI equivalents of the operations run so far.
+func (f *Fake) Calls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+// PushLog delivers a log line to every Logs stream.
+func (f *Fake) PushLog(l client.LogLine) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, ch := range f.logSubs {
+		select {
+		case ch <- l:
+		default:
+		}
+	}
+}
+
+// Emit delivers an event to every Events stream.
+func (f *Fake) Emit(e client.Event) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, ch := range f.eventSubs {
+		select {
+		case ch <- e:
+		default:
+		}
+	}
+}
+
+// Env implements client.Client.
+func (f *Fake) Env() client.Env { return f.EnvInfo }
+
+// Ping implements client.Client.
+func (f *Fake) Ping(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.PingErr
+}
+
+// Projects implements client.Client.
+func (f *Fake) Projects(context.Context) ([]client.ProjectSummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.PingErr != nil {
+		return nil, f.PingErr
+	}
+	out := slices.Clone(f.projects)
+	for i := range out {
+		out[i].Here = f.here != nil && f.here.Name == out[i].Ref.Name
+	}
+	return out, nil
+}
+
+// Resolve implements client.Client.
+func (f *Fake) Resolve(context.Context) (*client.Ref, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.here, nil
+}
+
+// Open implements client.Client.
+func (f *Fake) Open(_ context.Context, paths []string) (client.Ref, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(paths) > 0 {
+		if ref, ok := f.files[paths[0]]; ok {
+			return ref, nil
+		}
+	}
+	return client.Ref{}, fmt.Errorf("%v: no such compose file", paths)
+}
+
+// Snapshot implements client.Client.
+func (f *Fake) Snapshot(_ context.Context, ref client.Ref) (client.Snapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.PingErr != nil {
+		return client.Snapshot{}, f.PingErr
+	}
+	snap, ok := f.snaps[ref.Name]
+	if !ok {
+		return client.Snapshot{Ref: ref}, nil
+	}
+	snap.Taken = time.Now()
+	return snap, nil
+}
+
+func (f *Fake) subscribeLogs() (int, chan client.LogLine) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextSub++
+	ch := make(chan client.LogLine, 256)
+	f.logSubs[f.nextSub] = ch
+	return f.nextSub, ch
+}
+
+// Events implements client.Client.
+func (f *Fake) Events(ctx context.Context, _ client.Ref, _ time.Time, sink func(client.Event)) error {
+	f.mu.Lock()
+	f.nextSub++
+	id := f.nextSub
+	ch := make(chan client.Event, 64)
+	f.eventSubs[id] = ch
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		delete(f.eventSubs, id)
+		f.mu.Unlock()
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case e := <-ch:
+			sink(e)
+		}
+	}
+}
+
+// Logs implements client.Client.
+func (f *Fake) Logs(ctx context.Context, ref client.Ref, _ client.LogsOpts, sink func(client.LogLine)) error {
+	id, ch := f.subscribeLogs()
+	defer func() {
+		f.mu.Lock()
+		delete(f.logSubs, id)
+		f.mu.Unlock()
+	}()
+	f.mu.Lock()
+	tail := slices.Clone(f.tails[ref.Name])
+	f.mu.Unlock()
+	for _, l := range tail {
+		sink(l)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case l := <-ch:
+			sink(l)
+		}
+	}
+}
+
+// Run implements client.Client. It applies the operation to the snapshot.
+func (f *Fake) Run(ctx context.Context, ref client.Ref, act client.Action, sink func(client.OpUpdate)) error {
+	f.mu.Lock()
+	f.calls = append(f.calls, act.CLI(ref))
+	delay := f.OpDelay
+	f.mu.Unlock()
+	targets := act.Services
+	if len(targets) == 0 {
+		targets = []string{"*"}
+	}
+	for _, t := range targets {
+		sink(client.OpUpdate{Resource: "Service " + t, Text: string(act.Kind), Status: "working"})
+	}
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	f.apply(ref, act)
+	for _, t := range targets {
+		sink(client.OpUpdate{Resource: "Service " + t, Text: string(act.Kind), Status: "done", Percent: 100})
+	}
+	return nil
+}
+
+func (f *Fake) apply(ref client.Ref, act client.Action) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	snap, ok := f.snaps[ref.Name]
+	if !ok {
+		return
+	}
+	snap.Services = slices.Clone(snap.Services)
+	for i, svc := range snap.Services {
+		if len(act.Services) > 0 && !slices.Contains(act.Services, svc.Name) {
+			continue
+		}
+		svc.Containers = slices.Clone(svc.Containers)
+		switch act.Kind {
+		case client.OpUp, client.OpStart, client.OpRestart, client.OpBuild, client.OpRecreate:
+			if len(svc.Containers) == 0 {
+				n := max(svc.Desired, 1)
+				for r := 1; r <= n; r++ {
+					svc.Containers = append(svc.Containers, client.Container{Name: fmt.Sprintf("%s-%s-%d", ref.Name, svc.Name, r), Number: r})
+				}
+			}
+			for j := range svc.Containers {
+				svc.Containers[j].State = client.StateRunning
+				if svc.Healthcheck != "" {
+					svc.Containers[j].State = client.StateHealthy
+				}
+			}
+		case client.OpStop, client.OpKill:
+			for j := range svc.Containers {
+				svc.Containers[j].State = client.StateExited
+			}
+		case client.OpDown, client.OpRemove:
+			svc.Containers = nil
+		}
+		snap.Services[i] = svc
+	}
+	f.snaps[ref.Name] = snap
+}
+
+// Watch implements client.Client.
+func (f *Fake) Watch(ctx context.Context, ref client.Ref, sink func(client.LogLine)) error {
+	f.mu.Lock()
+	f.calls = append(f.calls, client.Action{Kind: client.OpWatch}.CLI(ref))
+	f.mu.Unlock()
+	sink(client.LogLine{Time: time.Now(), Note: true, Text: "watching"})
+	<-ctx.Done()
+	return nil
+}
+
+// Inspect implements client.Client.
+func (f *Fake) Inspect(_ context.Context, ref client.Ref, service string) (client.Inspection, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if in, ok := f.inspects[ref.Name+"/"+service]; ok {
+		return in, nil
+	}
+	return client.Inspection{}, errors.New("no inspection for " + service)
+}
+
+// Shell implements client.Client.
+func (f *Fake) Shell(ref client.Ref, service string) (*exec.Cmd, error) {
+	return exec.Command("true", ref.Name, service), nil
+}
+
+// Snapshots returns a copy of the current snapshot of a project.
+func (f *Fake) Snapshots(project string) client.Snapshot {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	snap := f.snaps[project]
+	snap.Services = slices.Clone(snap.Services)
+	return snap
+}

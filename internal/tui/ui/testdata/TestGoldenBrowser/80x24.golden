@@ -1,0 +1,24 @@
+ ◆ compose  open a compose file                              ● engine  14:06:22 
+                                                                                
+╭─ Folders ─────────────────────────────────────── any folder on this machine ─╮
+│ in ~/src/shop                                                                │
+│ ◆ compose project here: compose.yaml + compose.override.yaml   press  o  to… │
+│ > compose.override.yaml                                                      │
+│   compose.yaml                                                               │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ How it works ───────────────────────────────────────────────────────────────╮
+│                                                                              │
+│  Folders show first, then files; only .yaml/.yml files can be opened.        │
+│   ←  goes up to the root of the drive — a project can be anywhere on disk.   │
+│   o  opens the compose file of the folder you are in (with its override fil… │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+
+  o  open here   enter  open   ←  up  │   esc  back   ?  help   q  quit         
+                                                                                

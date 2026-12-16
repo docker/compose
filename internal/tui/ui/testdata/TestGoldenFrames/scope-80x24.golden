@@ -1,0 +1,24 @@
+ ◆ compose  shop  ○ watch off · ✔ 3 ● 3 ◔ 1 ✗ 1                  ● engine 14:06 
+ 1✗api  2✔cache  3✔db  4●mail  5●proxy  6◔queue  7✔web   8●worker×2             
+▌ ✗ api is unhealthy  ·  waits on queue ◔ starting                    1/1 ! why 
+─ logs · api, db, worker ────────────────────────────── ● following · 16 lines ─
+api    │ INFO db: connected postgres://db:5432/shop pool=20                     
+api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 1/…
+worker │ info worker[1] polling jobs queue=default concurrency=8                
+api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 2/…
+db     │ LOG duration: 1.551 ms  statement: SELECT count(*) FROM jobs WHERE sta…
+worker │ warn worker[2] job 8812 retrying: upstream api returned 503            
+api    │ WARN http: GET /health 503 5001ms — dependency amqp not ready          
+api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 3/…
+worker │ info worker[1] job 8810 done in 412ms (thumbnails: 6)                  
+db     │ LOG checkpoint starting: time                                          
+api    │ WARN http: GET /health 503 5002ms — dependency amqp not ready          
+api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 4/…
+worker │ warn worker[2] job 8813 retrying: upstream api returned 503            
+db     │ LOG duration: 0.912 ms  statement: UPDATE jobs SET state = 'running' W…
+api    │ WARN http: GET /health 503 5001ms — dependency amqp not ready          
+─ activity ─────────────────────────────────────────────── ops + engine events ─
+ No operation yet — U up · W watch · r restart · b rebuild                      
+                                                                                
+  r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
+  FOLLOW ●   SCOPE 3 of 8   FOCUS worker   WATCH off                            

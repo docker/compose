@@ -1,0 +1,24 @@
+ ◆ compose  shop  ○ watch off · ✔ 3 ● 3 ◔ 1 ✗ 1                  ● engine 14:06 
+  1✗api   2✔cache  3✔db  4●mail  5●proxy  6◔queue  7✔web  8●worker×2            
+▌ ✗ api is unhealthy  ·  waits on queue ◔ starting                    1/1 ! why 
+─ logs · all services ───────────────────────────────── ● following · 23 lines ─
+api    │ WARN http: GET /health 503 5001ms — dependency amqp not ready          
+proxy  │ INF GET /api/products 200 14ms router=api@docker                       
+api    │╭─ restart › which service? ─────────────────────────────── r ─╮etry 3/…
+queue  ││                                                              │        
+worker ││  ▸  1 ✗ api                      5 ● proxy                   │        
+db     ││     2 ✔ cache                    6 ◔ queue                   │        
+api    ││     3 ✔ db                       7 ✔ web                     │        
+queue  ││     4 ● mail                     8 ● worker                  │        
+api    ││                                                              │etry 4/…
+mail   ││  type to filter                                              │m (4.2 …
+worker ││  enter pick · 1-9 direct · space mark · * all · esc cancel   │        
+proxy  ││  $ docker compose restart api                                │        
+db     │╰──────────────────────────────────────────────────────────────╯ning' W…
+api    │ WARN http: GET /health 503 5001ms — dependency amqp not ready          
+queue  │ info Server startup complete; 14 plugins started.                      
+─ activity ─────────────────────────────────────────────── ops + engine events ─
+ No operation yet — U up · W watch · r restart · b rebuild                      
+                                                                                
+  r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
+  FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

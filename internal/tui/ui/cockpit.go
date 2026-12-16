@@ -1,0 +1,798 @@
+/*
+   Copyright 2026 Docker Compose CLI authors
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
+package ui
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/docker/compose/v5/internal/tui/client"
+	"github.com/docker/compose/v5/internal/tui/logbuf"
+)
+
+// activity is one line of the activity timeline.
+type activity struct {
+	id      int
+	at      time.Time
+	end     time.Time
+	kind    string
+	target  string
+	state   client.State
+	text    string
+	pct     int // -1: no progress bar
+	cli     string
+	running bool
+	seen    map[string]bool
+	done    int
+}
+
+type inspEntry struct {
+	in   client.Inspection
+	err  string
+	at   time.Time
+	busy bool
+}
+
+type session struct {
+	id     int
+	cancel context.CancelFunc
+	ctx    context.Context
+	logs   *pump[client.LogLine]
+	events *pump[client.Event]
+}
+
+type opItem struct {
+	upd *client.OpUpdate
+	end bool
+	err error
+}
+
+type opRun struct {
+	cancel context.CancelFunc
+	ctx    context.Context
+	pump   *pump[opItem]
+}
+
+type watchRun struct {
+	cancel context.CancelFunc
+	ctx    context.Context
+	pump   *pump[client.LogLine]
+}
+
+// cockpit is the state of the project screen. It is copied on every update
+// (clone), maps and slices are replaced rather than mutated, except the log
+// buffer which is a bounded ring shared by design.
+type cockpit struct {
+	ref     client.Ref
+	id      int
+	snap    client.Snapshot
+	have    bool
+	snapErr string
+	stale   bool
+
+	focus    int
+	scope    map[string]bool
+	buf      *logbuf.Buffer
+	follow   bool
+	skip     int
+	query    input
+	showTime bool
+	prob     int
+
+	acts    []activity
+	nextAct int
+	ops     map[int]*opRun
+	watch   *watchRun
+	watchOn bool
+
+	sess        *session
+	refreshing  bool
+	refreshDue  bool
+	lastRefresh time.Time
+	insp        map[string]inspEntry
+	ticks       int
+	seen        map[string]stateAt
+}
+
+type stateAt struct {
+	st client.State
+	at time.Time
+}
+
+func newCockpit(opts Options, ref client.Ref, id int) *cockpit {
+	return &cockpit{
+		ref: ref, id: id, follow: true, showTime: true, buf: logbuf.New(opts.LogCap),
+		scope: map[string]bool{}, ops: map[int]*opRun{}, insp: map[string]inspEntry{}, seen: map[string]stateAt{}, lastRefresh: opts.Clock(),
+	}
+}
+
+func (c *cockpit) clone() *cockpit { cp := *c; return &cp }
+
+func (c *cockpit) shutdown() {
+	if c.sess != nil {
+		c.sess.cancel()
+	}
+	for _, o := range c.ops {
+		o.cancel()
+	}
+	if c.watch != nil {
+		c.watch.cancel()
+	}
+}
+
+func (c *cockpit) stopCmd() tea.Cmd {
+	sess, ops, watch := c.sess, maps.Clone(c.ops), c.watch
+	return func() tea.Msg {
+		if sess != nil {
+			sess.cancel()
+		}
+		for _, o := range ops {
+			o.cancel()
+		}
+		if watch != nil {
+			watch.cancel()
+		}
+		return nil
+	}
+}
+
+// ───────────────────────────── messages ─────────────────────────────
+
+type (
+	sessionMsg  struct{ s *session }
+	snapshotMsg struct {
+		id   int
+		snap client.Snapshot
+		err  error
+	}
+	logsMsg struct {
+		b  batch[client.LogLine]
+		id int
+	}
+	eventsMsg struct {
+		b  batch[client.Event]
+		id int
+	}
+	opStart struct {
+		sess, id int
+		run      *opRun
+	}
+	opMsg struct {
+		sess, id int
+		b        batch[opItem]
+	}
+	watchStart struct {
+		sess int
+		run  *watchRun
+	}
+	watchMsg struct {
+		sess int
+		run  *watchRun
+		b    batch[client.LogLine]
+	}
+	inspectMsg struct {
+		sess    int
+		service string
+		in      client.Inspection
+		err     error
+	}
+)
+
+func startSessionCmd(root context.Context, cl client.Client, ref client.Ref, id int) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithCancel(root)
+		s := &session{id: id, ctx: ctx, cancel: cancel}
+		s.logs = startPump(ctx, func(ctx context.Context, emit func(client.LogLine)) {
+			_ = cl.Logs(ctx, ref, client.LogsOpts{Tail: 200}, emit)
+		})
+		s.events = startPump(ctx, func(ctx context.Context, emit func(client.Event)) {
+			_ = cl.Events(ctx, ref, time.Now(), emit)
+		})
+		return sessionMsg{s: s}
+	}
+}
+
+func snapshotCmd(ctx context.Context, cl client.Client, ref client.Ref, id int) tea.Cmd {
+	return func() tea.Msg {
+		snap, err := cl.Snapshot(ctx, ref)
+		return snapshotMsg{id: id, snap: snap, err: err}
+	}
+}
+
+func inspectCmd(ctx context.Context, cl client.Client, ref client.Ref, id int, service string) tea.Cmd {
+	return func() tea.Msg {
+		in, err := cl.Inspect(ctx, ref, service)
+		return inspectMsg{sess: id, service: service, in: in, err: err}
+	}
+}
+
+func (s *session) waitLogs() tea.Cmd {
+	return s.logs.wait(s.ctx, func(b batch[client.LogLine]) tea.Msg { return logsMsg{b: b, id: s.id} })
+}
+
+func (s *session) waitEvents() tea.Cmd {
+	return s.events.wait(s.ctx, func(b batch[client.Event]) tea.Msg { return eventsMsg{b: b, id: s.id} })
+}
+
+// update handles the cockpit's own messages.
+func (c *cockpit) update(m Model, msg tea.Msg) (Model, tea.Cmd, bool) {
+	switch msg := msg.(type) {
+	case sessionMsg:
+		if msg.s.id != c.id {
+			msg.s.cancel()
+			return m, nil, true
+		}
+		cc := c.clone()
+		cc.sess = msg.s
+		m.ck = cc
+		return m, tea.Batch(msg.s.waitLogs(), msg.s.waitEvents()), true
+	case snapshotMsg:
+		if msg.id != c.id {
+			return m, nil, true
+		}
+		mm, cmd := m.onSnapshot(msg)
+		return mm, cmd, true
+	case logsMsg:
+		if msg.id != c.id {
+			return m, nil, true
+		}
+		cc := c.clone()
+		cc.addLogs(msg.b.items)
+		m.ck = cc
+		if msg.b.done {
+			return m, nil, true
+		}
+		return m, cc.sess.waitLogs(), true
+	case eventsMsg:
+		if msg.id != c.id {
+			return m, nil, true
+		}
+		cc := c.clone()
+		cc.onEvents(m.opts.Clock(), msg.b.items)
+		m.ck = cc
+		if msg.b.done {
+			return m, nil, true
+		}
+		return m, cc.sess.waitEvents(), true
+	case opStart:
+		mm := m.onOpStart(msg)
+		if mm.ck == nil || msg.sess != mm.ck.id {
+			return mm, nil, true
+		}
+		return mm, mm.opWait(msg.sess, msg.id), true
+	case opMsg:
+		mm, cmd := m.onOp(msg)
+		return mm, cmd, true
+	case watchStart:
+		if msg.sess != c.id || !c.watchOn {
+			msg.run.cancel() // watch was switched off (or the project left) while it started
+			return m, nil, true
+		}
+		cc := c.clone()
+		if cc.watch != nil {
+			cc.watch.cancel() // an older start that arrived late
+		}
+		cc.watch = msg.run
+		m.ck = cc
+		return m, msg.run.wait(msg.sess), true
+	case watchMsg:
+		mm, cmd := m.onWatch(msg)
+		return mm, cmd, true
+	case inspectMsg:
+		if msg.sess != c.id {
+			return m, nil, true
+		}
+		cc := c.clone()
+		cc.insp = maps.Clone(cc.insp)
+		e := inspEntry{in: msg.in, at: m.now}
+		if msg.err != nil {
+			e.err = firstLine(msg.err.Error())
+		}
+		cc.insp[msg.service] = e
+		m.ck = cc
+		return m, nil, true
+	}
+	return m, nil, false
+}
+
+func (m Model) onSnapshot(msg snapshotMsg) (Model, tea.Cmd) {
+	c := m.ck.clone()
+	c.refreshing = false
+	c.lastRefresh = m.now
+	if msg.err != nil {
+		c.stale = true
+		c.snapErr = firstLine(msg.err.Error())
+		m.ck = c
+		m.engineOK = false
+		m.engineEr = c.snapErr
+		return m, nil
+	}
+	if c.stale {
+		m.engineOK = true
+		c.stale = false
+	}
+	c.snapErr = ""
+	first := !c.have
+	c.snap, c.have = msg.snap, true
+	seen := make(map[string]stateAt, len(c.snap.Services))
+	for _, svc := range c.snap.Services {
+		st := svc.State()
+		switch old, ok := c.seen[svc.Name]; {
+		case ok && old.st == st:
+			seen[svc.Name] = old
+		case first:
+			seen[svc.Name] = stateAt{st: st} // observed already in this state: since when is unknown
+		default:
+			seen[svc.Name] = stateAt{st: st, at: m.now}
+		}
+	}
+	c.seen = seen
+	c.focus = min(c.focus, max(len(c.snap.Services)-1, 0))
+	if len(c.scope) > 0 {
+		sc := map[string]bool{}
+		for name := range c.scope {
+			if _, ok := c.snap.Service(name); ok {
+				sc[name] = true
+			}
+		}
+		c.scope = sc
+	}
+	c.prob = min(c.prob, max(len(problemsOf(c.snap))-1, 0))
+	m.ck = c
+	return m, c.inspectFocusCmd(m)
+}
+
+// inspectFocusCmd refreshes the engine's view of the focused service when it
+// has a problem (for the focus card and the diagnosis).
+func (c *cockpit) inspectFocusCmd(m Model) tea.Cmd {
+	if !c.have || c.focus >= len(c.snap.Services) {
+		return nil
+	}
+	svc := c.snap.Services[c.focus]
+	if !svc.State().Faulty() && svc.State() != client.StateStarting {
+		return nil
+	}
+	if e, ok := c.insp[svc.Name]; ok && (e.busy || m.now.Sub(e.at) < 4*time.Second) {
+		return nil
+	}
+	return inspectCmd(m.opts.Context, m.opts.Client, c.ref, c.id, svc.Name)
+}
+
+func (c *cockpit) matches(l logbuf.Line) bool {
+	if len(c.scope) > 0 && !c.scope[l.Service] {
+		return false
+	}
+	return c.query.val == "" || l.Note || strings.Contains(strings.ToLower(l.Text), strings.ToLower(c.query.val))
+}
+
+// maxLine bounds the memory of one stored log line.
+const maxLine = 8192
+
+func clip(s string) string {
+	if len(s) > maxLine {
+		return strings.ToValidUTF8(s[:maxLine], "") + "…"
+	}
+	return s
+}
+
+func (c *cockpit) addLogs(lines []client.LogLine) {
+	if len(lines) == 0 {
+		return
+	}
+	ls := make([]logbuf.Line, 0, len(lines))
+	fresh := 0
+	for _, l := range lines {
+		bl := logbuf.Line{Time: l.Time, Service: l.Service, Replica: l.Replica, Text: clip(l.Text), Stderr: l.Stderr, Note: l.Note}
+		ls = append(ls, bl)
+		if c.matches(bl) {
+			fresh++
+		}
+	}
+	c.buf.Add(ls...)
+	if !c.follow {
+		c.skip += fresh
+	}
+}
+
+func (c *cockpit) addNote(at time.Time, service, text string) {
+	c.buf.Add(logbuf.Line{Time: at, Service: service, Text: text, Note: true})
+	if !c.follow && c.matches(logbuf.Line{Service: service, Note: true}) {
+		c.skip++
+	}
+}
+
+func (c *cockpit) addActivity(a activity) {
+	c.nextAct++
+	a.id = c.nextAct
+	if a.pct == 0 && !a.running {
+		a.pct = -1
+	}
+	c.acts = append([]activity{a}, c.acts...)
+	if len(c.acts) > 200 {
+		c.acts = c.acts[:200]
+	}
+}
+
+// setActivity applies f to the activity with the given id, on a copy.
+func (c *cockpit) setActivity(id int, f func(a *activity)) {
+	c.acts = slices.Clone(c.acts)
+	for i := range c.acts {
+		if c.acts[i].id == id {
+			f(&c.acts[i])
+			return
+		}
+	}
+}
+
+func (c *cockpit) onEvents(now time.Time, evs []client.Event) {
+	for _, e := range evs {
+		c.refreshDue = true
+		switch {
+		case e.Action == "health_status: unhealthy":
+			c.pushEventActivity(e, "health", client.StateUnhealthy, e.Service+" unhealthy", "! why")
+		case e.Action == "health_status: healthy":
+			c.pushEventActivity(e, "health", client.StateHealthy, e.Service+" healthy", "")
+		case e.Action == "oom":
+			c.pushEventActivity(e, "oom", client.StateFailed, e.Service+" killed: out of memory", "! why")
+			c.addNote(e.Time, e.Service, "restarted/killed: OOM")
+		case e.Action == "die" && e.ExitCode != "" && e.ExitCode != "0" && !c.opRunning():
+			c.pushEventActivity(e, "exit", client.StateFailed, fmt.Sprintf("%s exited with code %s", e.Service, e.ExitCode), "! why")
+			c.addNote(e.Time, e.Service, "exited with code "+e.ExitCode)
+		}
+	}
+	_ = now
+}
+
+func (c *cockpit) opRunning() bool {
+	for _, a := range c.acts {
+		if a.running {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *cockpit) pushEventActivity(e client.Event, kind string, st client.State, text, cli string) {
+	if len(c.acts) > 0 && c.acts[0].kind == kind && c.acts[0].text == text {
+		return
+	}
+	at := e.Time
+	if at.IsZero() {
+		at = time.Now()
+	}
+	c.addActivity(activity{at: at, end: at, kind: kind, target: e.Service, state: st, text: text, pct: -1, cli: cli})
+}
+
+func (c *cockpit) onTick(m *Model) []tea.Cmd {
+	var cmds []tea.Cmd
+	c.ticks++
+	due := c.refreshDue && m.now.Sub(c.lastRefresh) >= 300*time.Millisecond
+	if c.stale {
+		due = m.now.Sub(c.lastRefresh) >= 3*time.Second
+	}
+	periodic := m.now.Sub(c.lastRefresh) >= 5*time.Second
+	if (due || periodic) && !c.refreshing {
+		cc := c.clone()
+		cc.refreshing, cc.refreshDue, cc.lastRefresh = true, false, m.now
+		m.ck = cc
+		cmds = append(cmds, snapshotCmd(m.opts.Context, m.opts.Client, c.ref, c.id))
+	}
+	return cmds
+}
+
+// ───────────────────────────── operations ─────────────────────────────
+
+func opTarget(act client.Action) string {
+	if len(act.Services) == 0 {
+		return "all"
+	}
+	return strings.Join(act.Services, ", ")
+}
+
+func (m Model) mutable() (string, bool) {
+	switch {
+	case m.opts.ReadOnly:
+		return "read-only mode: actions that change the project are disabled", false
+	case m.ck != nil && m.ck.stale:
+		return "engine unreachable: actions are disabled until it answers again", false
+	}
+	return "", true
+}
+
+// runAction starts an operation and records it in the activity timeline.
+func (m Model) runAction(act client.Action) (Model, tea.Cmd) {
+	if why, ok := m.mutable(); !ok {
+		mm, cmd := m.toast(why, true)
+		return mm, cmd
+	}
+	c := m.ck.clone()
+	c.addActivity(activity{at: m.now, kind: string(act.Kind), target: opTarget(act), state: client.StateBuilding, text: "starting…", pct: -1, cli: act.CLI(c.ref), running: true, seen: map[string]bool{}})
+	id := c.nextAct
+	m.ck = c
+	root, cl, ref, sid := m.opts.Context, m.opts.Client, c.ref, c.id
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithCancel(root)
+		p := startPump(ctx, func(ctx context.Context, emit func(opItem)) {
+			err := cl.Run(ctx, ref, act, func(u client.OpUpdate) { emit(opItem{upd: &u}) })
+			emit(opItem{end: true, err: err})
+		})
+		return opStart{sess: sid, id: id, run: &opRun{cancel: cancel, ctx: ctx, pump: p}}
+	}
+}
+
+func (m Model) onOpStart(msg opStart) Model {
+	if m.ck == nil || msg.sess != m.ck.id {
+		msg.run.cancel()
+		return m
+	}
+	c := m.ck.clone()
+	c.ops = maps.Clone(c.ops)
+	c.ops[msg.id] = msg.run
+	m.ck = c
+	return m
+}
+
+func (m Model) opWait(sess, id int) tea.Cmd {
+	run := m.ck.ops[id]
+	if run == nil {
+		return nil
+	}
+	return run.pump.wait(run.ctx, func(b batch[opItem]) tea.Msg { return opMsg{sess: sess, id: id, b: b} })
+}
+
+func (m Model) onOp(msg opMsg) (Model, tea.Cmd) {
+	if m.ck == nil || msg.sess != m.ck.id {
+		return m, nil
+	}
+	c := m.ck.clone()
+	finished := msg.b.done
+	var failure error
+	c.setActivity(msg.id, func(a *activity) {
+		for _, it := range msg.b.items {
+			if it.end {
+				finished, failure = true, it.err
+			} else if it.upd != nil {
+				a.progress(*it.upd)
+			}
+		}
+	})
+	if finished {
+		c.setActivity(msg.id, func(a *activity) {
+			if !a.running {
+				return
+			}
+			a.running, a.end, a.pct = false, m.now, -1
+			switch {
+			case failure != nil:
+				a.state, a.text = client.StateFailed, firstLine(failure.Error())
+			default:
+				a.state, a.text = client.StateHealthy, doneText(*a, m.now)
+			}
+		})
+		c.ops = maps.Clone(c.ops)
+		delete(c.ops, msg.id)
+		c.refreshDue = true
+		m.ck = c
+		return m, nil
+	}
+	m.ck = c
+	return m, m.opWait(msg.sess, msg.id)
+}
+
+// progress folds an operation update in: the percentage is the share of
+// resources reported done among those seen so far.
+func (a *activity) progress(u client.OpUpdate) {
+	a.seen = maps.Clone(a.seen)
+	if a.seen == nil {
+		a.seen = map[string]bool{}
+	}
+	if u.Resource != "" {
+		if _, ok := a.seen[u.Resource]; !ok {
+			a.seen[u.Resource] = false
+		}
+		if u.Status == "done" && !a.seen[u.Resource] {
+			a.seen[u.Resource] = true
+			a.done++
+		}
+	}
+	if u.Text != "" {
+		a.text = strings.TrimSpace(u.Resource + " " + u.Text)
+	}
+	if n := len(a.seen); n > 0 {
+		a.pct = a.done * 100 / n
+	}
+}
+
+func doneText(a activity, now time.Time) string {
+	n := len(a.seen)
+	if n > 0 {
+		return fmt.Sprintf("done in %s · %d resources", since(now.Sub(a.at)), n)
+	}
+	return "done in " + since(now.Sub(a.at))
+}
+
+func (m Model) runningOps() int {
+	if m.ck == nil {
+		return 0
+	}
+	n := 0
+	for _, a := range m.ck.acts {
+		if a.running && a.kind != "watch" { // watch is a mode, not an operation to wait for
+			n++
+		}
+	}
+	return n
+}
+
+// toggleWatch starts or stops watch mode.
+func (m Model) toggleWatch() (Model, tea.Cmd) {
+	c := m.ck
+	if c.watchOn {
+		cc := c.clone()
+		cc.watchOn = false
+		cc.endWatch(m.now)
+		w := cc.watch
+		cc.watch = nil
+		cc.addActivity(activity{at: m.now, end: m.now, kind: "watch", target: "all", state: client.StateExited, text: "stopped watching (the stack keeps running)", pct: -1, cli: ""})
+		m.ck = cc
+		return m, func() tea.Msg {
+			if w != nil {
+				w.cancel()
+			}
+			return nil
+		}
+	}
+	if why, ok := m.mutable(); !ok {
+		return m.toast(why, true)
+	}
+	if !c.ref.HasModel() && c.ref.Name != "" && len(c.snap.Services) > 0 && !c.snap.Loaded {
+		return m.toast("watch needs the compose file: this project is known by its containers only", true)
+	}
+	cc := c.clone()
+	cc.watchOn = true
+	cc.addActivity(activity{at: m.now, kind: "watch", target: "all", state: client.StateBuilding, text: "starting watch…", pct: -1, cli: client.Action{Kind: client.OpWatch}.CLI(c.ref), running: true})
+	m.ck = cc
+	root, cl, ref, sid := m.opts.Context, m.opts.Client, c.ref, c.id
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithCancel(root)
+		p := startPump(ctx, func(ctx context.Context, emit func(client.LogLine)) {
+			if err := cl.Watch(ctx, ref, emit); err != nil && ctx.Err() == nil {
+				emit(client.LogLine{Time: time.Now(), Text: "Watch disabled with errors: " + firstLine(err.Error()), Note: true})
+			}
+		})
+		return watchStart{sess: sid, run: &watchRun{cancel: cancel, ctx: ctx, pump: p}}
+	}
+}
+
+var buildStep = regexp.MustCompile(`\[(\S+) build (\d+)/(\d+)\]`)
+
+func (m Model) onWatch(msg watchMsg) (Model, tea.Cmd) {
+	if m.ck == nil || msg.sess != m.ck.id || m.ck.watch != msg.run {
+		return m, nil // a batch of a watch that was switched off
+	}
+	c := m.ck.clone()
+	for _, l := range msg.b.items {
+		text := strings.TrimSpace(l.Text)
+		ev := parseWatch(text)
+		now := l.Time
+		if now.IsZero() {
+			now = m.now
+		}
+		switch ev.kind {
+		case "enabled":
+			c.setWatchActivity(func(a *activity) {
+				a.running, a.state, a.text, a.end = false, client.StateHealthy, "watching "+watchTargets(c.snap), now
+			})
+		case "disabled":
+			c.watchOn = false
+			c.endWatch(now)
+			c.addNote(now, "", "watch disabled")
+		case "sync":
+			c.addNote(now, ev.service, "watch: synced "+ev.service)
+			c.addActivity(activity{at: now, end: now, kind: "watch", target: ev.service, state: client.StateHealthy, text: "synced after a change", pct: -1})
+		case "rebuild":
+			c.addNote(now, ev.service, "watch: rebuilding "+ev.service)
+			c.addActivity(activity{at: now, kind: "watch", target: ev.service, state: client.StateBuilding, text: "rebuilding", pct: 0, running: true, cli: "docker compose up -d --build " + ev.service})
+		case "built":
+			c.finishRebuild(now, client.StateHealthy, "rebuilt")
+		case "failed":
+			c.finishRebuild(now, client.StateFailed, text)
+			c.addNote(now, ev.service, text)
+		default:
+			if mm := buildStep.FindStringSubmatch(text); mm != nil {
+				var i, n int
+				_, _ = fmt.Sscanf(mm[2]+" "+mm[3], "%d %d", &i, &n)
+				c.progressRebuild(text, i, n)
+			}
+		}
+	}
+	if msg.b.done {
+		c.watchOn = false
+		c.endWatch(m.now)
+		c.watch = nil
+		m.ck = c
+		return m, nil
+	}
+	m.ck = c
+	return m, msg.run.wait(msg.sess)
+}
+
+// endWatch finishes every watch activity still shown as running.
+func (c *cockpit) endWatch(now time.Time) {
+	c.acts = slices.Clone(c.acts)
+	for i := range c.acts {
+		if a := &c.acts[i]; a.kind == "watch" && a.running {
+			a.running, a.end, a.pct, a.state = false, now, -1, client.StateExited
+		}
+	}
+}
+
+func (w *watchRun) wait(sess int) tea.Cmd {
+	return w.pump.wait(w.ctx, func(b batch[client.LogLine]) tea.Msg { return watchMsg{sess: sess, run: w, b: b} })
+}
+
+func watchTargets(s client.Snapshot) string {
+	var out []string
+	for _, svc := range s.Services {
+		if len(svc.Watch) > 0 {
+			out = append(out, svc.Name)
+		}
+	}
+	if len(out) == 0 {
+		return "no service declares develop.watch"
+	}
+	return strings.Join(out, ", ")
+}
+
+func (c *cockpit) setWatchActivity(f func(a *activity)) {
+	c.acts = slices.Clone(c.acts)
+	for i := range c.acts {
+		if c.acts[i].kind == "watch" && c.acts[i].running && c.acts[i].target == "all" {
+			f(&c.acts[i])
+			return
+		}
+	}
+}
+
+func (c *cockpit) finishRebuild(now time.Time, st client.State, text string) {
+	c.acts = slices.Clone(c.acts)
+	for i := range c.acts {
+		if c.acts[i].kind == "watch" && c.acts[i].running && c.acts[i].target != "all" {
+			a := &c.acts[i]
+			a.running, a.state, a.text, a.end, a.pct = false, st, text, now, -1
+			return
+		}
+	}
+}
+
+func (c *cockpit) progressRebuild(text string, i, n int) {
+	c.acts = slices.Clone(c.acts)
+	for k := range c.acts {
+		if c.acts[k].kind == "watch" && c.acts[k].running && c.acts[k].target != "all" && n > 0 {
+			c.acts[k].pct = i * 100 / n
+			c.acts[k].text = text
+			return
+		}
+	}
+}

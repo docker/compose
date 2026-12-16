@@ -1,0 +1,50 @@
+ ◆ compose  projects                                                                                                                                       context desktop-linux  │  ● engine  14:06:22 
+                                                                                                                                                                                                        
+╭─ Compose projects ─────────────────────────────────────────────────────────────────────────────────────────────── 3 on this engine ─╮ ╭─ shop ─────────────────────────────────────────── selection ─╮
+│     PROJECT     STATE           LOCATION                                                                                            │ │                                                              │
+│  ▸ shop        ● 9 running     ~/src/shop                                                                                   ◆ here  │ │  state     ● 9 running                                       │
+│    mailer      ● 1 running     /srv/mailer                                                                                          │ │  origin    the current directory                             │
+│    blog        ■ 2 stopped     ~/src/blog                                                                                           │ │  folder    ~/src/shop                                        │
+│                                                                                                                                     │ │  files     ~/src/shop/compose.yaml                           │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │            ~/src/shop/compose.override.yaml                  │
+╭─ Open a compose file ───────────────────────────────────────────────────────────────────────────────────────────────────────────────╮ │                                                              │
+│                                                                                                                                     │ │  opens the cockpit: service strip, merged logs, activity     │
+│  A Compose project can live anywhere on this machine.                                                                               │ │                                                              │
+│   o  browse folders: up to the drive root,  ~  home,  g  type a path                                                                │ │   enter  open   o  browse                                    │
+│  Start the TUI from a folder with a compose file and it is preselected above.                                                       │ │                                                              │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │                                                              │
+╭─ Keys ────────────────────────────────────────────────────────────────────────────────────────────────────── ? opens the full list ─╮ │                                                              │
+│                                                                                                                                     │ │                                                              │
+│   enter  open the cockpit  o  browse folders    /  filter                                                                           │ │                                                              │
+│   ↑↓  move              r  refresh           ?  all keys                                                                            │ │                                                              │
+│                                                                                                                                     │ │                                                              │
+│  Inside a project: U up  W watch  r restart  ! why  D down                                                                          │ │                                                              │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  enter  open   o  browse folders   /  filter  │   r  refresh   ↑↓  move  │   ?  help   q  quit                                                                                                         
+ Compose cockpit · opens on the projects of this engine · docker compose tui                                                                                                                            

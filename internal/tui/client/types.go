@@ -1,0 +1,409 @@
+/*
+   Copyright 2026 Docker Compose CLI authors
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
+// Package client is the only door between the TUI and Compose: the UI is
+// written against the Client interface, never against Compose internals.
+// Package sdk implements it on the public SDK (pkg/api) and the Engine API,
+// package fake implements it in memory for tests and the VHS demos.
+package client
+
+import (
+	"context"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+// Ref identifies a project. Name is the engine-side project name (the
+// com.docker.compose.project label); ConfigFiles and WorkingDir are empty in
+// label-only mode, when the project is known from its containers alone.
+type Ref struct {
+	Name        string
+	WorkingDir  string
+	ConfigFiles []string
+}
+
+// HasModel reports whether the compose file(s) of the project are known.
+func (r Ref) HasModel() bool { return len(r.ConfigFiles) > 0 }
+
+// Env describes the engine the TUI talks to.
+type Env struct {
+	Context       string // docker context name
+	Host          string // daemon endpoint
+	ServerVersion string
+}
+
+// ProjectSummary is one row of the project list (`docker compose ls`).
+type ProjectSummary struct {
+	Ref     Ref
+	Status  string // raw, e.g. "running(3), exited(1)"
+	Running int
+	Stopped int
+	// Here is true for the project resolved from the working directory.
+	Here bool
+}
+
+// State is the display state of a container or a service.
+type State int
+
+// Display states, in the order of the design system status vocabulary.
+const (
+	StateNotCreated State = iota
+	StateStarting
+	StateRunning
+	StateHealthy
+	StateUnhealthy
+	StateRestarting
+	StateExited
+	StateFailed
+	StatePaused
+	StateBuilding
+)
+
+func (s State) String() string {
+	switch s {
+	case StateNotCreated:
+		return "not created"
+	case StateStarting:
+		return "starting"
+	case StateRunning:
+		return "running"
+	case StateHealthy:
+		return "healthy"
+	case StateUnhealthy:
+		return "unhealthy"
+	case StateRestarting:
+		return "restarting"
+	case StateExited:
+		return "exited"
+	case StateFailed:
+		return "failed"
+	case StatePaused:
+		return "paused"
+	case StateBuilding:
+		return "building"
+	}
+	return "unknown"
+}
+
+// Faulty reports whether the state is a problem the cockpit must flag.
+func (s State) Faulty() bool { return s == StateUnhealthy || s == StateFailed || s == StateRestarting }
+
+// Container is one replica of a service.
+type Container struct {
+	ID       string
+	Name     string
+	Number   int
+	State    State
+	Status   string // engine text, e.g. "Up 3 minutes (unhealthy)"
+	ExitCode int
+	Created  time.Time
+	OneOff   bool
+	Ports    []Port
+}
+
+// Port is a published port.
+type Port struct {
+	Host   string
+	Public int
+	Target int
+	Proto  string
+}
+
+// Dependency is one depends_on edge of the model.
+type Dependency struct {
+	Service   string
+	Condition string
+	Required  bool
+}
+
+// WatchRule is one develop.watch rule of the model.
+type WatchRule struct {
+	Action string // sync, rebuild, sync+restart…
+	Path   string
+	Target string
+}
+
+// Service is a service of the project with its live state.
+type Service struct {
+	Name        string
+	Image       string
+	Built       bool   // has a build section
+	Desired     int    // replicas wanted by the model (0 in label-only mode)
+	Healthcheck string // probe command, empty when none
+	DependsOn   []Dependency
+	Watch       []WatchRule
+	Containers  []Container
+	// Since is the oldest start of the current state, when known.
+	Since time.Time
+}
+
+// State folds the containers into one state for the strip.
+func (s Service) State() State {
+	if len(s.Containers) == 0 {
+		return StateNotCreated
+	}
+	worst := StateNotCreated
+	rank := func(st State) int {
+		switch st {
+		case StateUnhealthy, StateFailed:
+			return 6
+		case StateRestarting:
+			return 5
+		case StateStarting, StateBuilding:
+			return 4
+		case StatePaused:
+			return 3
+		case StateExited:
+			return 2
+		case StateRunning:
+			return 1
+		case StateHealthy:
+			return 1
+		}
+		return 0
+	}
+	seen := false
+	allHealthy := true
+	for _, c := range s.Containers {
+		if !seen || rank(c.State) > rank(worst) {
+			worst = c.State
+		}
+		seen = true
+		if c.State != StateHealthy {
+			allHealthy = false
+		}
+	}
+	if allHealthy {
+		return StateHealthy
+	}
+	return worst
+}
+
+// Ports returns the ports published by the service's containers.
+func (s Service) Ports() []Port {
+	var out []Port
+	seen := map[Port]bool{}
+	for _, c := range s.Containers {
+		for _, p := range c.Ports {
+			if !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// Snapshot is the state of a project at one instant.
+type Snapshot struct {
+	Ref      Ref
+	Services []Service // alphabetical (G14: the model has no order), orphans included
+	Loaded   bool      // the model was loaded (false = label-only)
+	LoadErr  string    // why the model could not be loaded, when it could not
+	Taken    time.Time
+}
+
+// Service returns the named service.
+func (s Snapshot) Service(name string) (Service, bool) {
+	for _, svc := range s.Services {
+		if svc.Name == name {
+			return svc, true
+		}
+	}
+	return Service{}, false
+}
+
+// HasContainers reports whether any container exists.
+func (s Snapshot) HasContainers() bool {
+	for _, svc := range s.Services {
+		if len(svc.Containers) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Event is a container event of the project.
+type Event struct {
+	Time      time.Time
+	Service   string
+	Container string
+	Action    string // raw engine action, e.g. "health_status: unhealthy", "die", "start"
+	ExitCode  string
+}
+
+// LogLine is one line of container output.
+type LogLine struct {
+	Time    time.Time
+	Service string
+	Replica string // container name
+	Text    string
+	Stderr  bool
+	// Note marks a synthetic line (watch sync, restart separator).
+	Note bool
+}
+
+// LogsOpts selects what Logs streams.
+type LogsOpts struct {
+	Tail  int
+	Since time.Time
+}
+
+// OpKind is a kind of operation the cockpit can run.
+type OpKind string
+
+// Operations.
+const (
+	OpUp       OpKind = "up"
+	OpDown     OpKind = "down"
+	OpRestart  OpKind = "restart"
+	OpStop     OpKind = "stop"
+	OpStart    OpKind = "start"
+	OpPause    OpKind = "pause"
+	OpUnpause  OpKind = "unpause"
+	OpBuild    OpKind = "build" // rebuild: up -d --build
+	OpRecreate OpKind = "recreate"
+	OpRemove   OpKind = "rm"
+	OpKill     OpKind = "kill"
+	OpPull     OpKind = "pull"
+	OpWatch    OpKind = "watch"
+)
+
+// Action is a request to run an operation.
+type Action struct {
+	Kind     OpKind
+	Services []string // empty = every service
+	// Down options. Volumes and Images delete data, they are opt-in.
+	Volumes bool
+	Orphans bool
+	Images  bool
+}
+
+// OpUpdate is a progress notification of a running operation.
+type OpUpdate struct {
+	Resource string
+	Text     string
+	Status   string // working, done, warning, error
+	Percent  int
+}
+
+// Inspection is the engine's view of one container, for the diagnosis card.
+type Inspection struct {
+	Container  string
+	Status     string // health status: starting, healthy, unhealthy, "" when no healthcheck
+	FailStreak int
+	Probe      Probe
+	Probes     []ProbeResult // newest first
+	OOMKilled  bool
+	ExitCode   int
+	Restarts   int
+	StartedAt  time.Time
+	StateError string
+}
+
+// Probe is the healthcheck configuration.
+type Probe struct {
+	Test        string
+	Interval    time.Duration
+	Timeout     time.Duration
+	Retries     int
+	StartPeriod time.Duration
+}
+
+// ProbeResult is one recorded run of a healthcheck.
+type ProbeResult struct {
+	Start    time.Time
+	Duration time.Duration
+	ExitCode int
+	Output   string
+}
+
+// DirEntry is a file or directory entry of the browser.
+type DirEntry struct {
+	Name string
+	Dir  bool
+}
+
+// Client is everything the TUI needs from Compose and the engine. Methods that
+// block (Events, Logs, Run, Watch) return when ctx is cancelled or the work
+// ends; they report through their sink, which may be called from any goroutine.
+type Client interface {
+	Env() Env
+	// Ping checks that the engine answers.
+	Ping(ctx context.Context) error
+	// Projects lists the projects known to the engine, including stopped ones.
+	Projects(ctx context.Context) ([]ProjectSummary, error)
+	// Resolve returns the project of the working directory and flags, or nil
+	// when there is none (never an error for a missing compose file).
+	Resolve(ctx context.Context) (*Ref, error)
+	// Open loads the compose file(s) at paths and returns the project they define.
+	Open(ctx context.Context, paths []string) (Ref, error)
+	// Snapshot reads the state of the project.
+	Snapshot(ctx context.Context, ref Ref) (Snapshot, error)
+	// Events streams container events until ctx ends.
+	Events(ctx context.Context, ref Ref, since time.Time, sink func(Event)) error
+	// Logs streams the merged logs of every service until ctx ends. It
+	// re-arms itself when the engine ends the stream (gap G5).
+	Logs(ctx context.Context, ref Ref, opts LogsOpts, sink func(LogLine)) error
+	// Run runs one operation and blocks until it finished.
+	Run(ctx context.Context, ref Ref, act Action, sink func(OpUpdate)) error
+	// Watch runs watch mode (after a detached up when needed) until ctx ends.
+	Watch(ctx context.Context, ref Ref, sink func(LogLine)) error
+	// Inspect reads the engine's view of the first container of the service.
+	Inspect(ctx context.Context, ref Ref, service string) (Inspection, error)
+	// Shell returns the command that opens a shell in the service, for tea.ExecProcess.
+	Shell(ref Ref, service string) (*exec.Cmd, error)
+}
+
+// CLI returns the `docker compose …` command line equivalent to act.
+func (a Action) CLI(ref Ref) string {
+	base := "docker compose"
+	if ref.Name != "" && !ref.HasModel() {
+		base += " -p " + ref.Name
+	}
+	svc := ""
+	if len(a.Services) > 0 {
+		svc = " " + strings.Join(a.Services, " ")
+	}
+	switch a.Kind {
+	case OpUp:
+		return base + " up -d" + svc
+	case OpBuild:
+		return base + " up -d --build" + svc
+	case OpRecreate:
+		return base + " up -d --force-recreate" + svc
+	case OpDown:
+		cmd := base + " down"
+		if a.Orphans {
+			cmd += " --remove-orphans"
+		}
+		if a.Volumes {
+			cmd += " --volumes"
+		}
+		if a.Images {
+			cmd += " --rmi all"
+		}
+		return cmd
+	case OpRemove:
+		return base + " rm -f" + svc
+	case OpWatch:
+		return base + " watch" + svc
+	case OpKill, OpPause, OpUnpause, OpRestart, OpStop, OpStart, OpPull:
+		return base + " " + string(a.Kind) + svc
+	}
+	return base + " " + string(a.Kind) + svc
+}

@@ -1,0 +1,24 @@
+ ◆ compose  shop  ○ watch off · ✔ 3 ● 3 ◔ 1 ✗ 1                  ● engine 14:06 
+  1╭─ ✗ Why is api unhealthy? ─────────────────────────────── 1/1 problems ─╮   
+▌ ✗│  ✗ UNHEALTHY   ·  restarts 0                                           │hy 
+─ l│ Probable cause                                                inferred │s ─
+api│  api needs queue (depends_on: service_healthy)                         │   
+pro│  queue is still ◔ starting                                             │   
+api│                                                                        │3/…
+que│ Healthcheck                         every 10s · timeout 5s · retries 3 │   
+wor│  $ curl -fsS http://localhost:8080/health                              │   
+db │  14:06:21  ✗  503 Service Unavailable                               5s │   
+api│  14:06:11  ✗  503 Service Unavailable                               5s │   
+que│  14:06:01  ✗  timeout after 5s                                      5s │   
+api│                                                                        │4/…
+mai│ Depends on                                                   condition │2 …
+wor│  ├─ db      ✔ healthy     service_healthy                              │   
+pro│  ├─ cache   ✔ healthy     service_started                              │   
+db │  └─ queue   ◔ starting    service_healthy                   ◀ blocking │ W…
+api│                                                                        │   
+que│ Recent errors                               heuristic · last 200 lines │   
+─ a│  ERROR  amqp: dial tcp queue:5672: connect: connection refused (ret…×4 │s ─
+ No│                                                                        │   
+   │  l api logs  r restart  b rebuild  e shell  ! next problem  esc close  │   
+  r╰────────────────────────────────────────────────────────────────────────╯it 
+  FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

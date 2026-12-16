@@ -1,0 +1,104 @@
+/*
+   Copyright 2026 Docker Compose CLI authors
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
+package compose
+
+import (
+	"context"
+	"os"
+	"slices"
+
+	"github.com/compose-spec/compose-go/v2/types"
+	dockercli "github.com/docker/cli/cli"
+	"github.com/docker/cli/cli/command"
+	"github.com/spf13/cobra"
+
+	"github.com/docker/compose/v5/internal/tui"
+	"github.com/docker/compose/v5/internal/tui/client/sdk"
+	"github.com/docker/compose/v5/pkg/api"
+	"github.com/docker/compose/v5/pkg/compose"
+)
+
+type tuiOptions struct {
+	*ProjectOptions
+	readOnly bool
+}
+
+func tuiCommand(p *ProjectOptions, dockerCli command.Cli, backendOptions *BackendOptions) *cobra.Command {
+	opts := tuiOptions{ProjectOptions: p}
+	cmd := &cobra.Command{
+		Use:   "tui",
+		Short: "Interactive terminal UI for the project (experimental)",
+		Long: "A cockpit for the inner loop of a project: service strip, merged logs, activity timeline, " +
+			"verb-first actions and a diagnosis card. It always opens on the list of the projects of the engine, " +
+			"with the project of the current directory preselected; press o to open a compose file from a directory " +
+			"browser and ? for the keys.",
+		Args:              cobra.NoArgs,
+		ValidArgsFunction: cobra.NoFileCompletions,
+		RunE: AdaptCmd(func(ctx context.Context, cmd *cobra.Command, _ []string) error {
+			return runTUI(ctx, cmd, dockerCli, backendOptions, opts)
+		}),
+	}
+	cmd.Flags().BoolVar(&opts.readOnly, "read-only", false, "Disable every action that changes the project")
+	return cmd
+}
+
+func runTUI(ctx context.Context, cmd *cobra.Command, dockerCli command.Cli, backendOptions *BackendOptions, opts tuiOptions) error {
+	interactive := dockerCli.In().IsTerminal() && dockerCli.Out().IsTerminal()
+	if !interactive {
+		return dockercli.StatusError{StatusCode: 1, Status: tui.NonTTYMessage}
+	}
+	client, err := sdk.New(sdk.Config{
+		// The TUI's own event processor, prompt and streams come last: they
+		// replace the progress renderer the root command installed on stderr.
+		NewService: func(extra ...compose.Option) (api.Compose, error) {
+			return compose.NewComposeService(dockerCli, append(slices.Clone(backendOptions.Options), extra...)...)
+		},
+		Engine: dockerCli.Client(),
+		ResolveProject: func(ctx context.Context) (*types.Project, string, error) {
+			return opts.projectOrName(ctx, dockerCli)
+		},
+		ContextName: dockerCli.CurrentContext(),
+		Host:        dockerCli.DockerEndpoint().Host,
+	})
+	if err != nil {
+		return err
+	}
+	return tui.Run(ctx, tui.Options{
+		Client:      client,
+		Interactive: interactive,
+		NoColor:     tuiNoColor(cmd),
+		ReadOnly:    opts.readOnly,
+	})
+}
+
+// tuiNoColor reads the root --ansi flag the way PersistentPreRunE resolves it
+// (there is no getter): NO_COLOR, COMPOSE_ANSI and --ansi never / --no-ansi.
+func tuiNoColor(cmd *cobra.Command) bool {
+	if v := os.Getenv("NO_COLOR"); v != "" {
+		return true
+	}
+	composeCmd, err := findComposeCommand(cmd)
+	if err != nil {
+		return false
+	}
+	ansi, _ := composeCmd.Flags().GetString("ansi")
+	if v, ok := os.LookupEnv("COMPOSE_ANSI"); ok && !composeCmd.Flags().Changed("ansi") {
+		ansi = v
+	}
+	noAnsi, _ := composeCmd.Flags().GetBool("no-ansi")
+	return ansi == "never" || noAnsi
+}

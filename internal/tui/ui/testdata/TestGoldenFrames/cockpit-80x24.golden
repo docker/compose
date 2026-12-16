@@ -1,0 +1,24 @@
+ ◆ compose  shop  ○ watch off · ✔ 3 ● 3 ◔ 1 ✗ 1                  ● engine 14:06 
+  1✗api   2✔cache  3✔db  4●mail  5●proxy  6◔queue  7✔web  8●worker×2            
+▌ ✗ api is unhealthy  ·  waits on queue ◔ starting                    1/1 ! why 
+─ logs · all services ───────────────────────────────── ● following · 23 lines ─
+api    │ WARN http: GET /health 503 5001ms — dependency amqp not ready          
+proxy  │ INF GET /api/products 200 14ms router=api@docker                       
+api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 3/…
+queue  │ info Ready to start client connection listeners                        
+worker │ info worker[1] job 8810 done in 412ms (thumbnails: 6)                  
+db     │ LOG checkpoint starting: time                                          
+api    │ WARN http: GET /health 503 5002ms — dependency amqp not ready          
+queue  │ warn Waiting for Mnesia tables for 30000 ms, 9 retries left            
+api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 4/…
+mail   │ INF [smtp] message 1f3a from orders@shop.test to lea@example.com (4.2 …
+worker │ warn worker[2] job 8813 retrying: upstream api returned 503            
+proxy  │ INF GET /api/cart 503 5003ms router=api@docker                         
+db     │ LOG duration: 0.912 ms  statement: UPDATE jobs SET state = 'running' W…
+api    │ WARN http: GET /health 503 5001ms — dependency amqp not ready          
+queue  │ info Server startup complete; 14 plugins started.                      
+─ activity ─────────────────────────────────────────────── ops + engine events ─
+ No operation yet — U up · W watch · r restart · b rebuild                      
+                                                                                
+  r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
+  FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

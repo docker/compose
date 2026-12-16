@@ -1,0 +1,50 @@
+ ◆ compose  open a compose file                                                                                                                            context desktop-linux  │  ● engine  14:06:22 
+                                                                                                                                                                                                        
+╭─ Folders ────────────────────────────────────────────────────────────────────────────────────────────────────── any folder on this machine ─╮ ╭─ Places ───────────────────────────── jump anywhere ─╮
+│ in ~/src/shop                                                                                                                               │ │                                                      │
+│ ◆ compose project here: compose.yaml + compose.override.yaml   press  o  to open it                                                         │ │   ~  home     ~                                      │
+│ > compose.override.yaml                                                                                                                     │ │   /  root     /                                      │
+│   compose.yaml                                                                                                                              │ │   c  start    ~/src/shop                             │
+│                                                                                                                                             │ │   g  type     a path, tab completes                  │
+│                                                                                                                                             │ │                                                      │
+│                                                                                                                                             │ │  projects known to the engine                        │
+│                                                                                                                                             │ │   1  /home/lea/src/blog                              │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │   2  /home/lea/src/shop                              │
+╭─ How it works ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮ │   3  /srv/mailer                                     │
+│                                                                                                                                             │ ╰──────────────────────────────────────────────────────╯
+│  Folders show first, then files; only .yaml/.yml files can be opened.                                                                       │                                                         
+│   ←  goes up to the root of the drive — a project can be anywhere on disk.                                                                  │                                                         
+│   o  opens the compose file of the folder you are in (with its override file when present).                                                 │                                                         
+│                                                                                                                                             │                                                         
+│                                                                                                                                             │                                                         
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯                                                         
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  o  open here   enter  open   ←  up  │   ~  home   /  root   g  path   .  hidden  │   esc  back   ?  help   q  quit                                                                                    
+                                                                                                                                                                                                        

@@ -1,0 +1,24 @@
+ ◆ compose  shop  ○ watch off · ✔ 3 ● 3 ◔ 1 ✗ 1                  ● engine 14:06 
+  1╭─ Keys · cockpit ───────────────────────────────────────────────────────╮   
+▌ ✗│                                                                        │hy 
+─ l│  Look around                                                           │s ─
+api│   ← →  tab        move the focus along the service strip               │   
+pro│   1-9             show only that service's logs (more digits add or r… │   
+api│   0  esc          all services                                         │3/…
+que│   @               pick the services whose logs are shown               │   
+wor│   l               solo the focused service's logs                      │   
+db │   enter           details of the focused service                       │   
+api│   !               why is it failing? (probe log, errors, dependencies… │   
+que│                                                                        │   
+api│  Act (a verb opens a picker: enter = focused, digit = that service, *… │4/…
+mai│   r               restart                                              │2 …
+wor│   b               rebuild (up --build)                                 │   
+pro│   s  S            stop · start                                         │   
+db │   p               pause · unpause                                      │ W…
+api│   e               shell in the service                                 │   
+que│   o               open the first published port in the browser         │   
+─ a│   R               force-recreate (asks)                                │s ─
+ No│                                                                        │   
+   │   esc  close   1–18 of 37 · ↑↓ scroll                                  │   
+  r╰────────────────────────────────────────────────────────────────────────╯it 
+  FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

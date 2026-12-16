@@ -1,0 +1,24 @@
+ ◆ compose  projects                                         ● engine  14:06:22 
+                                                                                
+╭─ Compose projects ──────────────────────────────────────── 3 on this engine ─╮
+│     PROJECT     STATE           LOCATION                                     │
+│  ▸ shop        ● 9 running     ~/src/shop                            ◆ here  │
+│    mailer      ● 1 running     /srv/mailer                                   │
+│    blog        ■ 2 stopped     ~/src/blog                                    │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ Open a compose file ────────────────────────────────────────────────────────╮
+│                                                                              │
+│  A Compose project can live anywhere on this machine.                        │
+│   o  browse folders: up to the drive root,  ~  home,  g  type a path         │
+│  Start the TUI from a folder with a compose file and it is preselected abov… │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+  enter  open   o  browse folders  │   ↑↓  move  │   ?  help   q  quit          
+ Compose cockpit · opens on the projects of this engine · docker compose tui    
