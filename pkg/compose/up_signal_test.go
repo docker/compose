@@ -168,6 +168,53 @@ func TestUpInteractiveIgnoresTheStartPhaseErrorOfAnInterruptedUp(t *testing.T) {
 	}
 }
 
+// TestUpInteractiveStopsWaitingForAContainerTheStartPhaseNeverStarted pins that
+// an up torn down while its Start phase gives up on a container still in the
+// created state returns, instead of waiting for it for good: stopping a
+// container that never started emits no die event, so the monitor, which
+// follows every created container, would never see it end. The Start phase
+// fails once the stop the interruption triggered went through, the container
+// still not started.
+//
+// The interruption is a real signal (see
+// TestUpInteractiveStopsAContainerThatStartsAfterTheTeardownSweep).
+func TestUpInteractiveStopsWaitingForAContainerTheStartPhaseNeverStarted(t *testing.T) {
+	mine := make(chan os.Signal, 1)
+	signal.Notify(mine, syscall.SIGINT)
+	defer signal.Stop(mine)
+
+	h := newInteractiveUpHarness(t)
+	h.daemon.startGate = make(chan struct{})
+	h.daemon.startErr = errors.New("container start interrupted by the stop")
+	killErr := make(chan error, 1)
+	go func() {
+		select {
+		case <-h.daemon.callSignal("start-requested"):
+		case <-t.Context().Done():
+			return
+		}
+		if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+			killErr <- err
+			return
+		}
+		// the stop finds a container that never started: no die event follows
+		select {
+		case <-h.daemon.callSignal("stop"):
+		case <-t.Context().Done():
+			return
+		}
+		close(h.daemon.startGate)
+	}()
+
+	assert.NilError(t, h.up(t))
+	assert.Equal(t, h.daemon.indexOf("start"), -1, "the container must never have started: %v", h.daemon.recorded())
+	select {
+	case err := <-killErr:
+		t.Error(err)
+	default:
+	}
+}
+
 // TestUpInteractiveInterruptedWhileTheStartPhaseOutlivesTheMonitor pins that an
 // interruption met while the Start phase is still running stops the application
 // even though the monitor already ended: every attached container is gone (here
