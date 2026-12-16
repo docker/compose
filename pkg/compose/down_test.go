@@ -688,9 +688,7 @@ func TestEnsureVolumesDown_SkipsVolumeNotOwnedByProject(t *testing.T) {
 	apiClient.EXPECT().VolumeRemove(gomock.Any(), "own-data", client.VolumeRemoveOptions{Force: true}).Return(client.VolumeRemoveResult{}, nil)
 	// no VolumeRemove expectation for shared-data and unlabeled-data — a call for either fails the test
 
-	for _, op := range svc.ensureVolumesDown(t.Context(), project, false, nil, nil) {
-		assert.NilError(t, op())
-	}
+	assert.NilError(t, runVolumesDown(t, svc, project, false, nil))
 
 	var skipped []compose.Resource
 	for _, r := range rec.resources {
@@ -733,9 +731,7 @@ func TestEnsureVolumesDown_KeepsVolumeWhenInspectFails(t *testing.T) {
 		Return(client.VolumeInspectResult{}, errors.New("engine unavailable"))
 	// no VolumeRemove expectation — a call for prj-data fails the test
 
-	ops := svc.ensureVolumesDown(t.Context(), project, false, nil, nil)
-	assert.Equal(t, len(ops), 1)
-	assert.Error(t, ops[0](), "failed to inspect volume prj-data: engine unavailable")
+	assert.Error(t, runVolumesDown(t, svc, project, false, nil), "failed to inspect volume prj-data: engine unavailable")
 }
 
 // TestEnsureVolumesDown_KeepsVolumesOfOtherServices guards #14448: down -v
@@ -770,9 +766,7 @@ func TestEnsureVolumesDown_KeepsVolumesOfOtherServices(t *testing.T) {
 	apiClient.EXPECT().VolumeRemove(gomock.Any(), "prj_cache", client.VolumeRemoveOptions{Force: true}).Return(client.VolumeRemoveResult{}, nil)
 	// no expectation for prj_data and prj_shared — a call for either fails the test
 
-	for _, op := range svc.ensureVolumesDown(t.Context(), project, true, []string{"web"}, nil) {
-		assert.NilError(t, op())
-	}
+	assert.NilError(t, runVolumesDown(t, svc, project, true, []string{"web"}))
 }
 
 // A scoped down that tore no service down must keep the volumes in use rather
@@ -797,8 +791,7 @@ func TestEnsureVolumesDown_ScopedWithNoServiceKeepsVolumesInUse(t *testing.T) {
 	}
 	// no VolumeInspect or VolumeRemove expectation — a call for prj_cache fails the test
 
-	ops := svc.ensureVolumesDown(t.Context(), project, true, nil, nil)
-	assert.Equal(t, len(ops), 0)
+	assert.NilError(t, runVolumesDown(t, svc, project, true, nil))
 }
 
 func TestDownRemoveImages(t *testing.T) {
@@ -1165,7 +1158,7 @@ func TestRemoveTaggedImagesOp_ContinuesAfterOneImageFails(t *testing.T) {
 	// concurrency bound comes from a shared limiter acquired inside each
 	// goroutine (see removeImages) rather than errgroup.SetLimit blocking the
 	// submitting loop itself -- only the per-image Removing->Removed sequence
-	// (enforced by removeResource) still holds, so compare as a set.
+	// (enforced by the plan) still holds, so compare as a set.
 	events := make([]string, len(rec.resources))
 	for i, e := range rec.resources {
 		events[i] = e.ID + ": " + e.Text
@@ -2064,4 +2057,79 @@ func runImagesDown(t *testing.T, svc *composeService, project *types.Project, op
 	plan, err := reconcile(t.Context(), &types.Project{Name: project.Name}, state, ReconcileOptions{Scope: ScopeDown}, noPrompt)
 	assert.NilError(t, err)
 	return errors.Join(append([]error{svc.newPlanExecutor(project, state).run(t.Context(), plan)}, errs...)...)
+}
+
+// runVolumesDown removes the named volumes `down --volumes` is asked to, the way
+// it does: they are inspected, then removed through the plan once there is no
+// container left.
+func runVolumesDown(t *testing.T, svc *composeService, project *types.Project, scoped bool, tornDown []string) error {
+	t.Helper()
+	state := &observedState{ProjectName: project.Name, Volumes: map[string][]observedVolume{}}
+	errs := svc.observeVolumes(t.Context(), project, scoped, tornDown, state)
+	plan, err := reconcile(t.Context(), &types.Project{Name: project.Name}, state, ReconcileOptions{Scope: ScopeDown}, noPrompt)
+	assert.NilError(t, err)
+	return errors.Join(append([]error{svc.newPlanExecutor(project, state).run(t.Context(), plan)}, errs...)...)
+}
+
+// A failed listing of the images or volumes to remove is the failure of `down`
+// (as it was when it listed them inline), and does not stop what could be done.
+func TestDownReturnsTheListingFailureOfImagesAndVolumes(t *testing.T) {
+	listErr := errors.New("connection refused")
+	tests := []struct {
+		name    string
+		options compose.DownOptions
+		expect  func(api *mocks.MockAPIClient)
+	}{
+		{
+			name:    "tagged images",
+			options: compose.DownOptions{Images: "local"},
+			expect: func(api *mocks.MockAPIClient) {
+				api.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
+					Filters: naming.ProjectFilter("prj").Add("dangling", "false"),
+				}).Return(client.ImageListResult{}, listErr)
+				api.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
+					Filters: naming.ProjectFilter("prj").Add("dangling", "true"),
+				}).Return(client.ImageListResult{}, nil)
+			},
+		},
+		{
+			name:    "dangling images",
+			options: compose.DownOptions{Images: "local"},
+			expect: func(api *mocks.MockAPIClient) {
+				api.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
+					Filters: naming.ProjectFilter("prj").Add("dangling", "false"),
+				}).Return(client.ImageListResult{}, nil)
+				api.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
+					Filters: naming.ProjectFilter("prj").Add("dangling", "true"),
+				}).Return(client.ImageListResult{}, listErr)
+			},
+		},
+		{
+			name:    "volumes",
+			options: compose.DownOptions{Volumes: true},
+			expect: func(api *mocks.MockAPIClient) {
+				api.EXPECT().VolumeInspect(gomock.Any(), "data", gomock.Any()).Return(client.VolumeInspectResult{}, listErr)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockCtrl := gomock.NewController(t)
+			defer mockCtrl.Finish()
+
+			api, cli := prepareMocks(mockCtrl)
+			expectNoJobsEngine(api)
+			tested, err := NewComposeService(cli)
+			assert.NilError(t, err)
+
+			api.EXPECT().ContainerList(gomock.Any(), gomock.Any()).Return(client.ContainerListResult{}, nil).AnyTimes()
+			api.EXPECT().NetworkList(gomock.Any(), gomock.Any()).Return(client.NetworkListResult{}, nil).AnyTimes()
+			tt.expect(api)
+
+			options := tt.options
+			options.Project = &types.Project{Name: "prj", Volumes: types.Volumes{"data": {Name: "data"}}}
+			err = tested.Down(t.Context(), "prj", options)
+			assert.ErrorContains(t, err, listErr.Error())
+		})
+	}
 }

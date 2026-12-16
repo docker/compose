@@ -173,6 +173,9 @@ type Operation struct {
 	// engine holds: the ID of the network (OpRemoveNetwork, Name otherwise), the
 	// name a job is registered under (OpRemoveJob).
 	ID string
+	// Owner is the project a volume to remove belongs to, by its label, for a
+	// teardown (OpRemoveVolume with KeepInUse): empty when it has none.
+	Owner string
 	// Images are the IDs of the images OpRemoveDanglingImages removes.
 	Images []string
 	// RemoveVolumes asks OpRemoveContainer to also remove the container's
@@ -196,7 +199,7 @@ type Operation struct {
 	IgnoreGone bool
 	// KeepInUse makes the removal of a resource that is still in use, or that
 	// the engine no longer has, an outcome and not a failure: the resource is
-	// left in place and the row says so (OpRemoveNetwork, OpRemoveJob, OpRemoveImage). It is
+	// left in place and the row says so (OpRemoveNetwork, OpRemoveVolume, OpRemoveJob, OpRemoveImage). It is
 	// what a teardown has always done with a network that containers outside the
 	// project still use.
 	KeepInUse bool

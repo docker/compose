@@ -61,7 +61,8 @@ func toReconcileOptions(options api.CreateOptions) ReconcileOptions {
 // the targeted services, and nothing else; ScopeRestart plans restarting the
 // observed containers of every service of the project it is given; ScopeDown
 // plans removing the observed containers of the targeted services and their
-// dependents, and the orphans.
+// dependents, and the orphans, then the networks, jobs, images and volumes of the
+// project that were observed for it.
 type ReconcileScope int
 
 // plansCreatePhase reports whether the scope covers the create phase
@@ -1804,7 +1805,7 @@ func (r *reconciler) planStopPhase() error {
 // of the targeted services and of the services depending on them are stopped
 // and removed, in reverse dependency order, then the orphans when they are asked
 // for, then the pre_start hook containers a failed hook left behind, then the
-// networks, then the jobs and the images. Volumes are not part of the plan.
+// networks, then the jobs, the images and the volumes.
 func (r *reconciler) planDownPhase() error {
 	targets := r.options.Services
 	if len(targets) > 0 {
@@ -1824,6 +1825,7 @@ func (r *reconciler) planDownPhase() error {
 	r.planDownNetworks()
 	r.planDownJobs()
 	r.planDownImages()
+	r.planDownVolumes()
 	return nil
 }
 
@@ -2055,6 +2057,28 @@ func (r *reconciler) planDownImages() {
 			Images:      r.observed.DanglingImages,
 			Independent: true,
 		}, "", gone...)
+	}
+}
+
+// planDownVolumes plans the removal of the named volumes of the project that
+// `down --volumes` was asked to remove, once every container is gone. Which
+// ones, and whom they belong to, is what the volumes observed say. One that is
+// in use is left as it is and said so, and so is one the project does not own,
+// by its label: a failure does not stop the others.
+func (r *reconciler) planDownVolumes() {
+	gone := r.containersGone()
+	for _, key := range slices.Sorted(maps.Keys(r.observed.Volumes)) {
+		for _, observed := range r.observed.Volumes[key] {
+			r.plan.AddNode(planning.Operation{
+				Type:        planning.OpRemoveVolume,
+				ResourceID:  "volume:" + key,
+				Cause:       "down requested",
+				Name:        observed.Name,
+				Owner:       observed.ProjectName,
+				KeepInUse:   true,
+				Independent: true,
+			}, "", gone...)
+		}
 	}
 }
 
