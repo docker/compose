@@ -89,6 +89,8 @@ func (m Model) keysOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case ovPicker:
 		return m.keysPicker(k)
+	case ovUp:
+		return m.keysUp(k)
 	case ovConfirm:
 		return m.keysConfirm(k)
 	case ovQuit:
@@ -106,6 +108,10 @@ func (m Model) keysOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "esc", "enter", "q":
 			m.ov = overlay{}
 			return m, nil
+		case "]", "tab":
+			return m.cycleTab(1), nil
+		case "[", "shift+tab":
+			return m.cycleTab(-1), nil
 		}
 		m.ov = overlay{}
 		return m.keysCockpit(k)
@@ -136,6 +142,9 @@ func (m Model) keysDiag(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.ov = overlay{}
 		if s == "e" {
 			return m.shell(svc)
+		}
+		if s == "b" {
+			return m.applyVerb(client.OpBuild, []string{svc})
 		}
 		v, _ := verbFor(s)
 		return m.applyVerb(v.kind, []string{svc})
@@ -212,6 +221,12 @@ func (m Model) keysCockpit(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	s := k.String()
+	if (s == "b" || s == "u") && c.have {
+		if s == "b" {
+			return m.openUp(client.OpBuild)
+		}
+		return m.openUp(client.OpUp)
+	}
 	if v, ok := verbFor(s); ok && c.have {
 		return m.openPicker(v)
 	}
@@ -223,6 +238,10 @@ func (m Model) keysCockpit(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		cc := c.clone()
 		cc.scope, cc.skip, cc.follow = map[string]bool{}, 0, true
 		m.ck = cc
+	case "]":
+		return m.cycleTab(1), nil
+	case "[":
+		return m.cycleTab(-1), nil
 	case "right", "tab":
 		return m.moveFocus(1)
 	case "left", "shift+tab":

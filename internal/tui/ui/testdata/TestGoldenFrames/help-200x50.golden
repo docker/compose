@@ -8,43 +8,43 @@
 ▌ ✗ api is unhealthy  ·  waits on queue ◔ starting  │  Look around                                                                                 │blem 1 of 1   ! diagnose   l solo logs   r restart  
                                                     │   ← →  tab        move the focus along the service strip                                     │                                                    
 ╭─ logs · all services ─────────────────────────────│   1-9             show only that service's logs (more digits add or remove)                  │───────────────────────────────────────── enter ⤢ ─╮
-│ 14:06:00.120 api    │ INFO starting shop-api v0.14│   0  esc          all services                                                               │starts 0                                           │
-│ 14:06:00.124 api    │ INFO db: connected postgres:│   @               pick the services whose logs are shown                                     │                                                   │
-│ 14:06:00.131 api    │ ERROR amqp: dial tcp queue:5│   l               solo the focused service's logs                                            │                                          inferred │
-│ 14:06:00.902 queue  │ info Starting RabbitMQ 4.1.2│   enter           details of the focused service                                             │pends_on: service_healthy)                         │
-│ 14:06:01.230 worker │ info worker[1] polling jobs │   !               why is it failing? (probe log, errors, dependencies); again = next problem │arting                                             │
-│ 14:06:02.133 api    │ ERROR amqp: dial tcp queue:5│                                                                                              │                                                   │
-│ 14:06:02.510 db     │ LOG duration: 1.551 ms  stat│  Act (a verb opens a picker: enter = focused, digit = that service, * = all)                 │                every 10s · timeout 5s · retries 3 │
-│ 14:06:03.004 worker │ warn worker[2] job 8812 retr│   r               restart                                                                    │localhost:8080/health                              │
-│ 14:06:04.411 api    │ WARN http: GET /health 503 5│   b               rebuild (up --build)                                                       │rvice Unavailable                               5s │
+│ 14:06:00.120 api    │ INFO starting shop-api v0.14│   0  esc          all services                                                               │ Health │ Stats │ Config │ Inspect                 │
+│ 14:06:00.124 api    │ INFO db: connected postgres:│   @               pick the services whose logs are shown                                     │starts 0                                           │
+│ 14:06:00.131 api    │ ERROR amqp: dial tcp queue:5│   l               solo the focused service's logs                                            │                                                   │
+│ 14:06:00.902 queue  │ info Starting RabbitMQ 4.1.2│   enter           details of the focused service                                             │                                          inferred │
+│ 14:06:01.230 worker │ info worker[1] polling jobs │   ]  [            next / previous tab of the focus card (Diagnosis, Logs, Health, Stats, Co… │pends_on: service_healthy)                         │
+│ 14:06:02.133 api    │ ERROR amqp: dial tcp queue:5│   !               why is it failing? (probe log, errors, dependencies); again = next problem │arting                                             │
+│ 14:06:02.510 db     │ LOG duration: 1.551 ms  stat│                                                                                              │                                                   │
+│ 14:06:03.004 worker │ warn worker[2] job 8812 retr│  Act (a verb opens a picker: enter = focused, digit = that service, * = all)                 │                every 10s · timeout 5s · retries 3 │
+│ 14:06:04.411 api    │ WARN http: GET /health 503 5│   r               restart                                                                    │localhost:8080/health                              │
 │ 14:06:05.016 proxy  │ INF GET /api/products 200 14│   s  S            stop · start                                                               │rvice Unavailable                               5s │
-│ 14:06:06.137 api    │ ERROR amqp: dial tcp queue:5│   p               pause · unpause                                                            │t after 5s                                      5s │
-│ 14:06:07.840 queue  │ info Ready to start client c│   e               shell in the service                                                       │                                              12ms │
-│ 14:06:09.913 worker │ info worker[1] job 8810 done│   o               open the first published port in the browser                               │                                                   │
-│ 14:06:10.221 db     │ LOG checkpoint starting: tim│   R               force-recreate (asks)                                                      │                                         condition │
-│ 14:06:12.004 api    │ WARN http: GET /health 503 5│   x               remove stopped containers (asks)                                           │y     service_healthy                              │
-│ 14:06:13.388 queue  │ warn Waiting for Mnesia tabl│   ctrl+k          kill (asks)                                                                │y     service_started                              │
-│ 14:06:14.137 api    │ ERROR amqp: dial tcp queue:5│                                                                                              │ng    service_healthy                   ◀ blocking │
-│ 14:06:15.770 mail   │ INF [smtp] message 1f3a from│  The project                                                                                 │                                                   │
-│ 14:06:17.250 worker │ warn worker[2] job 8813 retr│   U               up (detached)                                                              │                        heuristic · last 200 lines │
-│ 14:06:18.940 proxy  │ INF GET /api/cart 503 5003ms│   W               watch on / off (starts the stack first if needed)                          │cp queue:5672: connect: connection refused (ret…×4 │
-│ 14:06:20.006 db     │ LOG duration: 0.912 ms  stat│   D               down — asks; v adds volumes, i images                                      │                                                   │
-│ 14:06:21.412 api    │ WARN http: GET /health 503 5│                                                                                              │                                                   │
-│ 14:06:22.030 queue  │ info Server startup complete│  Logs                                                                                        │v                                                  │
-│                                                   │   /               search (enter keeps it, esc clears)                                        │                                                   │
-│                                                   │   ↑ ↓  pgup pgdn  scroll: pauses following                                                   │mod                                                │
-│                                                   │   G  end          resume following                                                           │                                                   │
-│                                                   │   f               follow on / off                                                            │logs  r restart  e shell  tab next                 │
-│                                                   │   t               timestamps                                                                 │                                                   │
+│ 14:06:06.137 api    │ ERROR amqp: dial tcp queue:5│   p               pause · unpause                                                            │rvice Unavailable                               5s │
+│ 14:06:07.840 queue  │ info Ready to start client c│   e               shell in the service                                                       │t after 5s                                      5s │
+│ 14:06:09.913 worker │ info worker[1] job 8810 done│   o               open the first published port in the browser                               │                                              12ms │
+│ 14:06:10.221 db     │ LOG checkpoint starting: tim│   R               force-recreate (asks)                                                      │                                                   │
+│ 14:06:12.004 api    │ WARN http: GET /health 503 5│   x               remove stopped containers (asks)                                           │                                         condition │
+│ 14:06:13.388 queue  │ warn Waiting for Mnesia tabl│   ctrl+k          kill (asks)                                                                │y     service_healthy                              │
+│ 14:06:14.137 api    │ ERROR amqp: dial tcp queue:5│                                                                                              │y     service_started                              │
+│ 14:06:15.770 mail   │ INF [smtp] message 1f3a from│  The project                                                                                 │ng    service_healthy                   ◀ blocking │
+│ 14:06:17.250 worker │ warn worker[2] job 8813 retr│   U               up (detached), at once                                                     │                                                   │
+│ 14:06:18.940 proxy  │ INF GET /api/cart 503 5003ms│   u               up…: pick the services (space marks, a all), build / no build, pull polic… │                        heuristic · last 200 lines │
+│ 14:06:20.006 db     │ LOG duration: 0.912 ms  stat│   b               build…: the same dialog, rebuilding (up --build): all services or the mar… │cp queue:5672: connect: connection refused (ret…×4 │
+│ 14:06:21.412 api    │ WARN http: GET /health 503 5│   W               watch on / off (starts the stack first if needed)                          │                                                   │
+│ 14:06:22.030 queue  │ info Server startup complete│   D               down — asks; v adds volumes, i images                                      │                                                   │
+│                                                   │                                                                                              │v                                                  │
+│                                                   │  Logs                                                                                        │                                                   │
+│                                                   │   /               search (enter keeps it, esc clears)                                        │mod                                                │
+│                                                   │   ↑ ↓  pgup pgdn  scroll: pauses following                                                   │                                                   │
+│                                                   │   G  end          resume following                                                           │                                               api │
+│                                                   │   f               follow on / off                                                            │: dial tcp queue:5672: connect: connection refuse… │
+│                                                   │   t               timestamps                                                                 │ GET /health 503 5002ms — dependency amqp not rea… │
+│                                                   │                                                                                              │: dial tcp queue:5672: connect: connection refuse… │
+│                                                   │  Anywhere                                                                                    │ GET /health 503 5001ms — dependency amqp not rea… │
 │                                                   │                                                                                              │                                                   │
-│                                                   │  Anywhere                                                                                    │                                                   │
-│                                                   │   P               back to the project list                                                   │                                                   │
-│                                                   │   ?               this help                                                                  │                                                   │
-│                                                   │                                                                                              │                                                   │
-╰───────────────────────────────────────────────────│   esc  close   1–36 of 37 · ↑↓ scroll                                                        │───────────────────────────────────────────────────╯
+╰───────────────────────────────────────────────────│   esc  close   1–36 of 39 · ↑↓ scroll                                                        │───────────────────────────────────────────────────╯
 ╭─ activity ────────────────────────────────────────╰──────────────────────────────────────────────────────────────────────────────────────────────╯──────────── ops and engine events · newest first ─╮
-│  No operation yet — U up · W watch · r restart · b rebuild. Each one shows its docker compose command here.                                                                                          │
+│  No operation yet — U up · u up… · W watch · r restart · b build. Each one shows its docker compose command here.                                                                                    │
 │                                                                                                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  r  restart   b  rebuild   s  stop   e  shell   o  open  │   !  why   enter  details   1-9  solo   @  scope  │   W  watch   U  up   D  down  │   /  search   P  projects  │   ?  help   q  quit        
+  r  restart   b  build   s  stop   e  shell   o  open  │   !  why   enter  details   1-9  solo   @  scope  │   W  watch   U  up   u  up…   D  down  │   /  search   P  projects  │   ?  help   q  quit 
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                                                                                             8 services · 9 containers · 1 with a problem 

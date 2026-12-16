@@ -18,7 +18,7 @@ worker │ warn worker[2] job 8813 retrying: upstream api returned 503
 db     │ LOG duration: 0.912 ms  statement: UPDATE jobs SET state = 'running' W…
 api    │ WARN http: GET /health 503 5001ms — dependency amqp not ready          
 ─ activity ─────────────────────────────────────────────── ops + engine events ─
- No operation yet — U up · W watch · r restart · b rebuild                      
+ No operation yet — U up · u up… · W watch · r restart · b build                
                                                                                 
   r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
   FOLLOW ●   SCOPE 3 of 8   FOCUS worker   WATCH off                            

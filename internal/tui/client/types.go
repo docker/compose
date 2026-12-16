@@ -346,6 +346,36 @@ type Action struct {
 	Volumes bool
 	Orphans bool
 	Images  bool
+	// Up options (OpUp, OpBuild, OpRecreate).
+	Build BuildMode // "" = the images that are missing are built
+	Pull  PullMode  // "" = each service's own pull_policy
+}
+
+// BuildMode is the build policy of an up: --build, --no-build or neither.
+type BuildMode string
+
+// Build modes.
+const (
+	BuildDefault BuildMode = ""
+	BuildAlways  BuildMode = "always" // up --build: every selected service with a build section
+	BuildNever   BuildMode = "never"  // up --no-build
+)
+
+// PullMode is the --pull policy of an up.
+type PullMode string
+
+// Pull modes.
+const (
+	PullDefault PullMode = ""
+	PullAlways  PullMode = "always"
+	PullMissing PullMode = "missing"
+	PullNever   PullMode = "never"
+)
+
+// BuildsAlways tells whether the images with a build section are rebuilt:
+// the explicit mode, or the rebuild operation itself.
+func (a Action) BuildsAlways() bool {
+	return a.Build == BuildAlways || (a.Kind == OpBuild && a.Build == BuildDefault)
 }
 
 // OpUpdate is a progress notification of a running operation.
@@ -425,6 +455,21 @@ type Client interface {
 	RunJob(ctx context.Context, ref Ref, name string, sink func(LogLine)) (int, error)
 	// Shell returns the command that opens a shell in the service, for tea.ExecProcess.
 	Shell(ref Ref, service string) (*exec.Cmd, error)
+	// Stats samples the resource usage of containers (gap G1: one-shot
+	// Engine stats). The answer has one entry per id, in order; OK is false
+	// for a container that could not be sampled, HasCPU is false on its
+	// first sample (CPU is a delta between two samples).
+	Stats(ctx context.Context, ids []string) ([]Usage, error)
+}
+
+// Usage is one sample of a container's CPU and memory.
+type Usage struct {
+	ID       string
+	CPU      float64 // percent of one CPU, like docker stats (may exceed 100)
+	Mem      uint64  // bytes, cache excluded
+	MemLimit uint64  // bytes, 0 = unlimited / unknown
+	OK       bool    // the container was sampled (Mem is valid)
+	HasCPU   bool    // CPU is valid
 }
 
 // CLI returns the `docker compose …` command line equivalent to act.
@@ -438,12 +483,21 @@ func (a Action) CLI(ref Ref) string {
 		svc = " " + strings.Join(a.Services, " ")
 	}
 	switch a.Kind {
-	case OpUp:
-		return base + " up -d" + svc
-	case OpBuild:
-		return base + " up -d --build" + svc
-	case OpRecreate:
-		return base + " up -d --force-recreate" + svc
+	case OpUp, OpBuild, OpRecreate:
+		cmd := base + " up -d"
+		switch {
+		case a.BuildsAlways():
+			cmd += " --build"
+		case a.Build == BuildNever:
+			cmd += " --no-build"
+		}
+		if a.Pull != PullDefault {
+			cmd += " --pull " + string(a.Pull)
+		}
+		if a.Kind == OpRecreate {
+			cmd += " --force-recreate"
+		}
+		return cmd + svc
 	case OpDown:
 		cmd := base + " down"
 		if a.Orphans {

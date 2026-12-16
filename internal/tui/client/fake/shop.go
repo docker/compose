@@ -138,5 +138,23 @@ func Shop() *Fake {
 	}}, nil, "/srv/mailer/docker-compose.yml")
 	f.SetHere(&ShopRef)
 	f.SetInspection("shop", "api", shopInspection())
+	const mib = 1 << 20
+	for _, u := range []struct {
+		id       string
+		cpu      float64
+		mem, lim uint64
+	}{
+		{"shopapi1", 38, 212, 512},
+		{"shopcache1", 0.4, 9, 256},
+		{"shopdb1", 2.1, 61, 1024},
+		{"shopmail1", 0.1, 14, 128},
+		{"shopproxy1", 0.3, 31, 128},
+		{"shopqueue1", 64, 118, 1024},
+		{"shopweb1", 1.2, 40, 512},
+		{"shopworker1", 11, 96, 512},
+		{"shopworker2", 9, 91, 512},
+	} {
+		f.SetStats(u.id, client.Usage{CPU: u.cpu, Mem: u.mem * mib, MemLimit: u.lim * mib})
+	}
 	return f
 }

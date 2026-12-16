@@ -47,6 +47,7 @@ var frameCases = []frameCase{
 	{"help", []string{"enter", "?"}},
 	{"card", []string{"enter", "right", "right", "enter"}},
 	{"scope", []string{"enter", "1", "3", "8"}},
+	{"build", []string{"enter", "b", "space", "down", "space"}},
 }
 
 var sizes = [][2]int{{80, 24}, {200, 50}}

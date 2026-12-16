@@ -8,23 +8,23 @@
 ▌ ✗ api is unhealthy  ·  waits on queue ◔ starting                                                                                               problem 1 of 1   ! diagnose   l solo logs   r restart  
                                                                                                                                                                                                         
 ╭─ logs · api, db, worker ───────────────────────────────────────────────────────────────────────── ● following · 16 lines ─╮ ╭─ ● worker · focus ─────────────────────────────────────────── enter ⤢ ─╮
-│ 14:06:00.120 api    │ INFO starting shop-api v0.14.2 (go1.26.11) env=dev                                                  │ │  ● RUNNING                                                             │
-│ 14:06:00.124 api    │ INFO db: connected postgres://db:5432/shop pool=20                                                  │ │                                                                        │
-│ 14:06:00.131 api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 1/∞ in 2s)                      │ │ Healthcheck                                               none defined │
-│ 14:06:01.230 worker │ info worker[1] polling jobs queue=default concurrency=8                                             │ │                                                                        │
-│ 14:06:02.133 api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 2/∞ in 4s)                      │ │ Recent errors                               heuristic · last 200 lines │
-│ 14:06:02.510 db     │ LOG duration: 1.551 ms  statement: SELECT count(*) FROM jobs WHERE state = 'ready'                  │ │  none in the buffered lines                                            │
-│ 14:06:03.004 worker │ warn worker[2] job 8812 retrying: upstream api returned 503                                         │ │                                                                        │
-│ 14:06:04.411 api    │ WARN http: GET /health 503 5001ms — dependency amqp not ready                                       │ │  image   shop-worker:dev                                               │
-│ 14:06:06.137 api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 3/∞ in 8s)                      │ │                                                                        │
-│ 14:06:09.913 worker │ info worker[1] job 8810 done in 412ms (thumbnails: 6)                                               │ │  ! diagnose  l solo logs  r restart  e shell  tab next                 │
-│ 14:06:10.221 db     │ LOG checkpoint starting: time                                                                       │ │                                                                        │
-│ 14:06:12.004 api    │ WARN http: GET /health 503 5002ms — dependency amqp not ready                                       │ │                                                                        │
-│ 14:06:14.137 api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 4/∞ in 16s)                     │ │                                                                        │
-│ 14:06:17.250 worker │ warn worker[2] job 8813 retrying: upstream api returned 503                                         │ │                                                                        │
-│ 14:06:20.006 db     │ LOG duration: 0.912 ms  statement: UPDATE jobs SET state = 'running' WHERE id = 8814                │ │                                                                        │
+│ 14:06:00.120 api    │ INFO starting shop-api v0.14.2 (go1.26.11) env=dev                                                  │ │   Diagnosis │ Logs │ Health │ Stats │ Config │ Inspect                 │
+│ 14:06:00.124 api    │ INFO db: connected postgres://db:5432/shop pool=20                                                  │ │  ● RUNNING                                                             │
+│ 14:06:00.131 api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 1/∞ in 2s)                      │ │                                                                        │
+│ 14:06:01.230 worker │ info worker[1] polling jobs queue=default concurrency=8                                             │ │ Healthcheck                                               none defined │
+│ 14:06:02.133 api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 2/∞ in 4s)                      │ │                                                                        │
+│ 14:06:02.510 db     │ LOG duration: 1.551 ms  statement: SELECT count(*) FROM jobs WHERE state = 'ready'                  │ │ Recent errors                               heuristic · last 200 lines │
+│ 14:06:03.004 worker │ warn worker[2] job 8812 retrying: upstream api returned 503                                         │ │  none in the buffered lines                                            │
+│ 14:06:04.411 api    │ WARN http: GET /health 503 5001ms — dependency amqp not ready                                       │ │                                                                        │
+│ 14:06:06.137 api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 3/∞ in 8s)                      │ │  image   shop-worker:dev                                               │
+│ 14:06:09.913 worker │ info worker[1] job 8810 done in 412ms (thumbnails: 6)                                               │ │                                                                        │
+│ 14:06:10.221 db     │ LOG checkpoint starting: time                                                                       │ │ Latest logs                                                     worker │
+│ 14:06:12.004 api    │ WARN http: GET /health 503 5002ms — dependency amqp not ready                                       │ │  14:06:01 info worker[1] polling jobs queue=default concurrency=8      │
+│ 14:06:14.137 api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 4/∞ in 16s)                     │ │  14:06:03 warn worker[2] job 8812 retrying: upstream api returned 503  │
+│ 14:06:17.250 worker │ warn worker[2] job 8813 retrying: upstream api returned 503                                         │ │  14:06:09 info worker[1] job 8810 done in 412ms (thumbnails: 6)        │
+│ 14:06:20.006 db     │ LOG duration: 0.912 ms  statement: UPDATE jobs SET state = 'running' WHERE id = 8814                │ │  14:06:17 warn worker[2] job 8813 retrying: upstream api returned 503  │
 │ 14:06:21.412 api    │ WARN http: GET /health 503 5001ms — dependency amqp not ready                                       │ │                                                                        │
-│                                                                                                                           │ │                                                                        │
+│                                                                                                                           │ │  ! diagnose  l solo logs  r restart  e shell  ] next tab               │
 │                                                                                                                           │ │                                                                        │
 │                                                                                                                           │ │                                                                        │
 │                                                                                                                           │ │                                                                        │
@@ -43,8 +43,8 @@
 │                                                                                                                           │ │                                                                        │
 ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰────────────────────────────────────────────────────────────────────────╯
 ╭─ activity ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ops and engine events · newest first ─╮
-│  No operation yet — U up · W watch · r restart · b rebuild. Each one shows its docker compose command here.                                                                                          │
+│  No operation yet — U up · u up… · W watch · r restart · b build. Each one shows its docker compose command here.                                                                                    │
 │                                                                                                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  r  restart   b  rebuild   s  stop   e  shell   o  open  │   !  why   enter  details   1-9  solo   @  scope  │   W  watch   U  up   D  down  │   /  search   P  projects  │   ?  help   q  quit        
+  r  restart   b  build   s  stop   e  shell   o  open  │   !  why   enter  details   1-9  solo   @  scope  │   W  watch   U  up   u  up…   D  down  │   /  search   P  projects  │   ?  help   q  quit 
   FOLLOW ●   SCOPE 3 of 8   FOCUS worker   WATCH off                                                                                                       8 services · 9 containers · 1 with a problem 

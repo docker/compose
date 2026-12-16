@@ -130,16 +130,28 @@ func TestMarkOneShots(t *testing.T) {
 	assert.Assert(t, svcs[0].OneShot && !svcs[1].OneShot && !svcs[2].OneShot)
 }
 
-func TestForceBuildDoesNotTouchTheCachedModel(t *testing.T) {
+func TestWithPoliciesDoesNotTouchTheCachedModel(t *testing.T) {
 	web := types.ServiceConfig{Name: "web"}
 	web.Build = &types.BuildConfig{Context: "."}
 	db := types.ServiceConfig{Name: "db"}
 	db.Image = "postgres"
 	model := &types.Project{Services: types.Services{"web": web, "db": db}}
-	forced := forceBuild(model)
+
+	forced := withPolicies(model, client.Action{Kind: client.OpUp, Build: client.BuildAlways})
 	assert.Equal(t, forced.Services["web"].PullPolicy, types.PullPolicyBuild)
 	assert.Equal(t, forced.Services["db"].PullPolicy, "")
 	assert.Equal(t, model.Services["web"].PullPolicy, "") // the shared model is unchanged
+
+	// the rebuild operation is an up --build
+	assert.Equal(t, withPolicies(model, client.Action{Kind: client.OpBuild}).Services["web"].PullPolicy, types.PullPolicyBuild)
+
+	// --pull always applies to every service; --build still wins on the ones that build
+	both := withPolicies(model, client.Action{Kind: client.OpUp, Build: client.BuildAlways, Pull: client.PullAlways})
+	assert.Equal(t, both.Services["db"].PullPolicy, types.PullPolicyAlways)
+	assert.Equal(t, both.Services["web"].PullPolicy, types.PullPolicyBuild)
+	pulled := withPolicies(model, client.Action{Kind: client.OpUp, Pull: client.PullNever})
+	assert.Equal(t, pulled.Services["web"].PullPolicy, types.PullPolicyNever)
+	assert.Equal(t, model.Services["db"].PullPolicy, "")
 }
 
 func TestRunJobSurvivesAnOverlongLine(t *testing.T) {

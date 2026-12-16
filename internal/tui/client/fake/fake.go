@@ -51,7 +51,13 @@ type Fake struct {
 	eventSubs map[int]chan client.Event
 	nextSub   int
 
-	calls []string
+	calls   []string
+	actions []client.Action
+
+	stats      map[string]client.Usage // container id → base sample
+	statsCalls [][]string
+	statsErr   error
+	statsTick  int
 
 	jobs      map[string][]string       // project → declared jobs
 	jobRuns   map[string]*client.JobRun // project/job
@@ -128,6 +134,13 @@ func (f *Fake) FailRun(kind client.OpKind, err error, updates ...client.OpUpdate
 		f.runErr, f.runLog = map[client.OpKind]error{}, map[client.OpKind][]client.OpUpdate{}
 	}
 	f.runErr[kind], f.runLog[kind] = err, updates
+}
+
+// Actions returns the operations run so far, as they were requested.
+func (f *Fake) Actions() []client.Action {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]client.Action(nil), f.actions...)
 }
 
 // Calls returns the CLI equivalents of the operations run so far.
@@ -288,6 +301,7 @@ func (f *Fake) Logs(ctx context.Context, ref client.Ref, _ client.LogsOpts, sink
 func (f *Fake) Run(ctx context.Context, ref client.Ref, act client.Action, sink func(client.OpUpdate)) error {
 	f.mu.Lock()
 	f.calls = append(f.calls, act.CLI(ref))
+	f.actions = append(f.actions, act)
 	delay := f.OpDelay
 	failure, updates := f.runErr[act.Kind], f.runLog[act.Kind]
 	f.mu.Unlock()
@@ -429,4 +443,52 @@ func (f *Fake) Snapshots(project string) client.Snapshot {
 	snap := f.snaps[project]
 	snap.Services = slices.Clone(snap.Services)
 	return snap
+}
+
+// SetStats scripts the base sample of a container; Stats varies it a little on
+// every call so that sparklines have something to draw. Containers without a
+// script are not sampled (OK false).
+func (f *Fake) SetStats(id string, u client.Usage) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.stats == nil {
+		f.stats = map[string]client.Usage{}
+	}
+	u.ID, u.OK, u.HasCPU = id, true, true
+	f.stats[id] = u
+}
+
+// SetStatsErr makes Stats fail (nil restores it).
+func (f *Fake) SetStatsErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statsErr = err
+}
+
+// StatsCalls returns the container ids asked for by each Stats call.
+func (f *Fake) StatsCalls() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([][]string(nil), f.statsCalls...)
+}
+
+// Stats implements client.Client.
+func (f *Fake) Stats(_ context.Context, ids []string) ([]client.Usage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statsCalls = append(f.statsCalls, append([]string(nil), ids...))
+	if f.statsErr != nil {
+		return nil, f.statsErr
+	}
+	f.statsTick++
+	wobble := []float64{1, 0.8, 1.1, 0.9, 1.2, 1.05, 0.85, 1.15}[f.statsTick%8]
+	out := make([]client.Usage, len(ids))
+	for i, id := range ids {
+		out[i] = client.Usage{ID: id}
+		if u, ok := f.stats[id]; ok {
+			u.CPU *= wobble
+			out[i] = u
+		}
+	}
+	return out, nil
 }

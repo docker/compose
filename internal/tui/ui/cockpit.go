@@ -97,6 +97,7 @@ type cockpit struct {
 	stale   bool
 
 	focus    int
+	tab      int // active tab of the focus card
 	scope    map[string]bool
 	buf      *logbuf.Buffer
 	follow   bool
@@ -119,6 +120,11 @@ type cockpit struct {
 	insp        map[string]inspEntry
 	ticks       int
 	seen        map[string]stateAt
+
+	stats     map[string]series // CPU and memory history by service
+	statsBusy bool
+	lastStats time.Time
+	building  map[string][2]int // build step (done, total) by service, while an operation builds it
 }
 
 type stateAt struct {
@@ -305,6 +311,11 @@ func (c *cockpit) update(m Model, msg tea.Msg) (Model, tea.Cmd, bool) {
 	case watchMsg:
 		mm, cmd := m.onWatch(msg)
 		return mm, cmd, true
+	case statsMsg:
+		if msg.sess != c.id {
+			return m, nil, true
+		}
+		return c.onStats(m, msg), nil, true
 	case inspectMsg:
 		if msg.sess != c.id {
 			return m, nil, true
@@ -507,7 +518,7 @@ func (c *cockpit) onTick(m *Model) []tea.Cmd {
 		m.ck = cc
 		cmds = append(cmds, snapshotCmd(m.opts.Context, m.opts.Client, c.ref, c.id))
 	}
-	return cmds
+	return append(cmds, m.ck.maybePollStats(m)...)
 }
 
 // ───────────────────────────── operations ─────────────────────────────
@@ -602,15 +613,18 @@ func (m Model) onOp(msg opMsg) (Model, tea.Cmd) {
 				jobLines = append(jobLines, *it.line)
 			case it.upd != nil:
 				a.progress(*it.upd)
+				c.noteBuildStep(it.upd.Resource == "build", it.upd.Text)
 			}
 		}
 	})
 	c.addLogs(jobLines)
 	if finished {
+		actKind := ""
 		c.setActivity(msg.id, func(a *activity) {
 			if !a.running {
 				return
 			}
+			actKind = a.kind
 			a.running, a.end, a.pct = false, now, -1
 			switch {
 			case failure != nil:
@@ -629,10 +643,11 @@ func (m Model) onOp(msg opMsg) (Model, tea.Cmd) {
 			}
 		})
 		if failure != nil {
-			c.noteFailure(now, failure)
+			c.noteFailure(now, failure, pullsImages(client.OpKind(actKind)))
 		}
 		c.ops = maps.Clone(c.ops)
 		delete(c.ops, msg.id)
+		c.building = nil
 		c.refreshDue = true
 		m.ck = c
 		return m, nil
@@ -680,9 +695,31 @@ func (a *activity) progress(u client.OpUpdate) {
 	}
 }
 
+// noteBuildStep records the step the builder is at for a service, from its
+// plain output ("#7 [web 4/9] RUN npm ci"), so that the tile can say "building 4/9".
+func (c *cockpit) noteBuildStep(isBuild bool, text string) {
+	if !isBuild {
+		return
+	}
+	mm := buildService.FindStringSubmatch(text)
+	if mm == nil {
+		return
+	}
+	var i, n int
+	_, _ = fmt.Sscanf(mm[2]+" "+mm[3], "%d %d", &i, &n)
+	if n == 0 {
+		return
+	}
+	c.building = maps.Clone(c.building)
+	if c.building == nil {
+		c.building = map[string][2]int{}
+	}
+	c.building[mm[1]] = [2]int{i, n}
+}
+
 // noteFailure writes the whole error into the log canvas, where it can be
 // read and scrolled; the activity line only has room for its first line.
-func (c *cockpit) noteFailure(now time.Time, err error) {
+func (c *cockpit) noteFailure(now time.Time, err error, pulls bool) {
 	var lines []string
 	for _, l := range strings.Split(strings.TrimSpace(err.Error()), "\n") {
 		lines = append(lines, wrapText(strings.TrimSpace(l), 88)...)
@@ -695,6 +732,55 @@ func (c *cockpit) noteFailure(now time.Time, err error) {
 		if l = strings.TrimSpace(l); l != "" {
 			c.addNote(now, "", "✗ "+l)
 		}
+	}
+	if !pulls {
+		return
+	}
+	for _, h := range pullFailureHints(err.Error()) {
+		for i, l := range wrapText(h, 70) {
+			lead := "→ "
+			if i > 0 {
+				lead = "  "
+			}
+			c.addNote(now, "", lead+l)
+		}
+	}
+}
+
+// pullsImages tells the operations that fetch images.
+func pullsImages(k client.OpKind) bool {
+	return k == client.OpUp || k == client.OpBuild || k == client.OpRecreate || k == client.OpPull
+}
+
+var pullErrorMarks = []string{
+	"pull access denied", "manifest unknown", "manifest for", "requested access to the resource is denied",
+	"repository does not exist", "failed to resolve reference", "unauthorized",
+}
+
+var pullImage = regexp.MustCompile(`(?i)(?:pull access denied for |failed to resolve reference |manifest for )"?([^\s,"]+)`)
+
+// pullFailureHints turns the engine's pull errors into what can be done:
+// the error alone ("pull access denied … may require authorization") does not say.
+func pullFailureHints(msg string) []string {
+	low := strings.ToLower(msg)
+	if strings.Contains(low, "failed to solve") {
+		return nil // a build error, even when it is about a base image
+	}
+	found := false
+	for _, s := range pullErrorMarks {
+		found = found || strings.Contains(low, s)
+	}
+	if !found {
+		return nil
+	}
+	img := "the image"
+	if m := pullImage.FindStringSubmatch(msg); m != nil {
+		img = strings.TrimSuffix(m[1], ":")
+	}
+	return []string{
+		img + " cannot be pulled: unknown on the registry, private, or the registry is unreachable.",
+		"Built by this project (build: section)? b picks the services to build from source — a marks all.",
+		"Private registry? docker login <registry>, then U. Offline? u → p sets the pull policy (never = local images only).",
 	}
 }
 
@@ -823,6 +909,9 @@ func (m Model) toggleWatch() (Model, tea.Cmd) {
 
 // buildLine matches the step counter of the builder's plain output: "#7 [web 4/9] RUN npm ci".
 var buildLine = regexp.MustCompile(`\[[^\]]*?(\d+)/(\d+)\]`)
+
+// buildService adds the service to buildLine: "[web 4/9]" or "[web build 6/9]".
+var buildService = regexp.MustCompile(`\[([^\s\]]+)(?: [^\s\]]+)* (\d+)/(\d+)\]`)
 
 var buildStep = regexp.MustCompile(`\[(\S+) build (\d+)/(\d+)\]`)
 

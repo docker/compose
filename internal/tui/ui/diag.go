@@ -56,6 +56,7 @@ func (c *cockpit) serviceBody(m Model, r rend, name string, width int, compact b
 	if !compact {
 		b = append(b, "")
 		b = append(b, infoLines(r, svc)...)
+		b = append(b, c.usageLines(m, r, name, width)...)
 	}
 	return b
 }
@@ -134,6 +135,14 @@ func (c *cockpit) causeLines(r rend, name string, width int) []string {
 }
 
 func (c *cockpit) healthLines(m Model, r rend, svc client.Service, ie inspEntry, haveInsp bool, width int, compact bool) []string {
+	limit := 4
+	if compact {
+		limit = 3
+	}
+	return c.healthLinesN(m, r, svc, ie, haveInsp, width, limit)
+}
+
+func (c *cockpit) healthLinesN(m Model, r rend, svc client.Service, ie inspEntry, haveInsp bool, width, limit int) []string {
 	t := r.t
 	switch {
 	case svc.Healthcheck == "" && (!haveInsp || ie.in.Probe.Test == ""):
@@ -155,10 +164,6 @@ func (c *cockpit) healthLines(m Model, r rend, svc client.Service, ie inspEntry,
 		test = svc.Healthcheck
 	}
 	b := []string{r.section("Healthcheck", meta, width), r.sp(1) + r.txt(t.sub, "$ ") + r.txt(t.fg, test)}
-	limit := 4
-	if compact {
-		limit = 3
-	}
 	for i, pr := range ie.in.Probes {
 		if i >= limit {
 			break
@@ -271,8 +276,7 @@ func (c *cockpit) focusCard(m Model, r rend, width, height int) string {
 	svc := c.snap.Services[c.focus]
 	st := svc.State()
 	title := r.txt(t.stateColor(st), t.glyph(st, m.spin)) + r.sp(1) + r.bold(c.svcColor(t, svc.Name), svc.Name) + r.txt(t.muted, " · focus")
-	body := c.serviceBody(m, r, svc.Name, width-4, false)
-	body = append(body, "", r.footerKeys([][2]string{{"!", "diagnose"}, {"l", "solo logs"}, {"r", "restart"}, {"e", "shell"}, {"tab", "next"}}))
+	body := c.serviceTab(m, r, svc.Name, width-4, height-2, [][2]string{{"!", "diagnose"}, {"l", "solo logs"}, {"r", "restart"}, {"e", "shell"}, {"]", "next tab"}})
 	bc := t.accent
 	if t.NoColor {
 		bc = t.fg
@@ -312,7 +316,6 @@ func (m Model) viewCardOverlay(r rend) string {
 	p := r.with(t.panel)
 	c := m.ck
 	width, height := min(m.width-6, 84), min(m.height-2, 32)
-	body := c.serviceBody(m, p, m.ov.service, width-4, height < 30)
-	body = append(body, "", p.footerKeys([][2]string{{"r", "restart"}, {"b", "rebuild"}, {"e", "shell"}, {"l", "solo logs"}, {"esc", "close"}}))
+	body := c.serviceTab(m, p, m.ov.service, width-4, height-2, [][2]string{{"]", "next tab"}, {"r", "restart"}, {"b", "build"}, {"e", "shell"}, {"l", "solo logs"}, {"esc", "close"}})
 	return p.box(p.bold(c.svcColor(t, m.ov.service), m.ov.service)+p.txt(t.muted, " · details"), p.txt(t.muted, "esc closes"), body, width, min(height, len(body)+2), t.accent)
 }

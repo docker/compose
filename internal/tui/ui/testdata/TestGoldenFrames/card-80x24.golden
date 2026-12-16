@@ -1,24 +1,24 @@
  ◆ compose  shop  ○ watch off · ✔ 3 ● 3 ◔ 1 ✗ 1                  ● engine 14:06 
  1✗api  2✔cache   3✔db   4●mail  5●proxy  6◔queue  7✔web  8●worker×2            
 ▌ ✗ api is unhealthy  ·  waits on queue ◔ starting                    1/1 ! why 
-─ logs · all services ───────────────────────────────── ● following · 23 lines ─
-api    │ WARN http: GET /health 503 5001ms — dependency amqp not ready          
-proxy  │ INF GET /api/products 200 14ms router=api@docker                       
-api╭─ db · details ──────────────────────────────────────────── esc closes ─╮3/…
-que│  ✔ HEALTHY                                                             │   
-wor│ Healthcheck                                                            │   
-db │  $ pg_isready                                                          │   
-api│  reading the probe log… ⣾                                              │   
-que│                                                                        │   
-api│ Recent errors                               heuristic · last 200 lines │4/…
-mai│  none in the buffered lines                                            │2 …
-wor│                                                                        │   
-pro│  r restart  b rebuild  e shell  l solo logs  esc close                 │   
-db ╰────────────────────────────────────────────────────────────────────────╯ W…
-api    │ WARN http: GET /health 503 5001ms — dependency amqp not ready          
-queue  │ info Server startup complete; 14 plugins started.                      
-─ activity ─────────────────────────────────────────────── ops + engine events ─
- No operation yet — U up · W watch · r restart · b rebuild                      
+─ l╭─ db · details ──────────────────────────────────────────── esc closes ─╮s ─
+api│   Diagnosis │ Logs │ Health │ Stats │ Config │ Inspect                 │   
+pro│  ✔ HEALTHY                                                             │   
+api│ Healthcheck                                                            │3/…
+que│  $ pg_isready                                                          │   
+wor│  reading the probe log… ⣾                                              │   
+db │                                                                        │   
+api│ Recent errors                               heuristic · last 200 lines │   
+que│  none in the buffered lines                                            │   
+api│                                                                        │4/…
+mai│ Latest logs                                                         db │2 …
+wor│  14:06:02 LOG duration: 1.551 ms  statement: SELECT count(*) FROM job… │   
+pro│  14:06:10 LOG checkpoint starting: time                                │   
+db │  14:06:20 LOG duration: 0.912 ms  statement: UPDATE jobs SET state = … │ W…
+api│                                                                        │   
+que│  ] next tab  r restart  b build  e shell  l solo logs  esc close       │   
+─ a╰────────────────────────────────────────────────────────────────────────╯s ─
+ No operation yet — U up · u up… · W watch · r restart · b build                
                                                                                 
   r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
   FOLLOW ●   SCOPE all   FOCUS db   WATCH off                                   

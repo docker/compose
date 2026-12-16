@@ -8,43 +8,43 @@
 ▌ ✗ api is unhealthy  ·  waits on queue ◔ starting                                                                                               problem 1 of 1   ! diagnose   l solo logs   r restart  
                                                                                                                                                                                                         
 ╭─ logs · all services ──────────────────────────────────────────────────────────────────────────── ● following · 23 lines ─╮ ╭─ ✗ api · focus ────────────────────────────────────────────── enter ⤢ ─╮
-│ 14:06:00.120 api    │ INFO starting shop-api v0.14.2 (go1.26.11) env=dev                                                  │ │  ✗ UNHEALTHY   ·  restarts 0                                           │
-│ 14:06:00.124 api    │ INFO db: connected postgres://db:5432/shop pool=20                                                  │ │                                                                        │
-│ 14:06:00.131 api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 1/∞ in 2s)                      │ │ Probable cause                                                inferred │
-│ 14:06:00.902 queue  │ info Starting RabbitMQ 4.1.2 on Erlang 27.3 — booting 14 plugins                                    │ │  api needs queue (depends_on: service_healthy)                         │
-│ 14:06:01.230 worker │ info worker[1] polling jobs queue=default concurrency=8                                             │ │  queue is still ◔ starting                                             │
-│ 14:06:02.133 api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 2/∞ in 4s)                      │ │                                                                        │
-│ 14:06:02.510 db     │ LOG duration: 1.551 ms  statement: SELECT╭─ down · confirm ───────────────────────────────────── esc cancels ─╮heck                         every 10s · timeout 5s · retries 3 │
-│ 14:06:03.004 worker │ warn worker[2] job 8812 retrying: upstrea│                                                                    │ -fsS http://localhost:8080/health                              │
-│ 14:06:04.411 api    │ WARN http: GET /health 503 5001ms — depen│  Stop and remove the shop project?                                 │21  ✗  503 Service Unavailable                               5s │
-│ 14:06:05.016 proxy  │ INF GET /api/products 200 14ms router=api│  9 containers (8 services) and the networks are removed.           │11  ✗  503 Service Unavailable                               5s │
-│ 14:06:06.137 api    │ ERROR amqp: dial tcp queue:5672: connect:│                                                                    │01  ✗  timeout after 5s                                      5s │
-│ 14:06:07.840 queue  │ info Ready to start client connection lis│  [x] o  remove orphans    services removed from the file           │51  ✔  200 OK                                              12ms │
-│ 14:06:09.913 worker │ info worker[1] job 8810 done in 412ms (th│  [x] v  delete volumes    named and anonymous: data is lost        │                                                                │
-│ 14:06:10.221 db     │ LOG checkpoint starting: time            │  [ ] i  delete images     images of the services                   │ on                                                   condition │
-│ 14:06:12.004 api    │ WARN http: GET /health 503 5002ms — depen│                                                                    │     ✔ healthy     service_healthy                              │
-│ 14:06:13.388 queue  │ warn Waiting for Mnesia tables for 30000 │  equivalent command                                                │he   ✔ healthy     service_started                              │
-│ 14:06:14.137 api    │ ERROR amqp: dial tcp queue:5672: connect:│  $ docker compose down --remove-orphans --volumes                  │ue   ◔ starting    service_healthy                   ◀ blocking │
-│ 14:06:15.770 mail   │ INF [smtp] message 1f3a from orders@shop.│                                                                    │                                                                │
-│ 14:06:17.250 worker │ warn worker[2] job 8813 retrying: upstrea│  ▲ data will be permanently deleted                                │errors                               heuristic · last 200 lines │
-│ 14:06:18.940 proxy  │ INF GET /api/cart 503 5003ms router=api@d│                                                                    │ amqp: dial tcp queue:5672: connect: connection refused (ret…×4 │
-│ 14:06:20.006 db     │ LOG duration: 0.912 ms  statement: UPDATE│       esc  Cancel     y  Down and delete data (armed in 1s)        │                                                                │
-│ 14:06:21.412 api    │ WARN http: GET /health 503 5001ms — depen│                                                                    │  8080→8080                                                     │
-│ 14:06:22.030 queue  │ info Server startup complete; 14 plugins ╰────────────────────────────────────────────────────────────────────╯  shop-api:dev                                                  │
+│ 14:06:00.120 api    │ INFO starting shop-api v0.14.2 (go1.26.11) env=dev                                                  │ │   Diagnosis │ Logs │ Health │ Stats │ Config │ Inspect                 │
+│ 14:06:00.124 api    │ INFO db: connected postgres://db:5432/shop pool=20                                                  │ │  ✗ UNHEALTHY   ·  restarts 0                                           │
+│ 14:06:00.131 api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 1/∞ in 2s)                      │ │                                                                        │
+│ 14:06:00.902 queue  │ info Starting RabbitMQ 4.1.2 on Erlang 27.3 — booting 14 plugins                                    │ │ Probable cause                                                inferred │
+│ 14:06:01.230 worker │ info worker[1] polling jobs queue=default concurrency=8                                             │ │  api needs queue (depends_on: service_healthy)                         │
+│ 14:06:02.133 api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 2/∞ in 4s)                      │ │  queue is still ◔ starting                                             │
+│ 14:06:02.510 db     │ LOG duration: 1.551 ms  statement: SELECT╭─ down · confirm ───────────────────────────────────── esc cancels ─╮                                                                │
+│ 14:06:03.004 worker │ warn worker[2] job 8812 retrying: upstrea│                                                                    │heck                         every 10s · timeout 5s · retries 3 │
+│ 14:06:04.411 api    │ WARN http: GET /health 503 5001ms — depen│  Stop and remove the shop project?                                 │ -fsS http://localhost:8080/health                              │
+│ 14:06:05.016 proxy  │ INF GET /api/products 200 14ms router=api│  9 containers (8 services) and the networks are removed.           │21  ✗  503 Service Unavailable                               5s │
+│ 14:06:06.137 api    │ ERROR amqp: dial tcp queue:5672: connect:│                                                                    │11  ✗  503 Service Unavailable                               5s │
+│ 14:06:07.840 queue  │ info Ready to start client connection lis│  [x] o  remove orphans    services removed from the file           │01  ✗  timeout after 5s                                      5s │
+│ 14:06:09.913 worker │ info worker[1] job 8810 done in 412ms (th│  [x] v  delete volumes    named and anonymous: data is lost        │51  ✔  200 OK                                              12ms │
+│ 14:06:10.221 db     │ LOG checkpoint starting: time            │  [ ] i  delete images     images of the services                   │                                                                │
+│ 14:06:12.004 api    │ WARN http: GET /health 503 5002ms — depen│                                                                    │ on                                                   condition │
+│ 14:06:13.388 queue  │ warn Waiting for Mnesia tables for 30000 │  equivalent command                                                │     ✔ healthy     service_healthy                              │
+│ 14:06:14.137 api    │ ERROR amqp: dial tcp queue:5672: connect:│  $ docker compose down --remove-orphans --volumes                  │he   ✔ healthy     service_started                              │
+│ 14:06:15.770 mail   │ INF [smtp] message 1f3a from orders@shop.│                                                                    │ue   ◔ starting    service_healthy                   ◀ blocking │
+│ 14:06:17.250 worker │ warn worker[2] job 8813 retrying: upstrea│  ▲ data will be permanently deleted                                │                                                                │
+│ 14:06:18.940 proxy  │ INF GET /api/cart 503 5003ms router=api@d│                                                                    │errors                               heuristic · last 200 lines │
+│ 14:06:20.006 db     │ LOG duration: 0.912 ms  statement: UPDATE│       esc  Cancel     y  Down and delete data (armed in 1s)        │ amqp: dial tcp queue:5672: connect: connection refused (ret…×4 │
+│ 14:06:21.412 api    │ WARN http: GET /health 503 5001ms — depen│                                                                    │                                                                │
+│ 14:06:22.030 queue  │ info Server startup complete; 14 plugins ╰────────────────────────────────────────────────────────────────────╯  8080→8080                                                     │
+│                                                                                                                           │ │  image   shop-api:dev                                                  │
 │                                                                                                                           │ │  watch   sync ./api                                                    │
 │                                                                                                                           │ │          rebuild go.mod                                                │
 │                                                                                                                           │ │                                                                        │
-│                                                                                                                           │ │  ! diagnose  l solo logs  r restart  e shell  tab next                 │
-│                                                                                                                           │ │                                                                        │
-│                                                                                                                           │ │                                                                        │
-│                                                                                                                           │ │                                                                        │
-│                                                                                                                           │ │                                                                        │
-│                                                                                                                           │ │                                                                        │
+│                                                                                                                           │ │ Latest logs                                                        api │
+│                                                                                                                           │ │  14:06:06 ERROR amqp: dial tcp queue:5672: connect: connection refuse… │
+│                                                                                                                           │ │  14:06:12 WARN http: GET /health 503 5002ms — dependency amqp not rea… │
+│                                                                                                                           │ │  14:06:14 ERROR amqp: dial tcp queue:5672: connect: connection refuse… │
+│                                                                                                                           │ │  14:06:21 WARN http: GET /health 503 5001ms — dependency amqp not rea… │
 │                                                                                                                           │ │                                                                        │
 ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰────────────────────────────────────────────────────────────────────────╯
 ╭─ activity ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ops and engine events · newest first ─╮
-│  No operation yet — U up · W watch · r restart · b rebuild. Each one shows its docker compose command here.                                                                                          │
+│  No operation yet — U up · u up… · W watch · r restart · b build. Each one shows its docker compose command here.                                                                                    │
 │                                                                                                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  r  restart   b  rebuild   s  stop   e  shell   o  open  │   !  why   enter  details   1-9  solo   @  scope  │   W  watch   U  up   D  down  │   /  search   P  projects  │   ?  help   q  quit        
+  r  restart   b  build   s  stop   e  shell   o  open  │   !  why   enter  details   1-9  solo   @  scope  │   W  watch   U  up   u  up…   D  down  │   /  search   P  projects  │   ?  help   q  quit 
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                                                                                             8 services · 9 containers · 1 with a problem 

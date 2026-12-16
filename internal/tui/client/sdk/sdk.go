@@ -52,6 +52,7 @@ import (
 type Engine interface {
 	Ping(ctx context.Context, options mobyclient.PingOptions) (mobyclient.PingResult, error)
 	ContainerInspect(ctx context.Context, containerID string, options mobyclient.ContainerInspectOptions) (mobyclient.ContainerInspectResult, error)
+	ContainerStats(ctx context.Context, containerID string, options mobyclient.ContainerStatsOptions) (mobyclient.ContainerStatsResult, error)
 }
 
 // Config wires the SDK client to its host command.
@@ -77,6 +78,7 @@ type Client struct {
 	mu     sync.Mutex
 	models map[string]modelAt
 	runs   map[string]*client.JobRun // last run of each job started here, by project/job
+	cpu    map[string]cpuSample      // previous stats sample of each container, for the CPU delta
 }
 
 // modelAt is a loaded project model and when it was loaded: the compose file
@@ -94,7 +96,7 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{cfg: cfg, read: svc, models: map[string]modelAt{}, runs: map[string]*client.JobRun{}}, nil
+	return &Client{cfg: cfg, read: svc, models: map[string]modelAt{}, runs: map[string]*client.JobRun{}, cpu: map[string]cpuSample{}}, nil
 }
 
 var _ client.Client = (*Client)(nil)
@@ -732,16 +734,24 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// forceBuild makes the services that have a build section build again
-// (what `up --build` does: gap G8, a pull policy set on the model).
-func forceBuild(project *types.Project) *types.Project {
-	// copy the service map: the model is cached and shared with the next operation
+// withPolicies applies the --pull and --build choices of an up to a copy of
+// the model, the way cmd/compose's createOptions.Apply does (gap G8): the
+// cached model is shared with the next operation and is never modified.
+func withPolicies(project *types.Project, act client.Action) *types.Project {
 	cp := *project
 	cp.Services = maps.Clone(project.Services)
-	for name, s := range cp.Services {
-		if s.Build != nil {
-			s.PullPolicy = types.PullPolicyBuild
+	if act.Pull != client.PullDefault {
+		for name, s := range cp.Services {
+			s.PullPolicy = string(act.Pull)
 			cp.Services[name] = s
+		}
+	}
+	if act.BuildsAlways() {
+		for name, s := range cp.Services {
+			if s.Build != nil {
+				s.PullPolicy = types.PullPolicyBuild
+				cp.Services[name] = s
+			}
 		}
 	}
 	return &cp
@@ -752,11 +762,11 @@ func dispatch(ctx context.Context, svc api.Compose, ref client.Ref, project *typ
 	case client.OpUp, client.OpBuild, client.OpRecreate:
 		create := api.CreateOptions{Services: act.Services, Recreate: api.RecreateDiverged, RecreateDependencies: api.RecreateDiverged, Inherit: true}
 		// like `docker compose up`: images that are missing are built (deps included)
-		create.Build = &api.BuildOptions{Services: project.ServiceNames(), Deps: true, Progress: "plain", Out: &lineWriter{sink: sink}}
-		switch act.Kind {
-		case client.OpBuild:
-			project = forceBuild(project)
-		case client.OpRecreate:
+		if act.Build != client.BuildNever {
+			create.Build = &api.BuildOptions{Services: project.ServiceNames(), Deps: true, Progress: "plain", Out: &lineWriter{sink: sink}}
+		}
+		project = withPolicies(project, act)
+		if act.Kind == client.OpRecreate {
 			create.Recreate = api.RecreateForce
 		}
 		return svc.Up(ctx, project, api.UpOptions{Create: create, Start: api.StartOptions{Project: project, Services: act.Services, Wait: false}})

@@ -81,11 +81,11 @@ func helpSections(screen screenID) []helpSection {
 			{"@", "pick the services whose logs are shown"},
 			{"l", "solo the focused service's logs"},
 			{"enter", "details of the focused service"},
+			{"]  [", "next / previous tab of the focus card (Diagnosis, Logs, Health, Stats, Config, Inspect)"},
 			{"!", "why is it failing? (probe log, errors, dependencies); again = next problem"},
 		}},
 		{"Act (a verb opens a picker: enter = focused, digit = that service, * = all)", []helpRow{
 			{"r", "restart"},
-			{"b", "rebuild (up --build)"},
 			{"s  S", "stop · start"},
 			{"p", "pause · unpause"},
 			{"e", "shell in the service"},
@@ -94,7 +94,13 @@ func helpSections(screen screenID) []helpSection {
 			{"x", "remove stopped containers (asks)"},
 			{"ctrl+k", "kill (asks)"},
 		}},
-		{"The project", []helpRow{{"U", "up (detached)"}, {"W", "watch on / off (starts the stack first if needed)"}, {"D", "down — asks; v adds volumes, i images"}}},
+		{"The project", []helpRow{
+			{"U", "up (detached), at once"},
+			{"u", "up…: pick the services (space marks, a all), build / no build, pull policy — shows the command"},
+			{"b", "build…: the same dialog, rebuilding (up --build): all services or the marked ones"},
+			{"W", "watch on / off (starts the stack first if needed)"},
+			{"D", "down — asks; v adds volumes, i images"},
+		}},
 		{"Logs", []helpRow{{"/", "search (enter keeps it, esc clears)"}, {"↑ ↓  pgup pgdn", "scroll: pauses following"}, {"G  end", "resume following"}, {"f", "follow on / off"}, {"t", "timestamps"}}},
 		{"Anywhere", []helpRow{{"P", "back to the project list"}, {"?", "this help"}, {"q  ctrl+c", "quit (asks when operations run)"}}},
 	}

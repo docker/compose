@@ -18,7 +18,7 @@ db   │                                                                    │g
 api  │       esc  Cancel     y  Down and delete data (armed in 1s)        │     
 queue│                                                                    │     
 ─ act╰────────────────────────────────────────────────────────────────────╯nts ─
- No operation yet — U up · W watch · r restart · b rebuild                      
+ No operation yet — U up · u up… · W watch · r restart · b build                
                                                                                 
   r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

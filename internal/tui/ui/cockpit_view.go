@@ -193,6 +193,9 @@ func (c *cockpit) header(m Model, r rend, width int, compact bool) string {
 
 func (c *cockpit) detail(m Model, svc client.Service) string {
 	st := svc.State()
+	if b, ok := c.building[svc.Name]; ok {
+		return fmt.Sprintf("building %d/%d", b[0], b[1])
+	}
 	if svc.Job {
 		return c.jobDetail(m, svc)
 	}
@@ -291,11 +294,23 @@ func (c *cockpit) chip(m Model, r rend, i, width int) string {
 	if len(svc.Containers) > 1 {
 		name += cr.txt(t.muted, fmt.Sprintf(" ×%d", len(svc.Containers)))
 	}
+	if _, ok := c.building[svc.Name]; ok {
+		st = client.StateBuilding
+	}
 	mark := ""
 	if len(c.scope) > 0 && c.scope[svc.Name] {
 		mark = cr.bold(t.accent, t.ch("◉", "x"))
 	}
-	l1 := cr.lr(name, mark, inner)
+	right := mark
+	if s, ok := c.usage(m, svc.Name); ok && st != client.StateBuilding {
+		if mt := metrics(s, inner-w(name)-2-w(mark)); mt != "" {
+			right = cr.txt(t.muted, mt)
+			if mark != "" {
+				right += cr.sp(1) + mark
+			}
+		}
+	}
+	l1 := cr.lr(name, right, inner)
 	if i == c.focus && t.NoColor {
 		l1 = lipgloss.NewStyle().Reverse(true).Bold(true).Render(ansi.Strip(l1)) // selection without colour
 	}
@@ -786,7 +801,7 @@ func (c *cockpit) launchpadLines(r rend, height int) []string {
 		}
 	}
 	lines = append(lines, "",
-		r.sp(1)+r.keycap("U")+r.txt(t.sub, " up   ")+r.keycap("W")+r.txt(t.sub, " up + watch   ")+r.keycap("b")+r.txt(t.sub, " build   ")+r.keycap("?")+r.txt(t.sub, " help"),
+		r.footerKeys([][2]string{{"U", "up"}, {"u", "up… (pick services, build, pull)"}, {"b", "build…"}, {"W", "up + watch"}, {"?", "help"}}),
 		r.sp(1)+r.txt(t.faint, "$ ")+r.txt(t.muted, "docker compose up -d"))
 	for len(lines) < height {
 		lines = append(lines, "")
@@ -816,7 +831,7 @@ func (c *cockpit) activityLine(m Model, r rend, a activity, width int, compact b
 	if compact {
 		targetW = 8
 	}
-	left := r.txt(t.muted, ts) + r.sp(2) + r.txt(t.stateColor(a.state), t.glyph(a.state, m.spin)) + r.sp(1) + r.bold(t.fg, padRight(a.kind, 8)) + r.bold(tcol, padRight(a.target, targetW))
+	left := r.txt(t.muted, ts) + r.sp(2) + r.txt(t.stateColor(a.state), t.glyph(a.state, m.spin)) + r.sp(1) + r.bold(t.fg, padRight(a.kind, 8)) + r.bold(tcol, r.pad(a.target, targetW-1)) + r.sp(1)
 	mid := r.txt(t.sub, a.text)
 	if a.running && a.pct >= 0 {
 		bw, msgW := 26, 32
@@ -846,9 +861,9 @@ func (c *cockpit) activityLines(m Model, r rend, width, n int, compact bool) []s
 		out = append(out, c.activityLine(m, r, c.acts[i], width, compact))
 	}
 	if len(out) == 0 {
-		msg := "No operation yet — U up · W watch · r restart · b rebuild. Each one shows its docker compose command here."
+		msg := "No operation yet — U up · u up… · W watch · r restart · b build. Each one shows its docker compose command here."
 		if compact {
-			msg = "No operation yet — U up · W watch · r restart · b rebuild"
+			msg = "No operation yet — U up · u up… · W watch · r restart · b build"
 		}
 		out = append(out, r.sp(1)+r.txt(r.t.muted, msg))
 	}
@@ -876,7 +891,7 @@ func (c *cockpit) hints() []keyHint {
 	}
 	h := []keyHint{
 		{"r", restart, 1, 0},
-		{"b", "rebuild", 3, 0},
+		{"b", "build", 3, 0},
 		{"s", "stop", 4, 0},
 		{"e", "shell", 5, 0},
 		{"o", "open", 6, 0},
@@ -886,6 +901,7 @@ func (c *cockpit) hints() []keyHint {
 		{"@", "scope", 6, 1},
 		{"W", "watch", 2, 2},
 		{"U", "up", 2, 2},
+		{"u", "up…", 5, 2},
 		{"D", "down", 2, 2},
 		{"/", "search", 5, 3},
 		{"P", "projects", 3, 3},

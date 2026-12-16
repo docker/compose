@@ -1,0 +1,24 @@
+ ◆ compose  shop  ○ watch off · ✔ 3 ● 3 ◔ 1 ✗ 1                  ● engine 14:06 
+  1✗api   2✔cache  3✔db  4●mail  5●proxy  6◔queue  7✔web  8●worker×2            
+▌ ✗ api is unhealthy  ·  waits on queue ◔ starting                    1/1 ! why 
+─ lo╭─ build › which services? ─────────────────────────── u up…  b build ─╮es ─
+api │                                                                      │    
+prox│   b  build ‹ always (rebuild what has a build section) ›             │    
+api │   p  pull  ‹ per service (its pull_policy) ›                         │ 3/…
+queu│                                                                      │    
+work│   ◉ 1 ✗ api             build → shop-api:dev                         │    
+db  │ ▸ ◉ 2 ✔ cache           redis:7                                      │    
+api │   ○ 3 ✔ db              postgres:17                                  │    
+queu│   ○ 4 ● mail            axllent/mailpit                              │    
+api │   ○ 5 ● proxy           traefik:v3                                   │ 4/…
+mail│   ○ 6 ◔ queue           rabbitmq:4-management                        │.2 …
+work│    ↓ 2 more                                                          │    
+prox│                                                                      │    
+db  │  target 2 of 8 marked                                                │' W…
+api │  $ docker compose up -d --build api cache                            │    
+queu│                                                                      │    
+─ ac│  enter run  space mark  a all  n none  / find  esc cancel            │ts ─
+ No ╰──────────────────────────────────────────────────────────────────────╯    
+                                                                                
+  r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
+  FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

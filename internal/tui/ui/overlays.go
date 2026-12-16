@@ -33,6 +33,7 @@ const (
 	ovNone overlayKind = iota
 	ovHelp
 	ovPicker
+	ovUp
 	ovConfirm
 	ovDiag
 	ovCard
@@ -77,6 +78,7 @@ type confirm struct {
 type overlay struct {
 	kind    overlayKind
 	pk      picker
+	up      upDialog
 	cf      confirm
 	helpTop int
 	service string // diag/card target
@@ -106,7 +108,6 @@ type verbDef struct {
 
 var verbs = []verbDef{
 	{"r", client.OpRestart, "restart", false},
-	{"b", client.OpBuild, "rebuild", false},
 	{"s", client.OpStop, "stop", false},
 	{"S", client.OpStart, "start", false},
 	{"p", client.OpPause, "pause", false},
@@ -384,6 +385,8 @@ func (m Model) viewOverlay(r rend) string {
 		return m.viewHelp(r)
 	case ovPicker:
 		return m.viewPicker(r)
+	case ovUp:
+		return m.viewUp(r)
 	case ovConfirm:
 		return m.viewConfirm(r)
 	case ovDiag:
