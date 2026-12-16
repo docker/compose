@@ -45,6 +45,9 @@ func (c *cockpit) serviceBody(m Model, r rend, name string, width int, compact b
 	if !compact {
 		b = append(b, "")
 	}
+	if svc.Job {
+		return append(b, c.jobLines(m, r, svc, width)...)
+	}
 	b = append(b, c.causeLines(r, name, width)...)
 	b = append(b, c.healthLines(m, r, svc, ie, haveInsp, width, compact)...)
 	b = append(b, "")
@@ -55,6 +58,36 @@ func (c *cockpit) serviceBody(m Model, r rend, name string, width int, compact b
 		b = append(b, infoLines(r, svc)...)
 	}
 	return b
+}
+
+// jobLines is the card of a declared job: how it is triggered and how its last run went.
+func (c *cockpit) jobLines(m Model, r rend, svc client.Service, width int) []string {
+	t := r.t
+	b := []string{r.section("Job", svc.Schedule, width)}
+	if svc.Image != "" {
+		b = append(b, r.sp(1)+r.txt(t.muted, "image   ")+r.txt(t.fg, svc.Image))
+	}
+	b = append(b, "", r.section("Last run from this TUI", "", width))
+	switch run := svc.JobRun; {
+	case run == nil:
+		b = append(b, r.sp(1)+r.txt(t.muted, "never run here: Compose keeps no history of job runs (gap G20)"))
+	case run.Running:
+		b = append(b, r.sp(1)+r.txt(t.warn, "running for "+since(m.now.Sub(run.Started))))
+	default:
+		col := t.ok
+		if run.ExitCode != 0 {
+			col = t.err
+		}
+		b = append(b, r.sp(1)+r.bold(col, fmt.Sprintf("exit %d", run.ExitCode))+r.txt(t.sub, " after "+since(run.Ended.Sub(run.Started))))
+	}
+	errs := recentErrors(c.buf, svc.Name, 3)
+	if len(errs) > 0 {
+		b = append(b, "", r.section("Output with errors", "heuristic", width))
+		for _, e := range errs {
+			b = append(b, r.sp(1)+r.txt(t.fg, e.Line.Text))
+		}
+	}
+	return append(b, "", r.footerKeys([][2]string{{"r", "run again"}, {"l", "solo its output"}}))
 }
 
 func (c *cockpit) stateLine(m Model, r rend, svc client.Service, ie inspEntry, haveInsp bool) string {

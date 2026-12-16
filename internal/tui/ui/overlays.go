@@ -275,11 +275,48 @@ func (m Model) applyVerb(kind client.OpKind, names []string) (Model, tea.Cmd) {
 	if kind == opOpen {
 		return m.openPort(names)
 	}
+	for _, n := range names {
+		if svc, ok := m.ck.snap.Service(n); ok && svc.Job && kind != client.OpRestart && kind != client.OpBuild && kind != client.OpStart {
+			return m.toast(n+" is a job: r runs it, there is nothing to "+string(kind), true)
+		}
+		if svc, ok := m.ck.snap.Service(n); ok && svc.Disabled {
+			if len(svc.Profiles) == 0 {
+				return m.toast(n+" is not part of the project right now (disabled by a profile)", true)
+			}
+			return m.toast(n+" is off: its profile ("+strings.Join(svc.Profiles, ", ")+") is not enabled — docker compose --profile "+svc.Profiles[0]+" up", true)
+		}
+	}
+	if kind == client.OpRestart || kind == client.OpBuild || kind == client.OpStart {
+		// a job is not restarted, it is run again
+		if jobs, rest := m.splitJobs(names); len(jobs) > 0 {
+			mm, cmd := m.runJobs(jobs)
+			if len(rest) == 0 && len(names) > 0 {
+				return mm, cmd
+			}
+			if len(rest) > 0 {
+				m2, cmd2 := mm.applyVerb(kind, rest)
+				return m2, tea.Batch(cmd, cmd2)
+			}
+			return mm, cmd
+		}
+	}
 	act := client.Action{Kind: kind, Services: names}
 	if kind == client.OpRecreate || kind == client.OpRemove || kind == client.OpKill {
 		return m.openConfirm(act)
 	}
 	return m.runAction(act)
+}
+
+// splitJobs separates the declared jobs from the services among names.
+func (m Model) splitJobs(names []string) (jobs, rest []string) {
+	for _, n := range names {
+		if svc, ok := m.ck.snap.Service(n); ok && svc.Job {
+			jobs = append(jobs, n)
+		} else {
+			rest = append(rest, n)
+		}
+	}
+	return jobs, rest
 }
 
 func (m Model) openConfirm(act client.Action) (Model, tea.Cmd) {

@@ -1,0 +1,14 @@
+services:
+  init:
+    image: busybox
+    command: ["sh","-c","echo migrating; sleep 1; echo done"]
+  app:
+    image: busybox
+    command: ["sleep","3600"]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+  broken:
+    image: busybox
+    command: ["sh","-c","echo boom >&2; exit 3"]
+    restart: "no"

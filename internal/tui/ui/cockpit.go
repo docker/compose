@@ -45,6 +45,8 @@ type activity struct {
 	running bool
 	seen    map[string]bool
 	done    int
+	// outcome is the last status text of each container the operation touched.
+	outcome map[string]string
 }
 
 type inspEntry struct {
@@ -63,9 +65,12 @@ type session struct {
 }
 
 type opItem struct {
-	upd *client.OpUpdate
-	end bool
-	err error
+	upd  *client.OpUpdate
+	line *client.LogLine // output of a job
+	end  bool
+	err  error
+	exit int // exit code of a job
+	job  bool
 }
 
 type opRun struct {
@@ -107,6 +112,7 @@ type cockpit struct {
 	watchOn bool
 
 	sess        *session
+	appliedAt   time.Time // last successful up/build/recreate in this session
 	refreshing  bool
 	refreshDue  bool
 	lastRefresh time.Time
@@ -334,6 +340,9 @@ func (m Model) onSnapshot(msg snapshotMsg) (Model, tea.Cmd) {
 	}
 	c.snapErr = ""
 	first := !c.have
+	if msg.snap.Ref.Name != "" && msg.snap.Ref.Problem == "" && c.ref.Problem != "" {
+		c.ref = msg.snap.Ref // the broken compose file was fixed
+	}
 	c.snap, c.have = msg.snap, true
 	seen := make(map[string]stateAt, len(c.snap.Services))
 	for _, svc := range c.snap.Services {
@@ -503,6 +512,16 @@ func (c *cockpit) onTick(m *Model) []tea.Cmd {
 
 // ───────────────────────────── operations ─────────────────────────────
 
+// needsModel tells the operations that read the compose file; the others work
+// from the containers alone.
+func needsModel(k client.OpKind) bool {
+	switch k {
+	case client.OpUp, client.OpBuild, client.OpRecreate, client.OpPull, client.OpWatch:
+		return true
+	}
+	return false
+}
+
 func opTarget(act client.Action) string {
 	if len(act.Services) == 0 {
 		return "all"
@@ -525,6 +544,9 @@ func (m Model) runAction(act client.Action) (Model, tea.Cmd) {
 	if why, ok := m.mutable(); !ok {
 		mm, cmd := m.toast(why, true)
 		return mm, cmd
+	}
+	if needsModel(act.Kind) && m.ck.loadProblem() != "" && !m.ck.snap.Loaded {
+		return m.toast("the compose file is invalid: "+firstLine(m.ck.loadProblem()), true)
 	}
 	c := m.ck.clone()
 	c.addActivity(activity{at: m.now, kind: string(act.Kind), target: opTarget(act), state: client.StateBuilding, text: "starting…", pct: -1, cli: act.CLI(c.ref), running: true, seen: map[string]bool{}})
@@ -566,30 +588,49 @@ func (m Model) onOp(msg opMsg) (Model, tea.Cmd) {
 		return m, nil
 	}
 	c := m.ck.clone()
+	now := m.opts.Clock()
 	finished := msg.b.done
 	var failure error
+	var jobLines []client.LogLine
+	isJob, exit := false, 0
 	c.setActivity(msg.id, func(a *activity) {
 		for _, it := range msg.b.items {
-			if it.end {
-				finished, failure = true, it.err
-			} else if it.upd != nil {
+			switch {
+			case it.end:
+				finished, failure, isJob, exit = true, it.err, it.job, it.exit
+			case it.line != nil:
+				jobLines = append(jobLines, *it.line)
+			case it.upd != nil:
 				a.progress(*it.upd)
 			}
 		}
 	})
+	c.addLogs(jobLines)
 	if finished {
 		c.setActivity(msg.id, func(a *activity) {
 			if !a.running {
 				return
 			}
-			a.running, a.end, a.pct = false, m.now, -1
+			a.running, a.end, a.pct = false, now, -1
 			switch {
 			case failure != nil:
 				a.state, a.text = client.StateFailed, firstLine(failure.Error())
+				a.cli = "! why"
+			case isJob && exit != 0:
+				a.state, a.text = client.StateFailed, fmt.Sprintf("exited with code %d after %s", exit, since(now.Sub(a.at)))
+				a.cli = "! why"
+			case isJob:
+				a.state, a.text = client.StateDone, "exit 0 after "+since(now.Sub(a.at))
 			default:
-				a.state, a.text = client.StateHealthy, doneText(*a, m.now)
+				a.state, a.text = client.StateHealthy, doneText(*a, now)
+				if needsModel(client.OpKind(a.kind)) {
+					c.appliedAt = now
+				}
 			}
 		})
+		if failure != nil {
+			c.noteFailure(now, failure)
+		}
 		c.ops = maps.Clone(c.ops)
 		delete(c.ops, msg.id)
 		c.refreshDue = true
@@ -607,6 +648,13 @@ func (a *activity) progress(u client.OpUpdate) {
 	if a.seen == nil {
 		a.seen = map[string]bool{}
 	}
+	if strings.HasPrefix(u.Resource, "Container ") && u.Status == "done" {
+		a.outcome = maps.Clone(a.outcome)
+		if a.outcome == nil {
+			a.outcome = map[string]string{}
+		}
+		a.outcome[u.Resource] = u.Text
+	}
 	if u.Resource != "" {
 		if _, ok := a.seen[u.Resource]; !ok {
 			a.seen[u.Resource] = false
@@ -619,12 +667,72 @@ func (a *activity) progress(u client.OpUpdate) {
 	if u.Text != "" {
 		a.text = strings.TrimSpace(u.Resource + " " + u.Text)
 	}
+	if mm := buildLine.FindStringSubmatch(u.Text); u.Resource == "build" && mm != nil {
+		var i, n int
+		_, _ = fmt.Sscanf(mm[1]+" "+mm[2], "%d %d", &i, &n)
+		if n > 0 {
+			a.pct = i * 100 / n
+		}
+		return
+	}
 	if n := len(a.seen); n > 0 {
 		a.pct = a.done * 100 / n
 	}
 }
 
+// noteFailure writes the whole error into the log canvas, where it can be
+// read and scrolled; the activity line only has room for its first line.
+func (c *cockpit) noteFailure(now time.Time, err error) {
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(err.Error()), "\n") {
+		lines = append(lines, wrapText(strings.TrimSpace(l), 88)...)
+	}
+	for i, l := range lines {
+		if i >= 12 {
+			c.addNote(now, "", fmt.Sprintf("… %d more lines", len(lines)-i))
+			break
+		}
+		if l = strings.TrimSpace(l); l != "" {
+			c.addNote(now, "", "✗ "+l)
+		}
+	}
+}
+
+// outcomeSummary says what an operation did to the containers: "recreated 2 · started 1 · unchanged 5".
+func outcomeSummary(outcome map[string]string) string {
+	order := []struct{ text, label string }{
+		{"Recreated", "recreated"},
+		{"Created", "created"},
+		{"Started", "started"},
+		{"Restarted", "restarted"},
+		{"Stopped", "stopped"},
+		{"Killed", "killed"},
+		{"Removed", "removed"},
+		{"Paused", "paused"},
+		{"Running", "unchanged"},
+		{"Healthy", "unchanged"},
+	}
+	counts := map[string]int{}
+	for _, text := range outcome {
+		for _, o := range order {
+			if text == o.text {
+				counts[o.label]++
+			}
+		}
+	}
+	var parts []string
+	for _, label := range []string{"recreated", "created", "started", "restarted", "stopped", "killed", "removed", "paused", "unchanged"} {
+		if n := counts[label]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", label, n))
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
 func doneText(a activity, now time.Time) string {
+	if s := outcomeSummary(a.outcome); s != "" {
+		return s + " · " + since(now.Sub(a.at))
+	}
 	n := len(a.seen)
 	if n > 0 {
 		return fmt.Sprintf("done in %s · %d resources", since(now.Sub(a.at)), n)
@@ -643,6 +751,31 @@ func (m Model) runningOps() int {
 		}
 	}
 	return n
+}
+
+// runJobs runs declared jobs to completion, one activity each, output in the logs.
+func (m Model) runJobs(names []string) (Model, tea.Cmd) {
+	if why, ok := m.mutable(); !ok {
+		return m.toast(why, true)
+	}
+	var cmds []tea.Cmd
+	for _, name := range names {
+		c := m.ck.clone()
+		act := client.Action{Kind: client.OpRun, Services: []string{name}}
+		c.addActivity(activity{at: m.now, kind: "job", target: name, state: client.StateBuilding, text: "running…", pct: -1, cli: act.CLI(c.ref), running: true, seen: map[string]bool{}})
+		id := c.nextAct
+		m.ck = c
+		root, cl, ref, sid, job := m.opts.Context, m.opts.Client, c.ref, c.id, name
+		cmds = append(cmds, func() tea.Msg {
+			ctx, cancel := context.WithCancel(root)
+			p := startPump(ctx, func(ctx context.Context, emit func(opItem)) {
+				exit, err := cl.RunJob(ctx, ref, job, func(l client.LogLine) { emit(opItem{line: &l}) })
+				emit(opItem{end: true, err: err, exit: exit, job: true})
+			})
+			return opStart{sess: sid, id: id, run: &opRun{cancel: cancel, ctx: ctx, pump: p}}
+		})
+	}
+	return m, tea.Batch(cmds...)
 }
 
 // toggleWatch starts or stops watch mode.
@@ -666,6 +799,9 @@ func (m Model) toggleWatch() (Model, tea.Cmd) {
 	if why, ok := m.mutable(); !ok {
 		return m.toast(why, true)
 	}
+	if p := c.loadProblem(); p != "" && !c.snap.Loaded {
+		return m.toast("watch needs a valid compose file: "+firstLine(p), true)
+	}
 	if !c.ref.HasModel() && c.ref.Name != "" && len(c.snap.Services) > 0 && !c.snap.Loaded {
 		return m.toast("watch needs the compose file: this project is known by its containers only", true)
 	}
@@ -684,6 +820,9 @@ func (m Model) toggleWatch() (Model, tea.Cmd) {
 		return watchStart{sess: sid, run: &watchRun{cancel: cancel, ctx: ctx, pump: p}}
 	}
 }
+
+// buildLine matches the step counter of the builder's plain output: "#7 [web 4/9] RUN npm ci".
+var buildLine = regexp.MustCompile(`\[[^\]]*?(\d+)/(\d+)\]`)
 
 var buildStep = regexp.MustCompile(`\[(\S+) build (\d+)/(\d+)\]`)
 
@@ -795,4 +934,25 @@ func (c *cockpit) progressRebuild(text string, i, n int) {
 			return
 		}
 	}
+}
+
+// wrapText breaks s at spaces into lines of at most width cells (long words are kept whole).
+func wrapText(s string, width int) []string {
+	var out []string
+	cur := ""
+	for _, word := range strings.Fields(s) {
+		switch {
+		case cur == "":
+			cur = word
+		case len([]rune(cur))+1+len([]rune(word)) <= width:
+			cur += " " + word
+		default:
+			out = append(out, cur)
+			cur = word
+		}
+	}
+	if cur != "" {
+		out = append(out, cur)
+	}
+	return out
 }

@@ -104,7 +104,7 @@ func blend(a, b color.Color, k float64) color.Color {
 
 func (t Theme) stateColor(s client.State) color.Color {
 	switch s {
-	case client.StateHealthy, client.StateRunning:
+	case client.StateHealthy, client.StateRunning, client.StateDone:
 		return t.ok
 	case client.StateStarting, client.StateRestarting:
 		return t.warn
@@ -122,11 +122,11 @@ func (t Theme) glyph(s client.State, spin int) string {
 		return map[client.State]string{
 			client.StateHealthy: "+", client.StateRunning: "*", client.StateStarting: "~", client.StateRestarting: "@",
 			client.StateUnhealthy: "x", client.StateFailed: "x", client.StateExited: "#", client.StatePaused: "=",
-			client.StateNotCreated: ".", client.StateBuilding: "~",
+			client.StateNotCreated: ".", client.StateBuilding: "~", client.StateDone: "+",
 		}[s]
 	}
 	switch s {
-	case client.StateHealthy:
+	case client.StateHealthy, client.StateDone:
 		return "✔"
 	case client.StateRunning:
 		return "●"

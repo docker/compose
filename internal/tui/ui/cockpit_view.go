@@ -18,6 +18,7 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -62,12 +63,30 @@ func (c *cockpit) view(m Model, r rend) string {
 	if lay != layCompact {
 		top = append(top, r.sp(width))
 	}
-	if b := c.banner(m, r, width, lay == layCompact); b != "" {
-		top = append(top, b)
-		if lay != layCompact {
+	compact := lay == layCompact
+	var notices []string
+	if lb := c.loadBanner(r, width); lb != "" {
+		notices = append(notices, lb)
+	}
+	if b := c.banner(m, r, width, compact); b != "" {
+		notices = append(notices, b)
+	}
+	if cb := c.changedBanner(r, width); cb != "" && (!compact || len(notices) == 0) {
+		notices = append(notices, cb)
+	}
+	if n := c.stoppedNotice(r, compact); n != "" && (!compact || len(notices) == 0) {
+		notices = append(notices, r.pad(n, width))
+	}
+	if n := c.orphanNotice(r); n != "" && !compact {
+		notices = append(notices, r.pad(n, width))
+	}
+	switch {
+	case len(notices) > 0:
+		top = append(top, notices...)
+		if !compact {
 			top = append(top, r.sp(width))
 		}
-	} else if lay != layCompact {
+	case !compact:
 		top = append(top, r.pad(c.okLine(r), width), r.sp(width))
 	}
 	topH := 0
@@ -174,6 +193,15 @@ func (c *cockpit) header(m Model, r rend, width int, compact bool) string {
 
 func (c *cockpit) detail(m Model, svc client.Service) string {
 	st := svc.State()
+	if svc.Job {
+		return c.jobDetail(m, svc)
+	}
+	if svc.Disabled {
+		return "profile " + strings.Join(svc.Profiles, ",")
+	}
+	if svc.Orphan {
+		return "orphan " + st.String()
+	}
 	since0 := func() string {
 		if a, ok := c.seen[svc.Name]; ok && !a.at.IsZero() {
 			return " " + since(m.now.Sub(a.at))
@@ -181,6 +209,8 @@ func (c *cockpit) detail(m Model, svc client.Service) string {
 		return ""
 	}
 	switch st {
+	case client.StateDone:
+		return "done · exit 0"
 	case client.StateNotCreated:
 		return "not created"
 	case client.StateHealthy:
@@ -201,6 +231,20 @@ func (c *cockpit) detail(m Model, svc client.Service) string {
 		return "stopped"
 	}
 	return st.String() + since0()
+}
+
+// jobDetail is the chip text of a declared job.
+func (c *cockpit) jobDetail(m Model, svc client.Service) string {
+	switch run := svc.JobRun; {
+	case run == nil:
+		return "job · " + svc.Schedule
+	case run.Running:
+		return "job running " + since(m.now.Sub(run.Started))
+	case run.ExitCode == 0:
+		return "job done · " + since(run.Ended.Sub(run.Started))
+	default:
+		return fmt.Sprintf("job exit %d · %s", run.ExitCode, since(run.Ended.Sub(run.Started)))
+	}
 }
 
 func countRunning(svc client.Service) int {
@@ -278,7 +322,7 @@ func (c *cockpit) strip(m Model, r rend, width int, lay layoutKind) string {
 	if n == 0 {
 		return r.pad(r.sp(1)+r.txt(t.muted, "no service in this project"), width)
 	}
-	if lay != layCompact && (width-(n-1))/n >= 20 {
+	if lay != layCompact && (width-(n-1))/n >= 17 {
 		gap := 1
 		cw := (width - gap*(n-1)) / n
 		extra := width - (cw*n + gap*(n-1))
@@ -366,6 +410,70 @@ func (c *cockpit) compactStrip(m Model, r rend, width int) string {
 	return r.lr(line, tail+r.sp(1), width)
 }
 
+// stoppedNames lists the services whose containers all exited cleanly or were stopped.
+func (c *cockpit) stoppedNames() []string {
+	var out []string
+	for _, s := range c.snap.Services {
+		if s.State() == client.StateExited && !s.OneShot {
+			out = append(out, s.Name)
+		}
+	}
+	return out
+}
+
+// orphanNotice names the containers that no longer belong to a service of the file.
+func (c *cockpit) orphanNotice(r rend) string {
+	t := r.t
+	var names []string
+	for _, s := range c.snap.Services {
+		if s.Orphan {
+			names = append(names, s.Name)
+		}
+	}
+	if len(names) == 0 || !c.have {
+		return ""
+	}
+	return r.sp(1) + r.txt(t.muted, t.ch("◇", "o")+" ") + r.bold(t.sub, strings.Join(names, ", ")) +
+		r.txt(t.muted, " no longer in the compose file (orphans)  ·  ") + r.bold(t.accent, "D") + r.txt(t.sub, " down removes them")
+}
+
+func (c *cockpit) anyRunning() bool {
+	for _, s := range c.snap.Services {
+		for _, ct := range s.Containers {
+			switch ct.State {
+			case client.StateRunning, client.StateHealthy, client.StateStarting, client.StateUnhealthy, client.StateRestarting, client.StatePaused:
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// stoppedNotice tells, with the next keys, that part or all of the project is stopped.
+func (c *cockpit) stoppedNotice(r rend, compact bool) string {
+	t := r.t
+	stopped := c.stoppedNames()
+	if !c.have || len(stopped) == 0 || c.stale {
+		return ""
+	}
+	icon := r.txt(t.muted, t.glyph(client.StateExited, 0))
+	var msg string
+	if !c.anyRunning() && c.snap.HasContainers() {
+		msg = r.bold(t.sub, "the stack is stopped") + r.txt(t.muted, " — containers still exist  ·  ") +
+			r.bold(t.accent, "S") + r.txt(t.sub, " start  ") + r.bold(t.accent, "U") + r.txt(t.sub, " up  ") + r.bold(t.accent, "D") + r.txt(t.sub, " down")
+	} else {
+		names := strings.Join(stopped, ", ")
+		if len(stopped) > 3 {
+			names = fmt.Sprintf("%s and %d more", strings.Join(stopped[:3], ", "), len(stopped)-3)
+		}
+		msg = r.bold(t.sub, names+" stopped") + r.txt(t.muted, "  ·  ") + r.bold(t.accent, "S") + r.txt(t.sub, " start them")
+	}
+	if compact {
+		return r.sp(1) + icon + r.sp(1) + msg
+	}
+	return r.sp(1) + icon + r.sp(1) + msg
+}
+
 func (c *cockpit) okLine(r rend) string {
 	t := r.t
 	switch {
@@ -378,6 +486,68 @@ func (c *cockpit) okLine(r rend) string {
 	}
 	return r.sp(1) + r.txt(t.ok, t.ch("✔", "+")+" no problem") + r.txt(t.muted, " · ") + r.txt(t.sub, "services in alphabetical order; ") +
 		r.bold(t.accent, "1-9") + r.txt(t.sub, " solo a service's logs, ") + r.bold(t.accent, "0") + r.txt(t.sub, " all")
+}
+
+// loadProblem is why the compose file cannot be used, when it cannot.
+func (c *cockpit) loadProblem() string {
+	if c.snap.LoadErr != "" {
+		return c.snap.LoadErr
+	}
+	return c.ref.Problem
+}
+
+// configChanged reports a compose file edited after the containers were created
+// (and after the last `up` run here): gap G19, there is no public config-hash
+// comparison, so the file's modification time stands in for it.
+func (c *cockpit) configChanged() bool {
+	if !c.have || c.snap.ConfigModTime.IsZero() || !c.snap.HasContainers() {
+		return false
+	}
+	newest := c.appliedAt
+	for _, s := range c.snap.Services {
+		for _, ct := range s.Containers {
+			if ct.Created.After(newest) {
+				newest = ct.Created
+			}
+		}
+	}
+	return c.snap.ConfigModTime.After(newest.Add(2 * time.Second)) // container times have a one-second resolution
+}
+
+func (c *cockpit) changedBanner(r rend, width int) string {
+	t := r.t
+	if !c.configChanged() {
+		return ""
+	}
+	b := r.with(t.warnBg)
+	if t.NoColor {
+		b = r
+	}
+	file := "the compose file"
+	if len(c.ref.ConfigFiles) > 0 {
+		file = filepath.Base(c.ref.ConfigFiles[0])
+	}
+	left := b.bold(t.warn, "▌ "+t.ch("↻", "@")+" "+file+" changed") + b.txt(t.fg, " since the containers were created")
+	right := b.bold(t.accent, "U") + b.txt(t.sub, " applies it (only what diverged is recreated) ")
+	return b.lr(left, right, width)
+}
+
+func (c *cockpit) loadBanner(r rend, width int) string {
+	t := r.t
+	why := c.loadProblem()
+	if why == "" {
+		return ""
+	}
+	b := r.with(t.warnBg)
+	if t.NoColor {
+		b = r
+	}
+	mode := "label-only mode: logs, stop, restart and down still work"
+	if c.snap.Loaded {
+		mode = "keeping the last good version"
+	}
+	left := b.bold(t.warn, "▌ "+t.ch("⚠", "!")+" compose file invalid") + b.txt(t.muted, " — "+mode+"  ·  ") + b.txt(t.fg, firstLine(why))
+	return b.lr(left, b.txt(t.muted, "fix the file, it is re-read "), width)
 }
 
 func (c *cockpit) banner(m Model, r rend, width int, compact bool) string {
@@ -403,6 +573,9 @@ func (c *cockpit) banner(m Model, r rend, width int, compact bool) string {
 		since0 = " for " + since(m.now.Sub(a.at))
 	}
 	verb := "is " + p.state.String()
+	if p.state == client.StateFailed {
+		verb = "has failed"
+	}
 	left := b.bold(t.err, "▌ "+t.glyph(p.state, 0)+" ") + b.bold(t.fg, p.service) + b.txt(t.fg, " "+verb+since0)
 	if p.blocker != "" {
 		left += b.txt(t.muted, "  ·  ") + b.txt(t.sub, "waits on ") + b.bold(t.fg, p.blocker) + b.txt(t.warn, " "+t.glyph(p.blockSt, 0)+" "+p.blockSt.String())
@@ -529,6 +702,9 @@ func (c *cockpit) logPanel(m Model, r rend, width, height int) string {
 		return c.launchpad(r, width, height)
 	}
 	var body []string
+	if c.have && len(c.snap.Services) == 0 {
+		return r.box(r.bold(t.fg, "nothing to show"), "", c.emptyProject(r, width-4), width, height, t.border)
+	}
 	if c.buf.Len() == 0 {
 		body = []string{"", r.sp(1) + r.txt(t.muted, "Waiting for the first log lines… "+t.glyph(client.StateBuilding, m.spin))}
 	} else {
@@ -541,6 +717,20 @@ func (c *cockpit) logPanel(m Model, r rend, width, height int) string {
 	return r.box(title, c.logStatus(r), body, width, height, t.border)
 }
 
+// emptyProject explains a project with neither containers nor a usable file.
+func (c *cockpit) emptyProject(r rend, width int) []string {
+	t := r.t
+	out := []string{""}
+	if why := c.loadProblem(); why != "" {
+		out = append(out, r.sp(1)+r.bold(t.warn, "The compose file cannot be loaded, and no container of this project exists."))
+		for _, l := range wrapText(firstLine(why), max(width-4, 20)) {
+			out = append(out, r.sp(3)+r.txt(t.err, l))
+		}
+		return append(out, "", r.sp(1)+r.txt(t.sub, "Fix the file: it is read again every few seconds. "), r.sp(1)+r.keycap("P")+r.txt(t.sub, " back to the project list"))
+	}
+	return append(out, r.sp(1)+r.txt(t.sub, "This project has no service and no container."), "", r.sp(1)+r.keycap("P")+r.txt(t.sub, " back to the project list"))
+}
+
 func (c *cockpit) logsCompact(m Model, r rend, width, height int) []string {
 	t := r.t
 	title := r.bold(t.fg, "logs") + r.txt(t.muted, " · ") + r.txt(t.sub, c.scopeLabel())
@@ -548,6 +738,13 @@ func (c *cockpit) logsCompact(m Model, r rend, width, height int) []string {
 	if c.have && len(c.snap.Services) > 0 && !c.snap.HasContainers() {
 		lp := c.launchpadLines(r, height)
 		return append(out, lp...)
+	}
+	if c.have && len(c.snap.Services) == 0 {
+		rows := c.emptyProject(r, width)
+		for len(rows) < height {
+			rows = append(rows, "")
+		}
+		return append(out, rows[:height]...)
 	}
 	rows := c.logRows(r, width, height, false)
 	if c.buf.Len() == 0 {
@@ -563,8 +760,13 @@ func (c *cockpit) launchpadLines(r rend, height int) []string {
 	t := r.t
 	lines := []string{"", r.sp(1) + r.bold(t.fg, c.ref.Name) + r.txt(t.sub, " is not running. Nothing was created yet.")}
 	lines = append(lines, "")
+	notes := c.buf.Recent("", 6)
+	reserve := 5
+	if len(notes) > 0 {
+		reserve += len(notes) + 1
+	}
 	for i, svc := range c.snap.Services {
-		if len(lines) >= height-5 {
+		if len(lines) >= height-reserve {
 			lines = append(lines, r.sp(3)+r.txt(t.muted, fmt.Sprintf("… and %d more", len(c.snap.Services)-i)))
 			break
 		}
@@ -572,7 +774,16 @@ func (c *cockpit) launchpadLines(r rend, height int) []string {
 		if svc.Built {
 			img = "built from source"
 		}
+		if svc.Disabled {
+			img = "off: profile " + strings.Join(svc.Profiles, ",")
+		}
 		lines = append(lines, r.sp(3)+r.txt(t.muted, t.glyph(client.StateNotCreated, 0)+" ")+r.bold(t.svc[i%8], padRight(svc.Name, c.nameWidth()+2))+r.txt(t.muted, img))
+	}
+	if len(notes) > 0 {
+		lines = append(lines, "")
+		for _, n := range notes {
+			lines = append(lines, r.sp(1)+r.txt(t.err, n.Text))
+		}
 	}
 	lines = append(lines, "",
 		r.sp(1)+r.keycap("U")+r.txt(t.sub, " up   ")+r.keycap("W")+r.txt(t.sub, " up + watch   ")+r.keycap("b")+r.txt(t.sub, " build   ")+r.keycap("?")+r.txt(t.sub, " help"),
@@ -659,8 +870,12 @@ func (c *cockpit) activityPanel(m Model, r rend, width, height int) string {
 // ───────────────────────────── footer and status ─────────────────────────────
 
 func (c *cockpit) hints() []keyHint {
+	restart := "restart"
+	if c.have && c.focus < len(c.snap.Services) && c.snap.Services[c.focus].Job {
+		restart = "run job"
+	}
 	h := []keyHint{
-		{"r", "restart", 1, 0},
+		{"r", restart, 1, 0},
 		{"b", "rebuild", 3, 0},
 		{"s", "stop", 4, 0},
 		{"e", "shell", 5, 0},
@@ -679,6 +894,9 @@ func (c *cockpit) hints() []keyHint {
 	}
 	if !c.follow {
 		h = append(h, keyHint{"G", "resume", 1, 3})
+	}
+	if len(c.stoppedNames()) > 0 {
+		h = append(h, keyHint{"S", "start", 1, 0})
 	}
 	return h
 }
@@ -720,6 +938,9 @@ func (c *cockpit) statusLine(m Model, r rend, width int) string {
 	if width >= 120 && c.have {
 		cnt := countsOf(c.snap)
 		right = r.txt(t.sub, fmt.Sprintf("%d services · %d containers", cnt.total, containerCount(c.snap)))
+		if c.snap.OneOffs > 0 {
+			right += r.txt(t.muted, fmt.Sprintf(" · %d one-off", c.snap.OneOffs))
+		}
 		if cnt.bad > 0 {
 			right += r.txt(t.muted, " · ") + r.txt(t.err, fmt.Sprintf("%d with a problem", cnt.bad))
 		}

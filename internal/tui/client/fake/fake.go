@@ -52,6 +52,13 @@ type Fake struct {
 	nextSub   int
 
 	calls []string
+
+	jobs      map[string][]string       // project → declared jobs
+	jobRuns   map[string]*client.JobRun // project/job
+	jobExit   map[string]int
+	jobOutput map[string][]string
+	runErr    map[client.OpKind]error
+	runLog    map[client.OpKind][]client.OpUpdate
 }
 
 // New returns an empty fake.
@@ -87,6 +94,11 @@ func (f *Fake) SetHere(ref *client.Ref) {
 	f.here = ref
 }
 
+// SetHereInvalid makes the working directory hold a compose file that cannot be loaded.
+func (f *Fake) SetHereInvalid(name, dir, problem string) {
+	f.SetHere(&client.Ref{Name: name, WorkingDir: dir, Problem: problem})
+}
+
 // SetInspection scripts the engine's answer for a service.
 func (f *Fake) SetInspection(project, service string, in client.Inspection) {
 	f.mu.Lock()
@@ -106,6 +118,16 @@ func (f *Fake) SetPingErr(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.PingErr = err
+}
+
+// FailRun makes every operation of that kind fail with err, after emitting updates.
+func (f *Fake) FailRun(kind client.OpKind, err error, updates ...client.OpUpdate) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.runErr == nil {
+		f.runErr, f.runLog = map[client.OpKind]error{}, map[client.OpKind][]client.OpUpdate{}
+	}
+	f.runErr[kind], f.runLog[kind] = err, updates
 }
 
 // Calls returns the CLI equivalents of the operations run so far.
@@ -194,6 +216,15 @@ func (f *Fake) Snapshot(_ context.Context, ref client.Ref) (client.Snapshot, err
 		return client.Snapshot{Ref: ref}, nil
 	}
 	snap.Taken = time.Now()
+	snap.Services = slices.Clone(snap.Services)
+	for _, name := range f.jobs[ref.Name] {
+		svc := client.Service{Name: name, Job: true, Schedule: "manual"}
+		if r := f.jobRuns[ref.Name+"/"+name]; r != nil {
+			cp := *r
+			svc.JobRun = &cp
+		}
+		snap.Services = append(snap.Services, svc)
+	}
 	return snap, nil
 }
 
@@ -258,7 +289,14 @@ func (f *Fake) Run(ctx context.Context, ref client.Ref, act client.Action, sink 
 	f.mu.Lock()
 	f.calls = append(f.calls, act.CLI(ref))
 	delay := f.OpDelay
+	failure, updates := f.runErr[act.Kind], f.runLog[act.Kind]
 	f.mu.Unlock()
+	for _, u := range updates {
+		sink(u)
+	}
+	if failure != nil {
+		return failure
+	}
 	targets := act.Services
 	if len(targets) == 0 {
 		targets = []string{"*"}
@@ -342,6 +380,46 @@ func (f *Fake) Inspect(_ context.Context, ref client.Ref, service string) (clien
 // Shell implements client.Client.
 func (f *Fake) Shell(ref client.Ref, service string) (*exec.Cmd, error) {
 	return exec.Command("true", ref.Name, service), nil
+}
+
+// AddJobs declares jobs (the `jobs:` section) of a project.
+func (f *Fake) AddJobs(project string, names ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.jobs == nil {
+		f.jobs, f.jobRuns, f.jobExit, f.jobOutput = map[string][]string{}, map[string]*client.JobRun{}, map[string]int{}, map[string][]string{}
+	}
+	f.jobs[project] = append(f.jobs[project], names...)
+}
+
+// SetJobResult scripts what a job prints and its exit code.
+func (f *Fake) SetJobResult(name string, exit int, output ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.jobExit[name], f.jobOutput[name] = exit, output
+}
+
+// RunJob implements client.Client.
+func (f *Fake) RunJob(ctx context.Context, ref client.Ref, name string, sink func(client.LogLine)) (int, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, client.Action{Kind: client.OpRun, Services: []string{name}}.CLI(ref))
+	f.jobRuns[ref.Name+"/"+name] = &client.JobRun{Running: true, Started: Clock}
+	out, exit, delay := f.jobOutput[name], f.jobExit[name], f.OpDelay
+	f.mu.Unlock()
+	for _, l := range out {
+		sink(client.LogLine{Time: Clock, Service: name, Replica: name, Text: l})
+	}
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return 130, nil
+		}
+	}
+	f.mu.Lock()
+	f.jobRuns[ref.Name+"/"+name] = &client.JobRun{ExitCode: exit, Started: Clock, Ended: Clock.Add(3 * time.Second)}
+	f.mu.Unlock()
+	return exit, nil
 }
 
 // Snapshots returns a copy of the current snapshot of a project.

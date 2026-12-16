@@ -34,6 +34,9 @@ type Ref struct {
 	Name        string
 	WorkingDir  string
 	ConfigFiles []string
+	// Problem is why the compose file of this project cannot be loaded
+	// (invalid or unparsable): the project is then known by name only.
+	Problem string
 }
 
 // HasModel reports whether the compose file(s) of the project are known.
@@ -71,6 +74,8 @@ const (
 	StateFailed
 	StatePaused
 	StateBuilding
+	// StateDone is a run-to-completion service or job that ended with exit code 0.
+	StateDone
 )
 
 func (s State) String() string {
@@ -95,6 +100,8 @@ func (s State) String() string {
 		return "paused"
 	case StateBuilding:
 		return "building"
+	case StateDone:
+		return "done"
 	}
 	return "unknown"
 }
@@ -147,14 +154,47 @@ type Service struct {
 	DependsOn   []Dependency
 	Watch       []WatchRule
 	Containers  []Container
+	// Orphan marks containers whose service is no longer in the compose file.
+	Orphan bool
+	// Disabled marks a service that a profile keeps out of the project; Profiles names them.
+	Disabled bool
+	Profiles []string
+	// Job marks a declared job (the `jobs:` section): it has no container until it runs.
+	Job      bool
+	Schedule string // "manual" or the cron expressions, for a job
+	JobRun   *JobRun
+	// OneShot marks a run-to-completion service: another service waits for it to complete.
+	OneShot bool
 	// Since is the oldest start of the current state, when known.
 	Since time.Time
 }
 
+// JobRun is the last run of a job started from the TUI.
+type JobRun struct {
+	Running  bool
+	ExitCode int
+	Started  time.Time
+	Ended    time.Time
+}
+
 // State folds the containers into one state for the strip.
 func (s Service) State() State {
+	if s.Job {
+		switch r := s.JobRun; {
+		case r == nil:
+			return StateNotCreated
+		case r.Running:
+			return StateBuilding
+		case r.ExitCode == 0:
+			return StateDone
+		}
+		return StateFailed
+	}
 	if len(s.Containers) == 0 {
 		return StateNotCreated
+	}
+	if s.OneShot && s.completed() {
+		return StateDone
 	}
 	worst := StateNotCreated
 	rank := func(st State) int {
@@ -193,6 +233,16 @@ func (s Service) State() State {
 	return worst
 }
 
+// completed reports containers that all exited with code 0.
+func (s Service) completed() bool {
+	for _, c := range s.Containers {
+		if c.State != StateExited || c.ExitCode != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // Ports returns the ports published by the service's containers.
 func (s Service) Ports() []Port {
 	var out []Port
@@ -214,7 +264,11 @@ type Snapshot struct {
 	Services []Service // alphabetical (G14: the model has no order), orphans included
 	Loaded   bool      // the model was loaded (false = label-only)
 	LoadErr  string    // why the model could not be loaded, when it could not
-	Taken    time.Time
+	// OneOffs counts the `docker compose run` containers (left out of Services).
+	OneOffs int
+	// ConfigModTime is the latest modification time of the compose files (zero when unknown).
+	ConfigModTime time.Time
+	Taken         time.Time
 }
 
 // Service returns the named service.
@@ -281,6 +335,7 @@ const (
 	OpKill     OpKind = "kill"
 	OpPull     OpKind = "pull"
 	OpWatch    OpKind = "watch"
+	OpRun      OpKind = "run" // run a job to completion
 )
 
 // Action is a request to run an operation.
@@ -365,6 +420,9 @@ type Client interface {
 	Watch(ctx context.Context, ref Ref, sink func(LogLine)) error
 	// Inspect reads the engine's view of the first container of the service.
 	Inspect(ctx context.Context, ref Ref, service string) (Inspection, error)
+	// RunJob runs a declared job to completion (`docker compose run --rm`),
+	// streaming its output, and returns its exit code.
+	RunJob(ctx context.Context, ref Ref, name string, sink func(LogLine)) (int, error)
 	// Shell returns the command that opens a shell in the service, for tea.ExecProcess.
 	Shell(ref Ref, service string) (*exec.Cmd, error)
 }
@@ -402,6 +460,8 @@ func (a Action) CLI(ref Ref) string {
 		return base + " rm -f" + svc
 	case OpWatch:
 		return base + " watch" + svc
+	case OpRun:
+		return base + " run --rm" + svc
 	case OpKill, OpPause, OpUnpause, OpRestart, OpStop, OpStart, OpPull:
 		return base + " " + string(a.Kind) + svc
 	}

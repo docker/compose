@@ -71,6 +71,7 @@ func runTUI(ctx context.Context, cmd *cobra.Command, dockerCli command.Cli, back
 		ResolveProject: func(ctx context.Context) (*types.Project, string, error) {
 			return opts.projectOrName(ctx, dockerCli)
 		},
+		Cwd:         cwd(),
 		ContextName: dockerCli.CurrentContext(),
 		Host:        dockerCli.DockerEndpoint().Host,
 	})
@@ -101,4 +102,9 @@ func tuiNoColor(cmd *cobra.Command) bool {
 	}
 	noAnsi, _ := composeCmd.Flags().GetBool("no-ansi")
 	return ansi == "never" || noAnsi
+}
+
+func cwd() string {
+	wd, _ := os.Getwd()
+	return wd
 }

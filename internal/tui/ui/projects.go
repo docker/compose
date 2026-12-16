@@ -83,6 +83,7 @@ func (p projectsState) rebuild(place bool) projectsState {
 			if len(s.Ref.ConfigFiles) == 0 {
 				row.sum.Ref = *p.here
 			}
+			row.sum.Ref.Problem = p.here.Problem
 		}
 		p.rows = append(p.rows, row)
 	}
@@ -360,6 +361,10 @@ func stateCell(r rend, row projRow) string {
 	t := r.t
 	s := row.sum
 	switch {
+	case s.Ref.Problem != "" && (row.absent || s.Running+s.Stopped == 0):
+		return r.bold(t.warn, t.ch("⚠", "!")+" invalid file")
+	case s.Ref.Problem != "":
+		return r.bold(t.warn, t.ch("⚠", "!")+" invalid file") + r.txt(t.muted, fmt.Sprintf(" %d up", s.Running))
 	case row.absent:
 		return r.txt(t.muted, t.glyph(client.StateNotCreated, 0)+" not created")
 	case s.Running > 0 && s.Stopped > 0:
@@ -418,6 +423,13 @@ func (m Model) projectPreview(r rend, width, height int) string {
 		body = append(body, r.txt(t.muted, " origin    ")+r.txt(t.accent, "the current directory"))
 	}
 	body = append(body, r.txt(t.muted, " folder    ")+r.txt(t.sub, shortPath(s.Ref.WorkingDir, m.opts.Home)))
+	if s.Ref.Problem != "" {
+		body = append(body, "", r.bold(t.warn, " the compose file cannot be loaded:"))
+		for _, l := range wrapText(firstLine(s.Ref.Problem), width-6) {
+			body = append(body, r.sp(2)+r.txt(t.err, l))
+		}
+		body = append(body, r.txt(t.muted, " enter opens the project by name (logs, stop, restart, down)"), r.txt(t.muted, " until it is fixed; the file is re-read every few seconds"))
+	}
 	for i, f := range s.Ref.ConfigFiles {
 		lbl := "           "
 		if i == 0 {

@@ -17,10 +17,14 @@
 package sdk
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/moby/moby/api/types/container"
 	"gotest.tools/v3/assert"
 
@@ -60,6 +64,7 @@ func TestStateOf(t *testing.T) {
 		{container.StateRunning, "", 0, client.StateRunning},
 		{container.StateExited, "", 0, client.StateExited},
 		{container.StateExited, "", 137, client.StateFailed},
+		{container.StateExited, "", 143, client.StateExited}, // SIGTERM: a clean stop
 		{container.StateRestarting, "", 0, client.StateRestarting},
 		{container.StatePaused, "", 0, client.StatePaused},
 	}
@@ -88,4 +93,68 @@ func TestLogStateIsSafeForConcurrentContainers(t *testing.T) {
 	// a re-armed stream resumes from the slowest container: nothing is lost
 	st.last["b-1"] = base
 	assert.Equal(t, st.resume(), base)
+}
+
+func TestRunJobStreamsOutputAndReportsTheExitCode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell stub")
+	}
+	dir := t.TempDir()
+	stub := "#!/bin/sh\necho \"args: $*\"\necho oops >&2\nexit 3\n"
+	assert.NilError(t, os.WriteFile(filepath.Join(dir, "docker"), []byte(stub), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	c := &Client{runs: map[string]*client.JobRun{}}
+	var lines []string
+	code, err := c.RunJob(t.Context(), client.Ref{Name: "shop", WorkingDir: dir, ConfigFiles: []string{"/x/compose.yaml"}}, "migrate", func(l client.LogLine) { lines = append(lines, l.Text) })
+	assert.NilError(t, err)
+	assert.Equal(t, code, 3)
+	assert.DeepEqual(t, lines, []string{"args: compose -f /x/compose.yaml -p shop run --rm -T migrate", "oops"})
+	run := c.runs["shop/migrate"]
+	assert.Assert(t, !run.Running && run.ExitCode == 3)
+	// the last run is what the snapshot reports for the job
+	svcs := c.jobServices("shop", &types.Project{Jobs: types.Jobs{"migrate": {}, "seed": {}}})
+	assert.Equal(t, len(svcs), 2)
+	assert.Equal(t, svcs[0].Name, "migrate")
+	assert.Equal(t, svcs[0].State(), client.StateFailed)
+	assert.Equal(t, svcs[1].State(), client.StateNotCreated)
+	assert.Equal(t, svcs[1].Schedule, "manual")
+}
+
+func TestMarkOneShots(t *testing.T) {
+	svcs := []client.Service{
+		{Name: "init"},
+		{Name: "api", DependsOn: []client.Dependency{{Service: "init", Condition: "service_completed_successfully"}, {Service: "db", Condition: "service_healthy"}}},
+		{Name: "db"},
+	}
+	markOneShots(svcs)
+	assert.Assert(t, svcs[0].OneShot && !svcs[1].OneShot && !svcs[2].OneShot)
+}
+
+func TestForceBuildDoesNotTouchTheCachedModel(t *testing.T) {
+	web := types.ServiceConfig{Name: "web"}
+	web.Build = &types.BuildConfig{Context: "."}
+	db := types.ServiceConfig{Name: "db"}
+	db.Image = "postgres"
+	model := &types.Project{Services: types.Services{"web": web, "db": db}}
+	forced := forceBuild(model)
+	assert.Equal(t, forced.Services["web"].PullPolicy, types.PullPolicyBuild)
+	assert.Equal(t, forced.Services["db"].PullPolicy, "")
+	assert.Equal(t, model.Services["web"].PullPolicy, "") // the shared model is unchanged
+}
+
+func TestRunJobSurvivesAnOverlongLine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell stub")
+	}
+	dir := t.TempDir()
+	stub := "#!/bin/sh\nhead -c 3000000 /dev/zero | tr '\\\\0' 'x'\necho\necho after\nexit 0\n"
+	assert.NilError(t, os.WriteFile(filepath.Join(dir, "docker"), []byte(stub), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	c := &Client{runs: map[string]*client.JobRun{}}
+	n, last := 0, ""
+	code, err := c.RunJob(t.Context(), client.Ref{Name: "p", WorkingDir: dir}, "j", func(l client.LogLine) { n++; last = l.Text })
+	assert.NilError(t, err)
+	assert.Equal(t, code, 0)
+	assert.Equal(t, last, "after")
+	assert.Assert(t, n >= 2)
 }

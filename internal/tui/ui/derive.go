@@ -61,10 +61,14 @@ func problemsOf(snap client.Snapshot) []problem {
 type counts struct{ total, ok, running, bad, starting, down int }
 
 func countsOf(snap client.Snapshot) counts {
-	c := counts{total: len(snap.Services)}
+	c := counts{}
 	for _, s := range snap.Services {
+		if s.Disabled {
+			continue // kept out by a profile: neither up nor down
+		}
+		c.total++
 		switch st := s.State(); {
-		case st == client.StateHealthy:
+		case st == client.StateHealthy || st == client.StateDone:
 			c.ok++
 		case st == client.StateRunning:
 			c.running++

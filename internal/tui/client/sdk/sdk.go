@@ -20,10 +20,14 @@
 package sdk
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -34,6 +38,7 @@ import (
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	mobyclient "github.com/moby/moby/client"
 
@@ -59,7 +64,9 @@ type Config struct {
 	// other command does (-f, -p, .env, COMPOSE_*): the adapter owns it.
 	ResolveProject func(ctx context.Context) (*types.Project, string, error)
 	ContextName    string
-	Host           string
+	// Cwd is the working directory, used to name a project whose file is broken.
+	Cwd  string
+	Host string
 }
 
 // Client is the SDK-backed client.Client.
@@ -69,6 +76,7 @@ type Client struct {
 
 	mu     sync.Mutex
 	models map[string]modelAt
+	runs   map[string]*client.JobRun // last run of each job started here, by project/job
 }
 
 // modelAt is a loaded project model and when it was loaded: the compose file
@@ -86,7 +94,7 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{cfg: cfg, read: svc, models: map[string]modelAt{}}, nil
+	return &Client{cfg: cfg, read: svc, models: map[string]modelAt{}, runs: map[string]*client.JobRun{}}, nil
 }
 
 var _ client.Client = (*Client)(nil)
@@ -171,7 +179,11 @@ func (c *Client) Resolve(ctx context.Context) (*client.Ref, error) {
 	}
 	project, name, err := c.cfg.ResolveProject(ctx)
 	if err != nil {
-		return nil, nil //nolint:nilerr // see above
+		if errdefs.IsNotFound(err) || c.cfg.Cwd == "" {
+			return nil, nil // no compose file here: the list is all there is to show
+		}
+		// a compose file is there but cannot be loaded: keep the project, with the reason
+		return &client.Ref{Name: projectNameOf(c.cfg.Cwd), WorkingDir: c.cfg.Cwd, Problem: err.Error()}, nil
 	}
 	if project != nil {
 		c.remember(project)
@@ -182,6 +194,28 @@ func (c *Client) Resolve(ctx context.Context) (*client.Ref, error) {
 		return &client.Ref{Name: name}, nil
 	}
 	return nil, nil
+}
+
+// latestModTime is the newest modification time among files (zero if none can be read).
+func latestModTime(files []string) time.Time {
+	var latest time.Time
+	for _, f := range files {
+		if fi, err := os.Stat(f); err == nil && fi.ModTime().After(latest) {
+			latest = fi.ModTime()
+		}
+	}
+	return latest
+}
+
+// projectNameOf is the name Compose gives a project from its directory.
+func projectNameOf(dir string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(filepath.Base(dir)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func (c *Client) remember(p *types.Project) {
@@ -225,7 +259,7 @@ func (c *Client) model(ctx context.Context, ref client.Ref, fresh bool) (*types.
 	})
 	if err != nil {
 		if cached.p != nil && !fresh {
-			return cached.p, nil // keep the last good model while the file is being edited
+			return cached.p, err // keep the last good model while the file is being edited, and say so
 		}
 		return nil, err
 	}
@@ -235,10 +269,19 @@ func (c *Client) model(ctx context.Context, ref client.Ref, fresh bool) (*types.
 
 // Snapshot implements client.Client.
 func (c *Client) Snapshot(ctx context.Context, ref client.Ref) (client.Snapshot, error) {
-	snap := client.Snapshot{Ref: ref, Taken: time.Now()}
+	if ref.Problem != "" && c.cfg.ResolveProject != nil && ref.WorkingDir == c.cfg.Cwd {
+		// the file was broken when the project was opened: it may have been fixed since
+		if project, _, err := c.cfg.ResolveProject(ctx); err == nil && project != nil {
+			c.remember(project)
+			ref = refOf(project)
+		}
+	}
+	snap := client.Snapshot{Ref: ref, Taken: time.Now(), ConfigModTime: latestModTime(ref.ConfigFiles)}
 	model, err := c.model(ctx, ref, false)
 	if err != nil {
 		snap.LoadErr = err.Error()
+	} else if ref.Problem != "" {
+		snap.LoadErr = ref.Problem
 	}
 	boxes, err := c.read.Ps(ctx, ref.Name, api.PsOptions{All: true})
 	if err != nil {
@@ -248,6 +291,7 @@ func (c *Client) Snapshot(ctx context.Context, ref client.Ref) (client.Snapshot,
 	byService := map[string][]client.Container{}
 	for _, b := range boxes {
 		if b.Labels[api.OneoffLabel] == "True" {
+			snap.OneOffs++
 			continue
 		}
 		byService[b.Service] = append(byService[b.Service], containerOf(b))
@@ -264,6 +308,9 @@ func (c *Client) Snapshot(ctx context.Context, ref client.Ref) (client.Snapshot,
 	sort.Strings(names)
 	for _, name := range names {
 		svc := client.Service{Name: name, Containers: byService[name]}
+		if model != nil && !slices.Contains(model.ServiceNames(), name) {
+			svc.Orphan = true // containers of a service that is no longer in the file
+		}
 		sort.Slice(svc.Containers, func(i, j int) bool { return svc.Containers[i].Number < svc.Containers[j].Number })
 		if model != nil {
 			if cfg, ok := model.Services[name]; ok {
@@ -272,7 +319,135 @@ func (c *Client) Snapshot(ctx context.Context, ref client.Ref) (client.Snapshot,
 		}
 		snap.Services = append(snap.Services, svc)
 	}
+	markOneShots(snap.Services)
+	if model != nil {
+		snap.Services = append(snap.Services, disabledServices(model)...)
+		snap.Services = append(snap.Services, c.jobServices(ref.Name, model)...)
+	}
 	return snap, nil
+}
+
+// disabledServices lists the services a profile keeps out of the model, so that
+// the TUI can show them (dim) instead of pretending they do not exist.
+func disabledServices(model *types.Project) []client.Service {
+	var names []string
+	for name := range model.DisabledServices {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]client.Service, 0, len(names))
+	for _, name := range names {
+		cfg := model.DisabledServices[name]
+		out = append(out, client.Service{Name: name, Image: cfg.Image, Built: cfg.Build != nil, Disabled: true, Profiles: slices.Clone(cfg.Profiles)})
+	}
+	return out
+}
+
+// jobServices lists the declared jobs (gap G20: Compose keeps no history of
+// their runs, the last run is the one started from this TUI).
+func (c *Client) jobServices(project string, model *types.Project) []client.Service {
+	jobs := model.AllJobs()
+	names := make([]string, 0, len(jobs))
+	for name := range jobs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]client.Service, 0, len(names))
+	for _, name := range names {
+		svc := client.Service{Name: name, Job: true, Schedule: scheduleOf(jobs[name]), Image: jobs[name].Image}
+		if r := c.runs[project+"/"+name]; r != nil {
+			cp := *r
+			svc.JobRun = &cp
+		}
+		out = append(out, svc)
+	}
+	return out
+}
+
+func scheduleOf(j types.JobConfig) string {
+	if j.Triggers == nil || len(j.Triggers.Schedule) == 0 {
+		return "manual"
+	}
+	var crons []string
+	for _, s := range j.Triggers.Schedule {
+		crons = append(crons, s.Cron)
+	}
+	return strings.Join(crons, ", ")
+}
+
+// composeArgs are the `docker compose` flags that select the project.
+func composeArgs(ref client.Ref) []string {
+	args := []string{"compose"}
+	for _, f := range ref.ConfigFiles {
+		args = append(args, "-f", f)
+	}
+	return append(args, "-p", ref.Name)
+}
+
+// RunJob implements client.Client with `docker compose run --rm -T <job>`:
+// the same entry point as the CLI (G21: materializing a job as a service is
+// not available to SDK callers).
+func (c *Client) RunJob(ctx context.Context, ref client.Ref, name string, sink func(client.LogLine)) (int, error) {
+	key := ref.Name + "/" + name
+	run := &client.JobRun{Running: true, Started: time.Now()}
+	c.mu.Lock()
+	c.runs[key] = run
+	c.mu.Unlock()
+	finish := func(code int) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.runs[key] = &client.JobRun{ExitCode: code, Started: run.Started, Ended: time.Now()}
+	}
+	cmd := exec.CommandContext(ctx, "docker", append(composeArgs(ref), "run", "--rm", "-T", name)...)
+	cmd.Dir = ref.WorkingDir
+	// on cancel ask compose to stop and remove the container (--rm) rather than kill the client
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = 10 * time.Second
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		finish(-1)
+		return -1, err
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		finish(-1)
+		return -1, err
+	}
+	rd := bufio.NewReaderSize(out, 64*1024)
+	for {
+		// ReadLine has no line limit problem: an over-long line comes in pieces
+		line, _, err := rd.ReadLine()
+		if err != nil {
+			break
+		}
+		sink(client.LogLine{Time: time.Now(), Service: name, Replica: name, Text: string(line)})
+	}
+	_, _ = io.Copy(io.Discard, out) // never leave the child blocked on a full pipe
+	waitErr := cmd.Wait()
+	code := cmd.ProcessState.ExitCode()
+	finish(code)
+	var exit *exec.ExitError
+	if waitErr != nil && !errors.As(waitErr, &exit) {
+		return code, waitErr
+	}
+	return code, nil
+}
+
+// markOneShots flags the services another one waits to complete (jobs of the stack).
+func markOneShots(svcs []client.Service) {
+	waited := map[string]bool{}
+	for _, s := range svcs {
+		for _, d := range s.DependsOn {
+			if d.Condition == "service_completed_successfully" {
+				waited[d.Service] = true
+			}
+		}
+	}
+	for i := range svcs {
+		svcs[i].OneShot = waited[svcs[i].Name]
+	}
 }
 
 func fillFromModel(svc *client.Service, cfg types.ServiceConfig) {
@@ -330,7 +505,8 @@ func stateOf(b api.ContainerSummary) client.State {
 	case container.StateCreated:
 		return client.StateStarting
 	case container.StateExited:
-		if b.ExitCode != 0 {
+		// 143 is a clean SIGTERM stop (`compose stop`, `down`): not a failure
+		if b.ExitCode != 0 && b.ExitCode != 143 {
 			return client.StateFailed
 		}
 		return client.StateExited
@@ -517,6 +693,9 @@ func (c *Client) Run(ctx context.Context, ref client.Ref, act client.Action, sin
 		if project, err = c.model(ctx, ref, true); err != nil {
 			return err
 		}
+		if ref.Problem != "" {
+			return fmt.Errorf("the compose file is invalid, fix it first: %s", firstLine(ref.Problem))
+		}
 		if project == nil {
 			return errors.New("compose file not found — label-only mode: open the project's compose file to " + string(act.Kind))
 		}
@@ -526,16 +705,57 @@ func (c *Client) Run(ctx context.Context, ref client.Ref, act client.Action, sin
 			}
 		}
 	}
-	return dispatch(ctx, svc, ref, project, act)
+	return dispatch(ctx, svc, ref, project, act, sink)
 }
 
-func dispatch(ctx context.Context, svc api.Compose, ref client.Ref, project *types.Project, act client.Action) error {
+// lineWriter turns what the builder prints into operation updates.
+type lineWriter struct {
+	mu   sync.Mutex // the builder may write from several goroutines
+	sink func(client.OpUpdate)
+	buf  []byte
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			break
+		}
+		if line := strings.TrimSpace(string(w.buf[:i])); line != "" {
+			w.sink(client.OpUpdate{Resource: "build", Text: line, Status: "working"})
+		}
+		w.buf = w.buf[i+1:]
+	}
+	return len(p), nil
+}
+
+// forceBuild makes the services that have a build section build again
+// (what `up --build` does: gap G8, a pull policy set on the model).
+func forceBuild(project *types.Project) *types.Project {
+	// copy the service map: the model is cached and shared with the next operation
+	cp := *project
+	cp.Services = maps.Clone(project.Services)
+	for name, s := range cp.Services {
+		if s.Build != nil {
+			s.PullPolicy = types.PullPolicyBuild
+			cp.Services[name] = s
+		}
+	}
+	return &cp
+}
+
+func dispatch(ctx context.Context, svc api.Compose, ref client.Ref, project *types.Project, act client.Action, sink func(client.OpUpdate)) error {
 	switch act.Kind {
 	case client.OpUp, client.OpBuild, client.OpRecreate:
-		create := api.CreateOptions{Services: act.Services, Recreate: api.RecreateDiverged, RecreateDependencies: api.RecreateDiverged, Inherit: true, RemoveOrphans: false}
+		create := api.CreateOptions{Services: act.Services, Recreate: api.RecreateDiverged, RecreateDependencies: api.RecreateDiverged, Inherit: true}
+		// like `docker compose up`: images that are missing are built (deps included)
+		create.Build = &api.BuildOptions{Services: project.ServiceNames(), Deps: true, Progress: "plain", Out: &lineWriter{sink: sink}}
 		switch act.Kind {
 		case client.OpBuild:
-			create.Build = &api.BuildOptions{Services: act.Services, Deps: true, Progress: "plain", Out: io.Discard}
+			project = forceBuild(project)
 		case client.OpRecreate:
 			create.Recreate = api.RecreateForce
 		}
@@ -591,7 +811,7 @@ func (c *Client) Watch(ctx context.Context, ref client.Ref, sink func(client.Log
 	}
 	snap, err := c.Snapshot(ctx, ref)
 	if err == nil && !snap.HasContainers() {
-		if err := dispatch(ctx, svc, ref, project, client.Action{Kind: client.OpUp}); err != nil {
+		if err := dispatch(ctx, svc, ref, project, client.Action{Kind: client.OpUp}, func(client.OpUpdate) {}); err != nil {
 			return err
 		}
 	}
@@ -656,12 +876,15 @@ func inspectionOf(r container.InspectResponse) client.Inspection {
 // Shell implements client.Client with a `docker compose exec` subprocess,
 // run through tea.ExecProcess (the terminal is handed over).
 func (c *Client) Shell(ref client.Ref, service string) (*exec.Cmd, error) {
-	args := []string{"compose"}
-	for _, f := range ref.ConfigFiles {
-		args = append(args, "-f", f)
-	}
-	args = append(args, "-p", ref.Name, "exec", service, "sh")
+	args := append(composeArgs(ref), "exec", service, "sh")
 	cmd := exec.Command("docker", args...)
 	cmd.Dir = ref.WorkingDir
 	return cmd, nil
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
 }
