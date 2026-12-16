@@ -31,6 +31,7 @@ import (
 type rend struct {
 	t    Theme
 	fill color.Color
+	reg  *hitReg // what is clickable in this frame (nil: nothing is marked)
 }
 
 func (r rend) with(fill color.Color) rend { r.fill = fill; return r }
@@ -155,9 +156,9 @@ type keyHint struct {
 
 func (r rend) hint(h keyHint, caps bool) string {
 	if caps {
-		return r.keycap(h.key) + r.txt(r.t.sub, " "+h.label)
+		return r.hitKey(h.key, r.keycap(h.key)+r.txt(r.t.sub, " "+h.label))
 	}
-	return r.bold(r.t.accent, h.key) + r.txt(r.t.sub, " "+h.label)
+	return r.hitKey(h.key, r.bold(r.t.accent, h.key)+r.txt(r.t.sub, " "+h.label))
 }
 
 // footer lays the hints out on one line, dropping the lowest priorities

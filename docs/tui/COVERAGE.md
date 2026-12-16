@@ -60,7 +60,7 @@ How a command runs (the "Where" column):
 | | `--detach-keys` | covered | form field | `docker compose attach --detach-keys DETACH-KEYS SERVICE` |  |
 | | `--index` | covered | form field | `docker compose attach --index 1 SERVICE` |  |
 | | `--no-stdin` | covered | form field | `docker compose attach --no-stdin SERVICE` |  |
-| | `--sig-proxy` | covered | form field | `docker compose attach --sig-proxy SERVICE` |  |
+| | `--sig-proxy` | covered | form field | `docker compose attach --sig-proxy=false SERVICE` |  |
 | **`bridge`** | | covered | subcommands below |  | Convert compose files into another model |
 | **`bridge convert`** | | covered | palette `ctrl+p`: bridge convert (form) | `docker compose bridge convert` | Convert compose files to Kubernetes manifests, Helm charts, or another model |
 | | `-o`, `--output` | covered | form field | `docker compose bridge convert --output OUTPUT` |  |
@@ -87,7 +87,7 @@ How a command runs (the "Where" column):
 | | `--progress` | hidden |  |  | hidden or deprecated in the CLI |
 | | `--provenance` | covered | form field | `docker compose build --provenance PROVENANCE` |  |
 | | `--pull` | covered | form field | `docker compose build --pull` |  |
-| | `--push` | covered | form field | `docker compose build --push` |  |
+| | `--push` | covered | form field | `docker compose build --push` | **red, asks first.** |
 | | `-q`, `--quiet` | covered | form field | `docker compose build -q` |  |
 | | `--sbom` | covered | form field | `docker compose build --sbom SBOM` |  |
 | | `--ssh` | covered | form field | `docker compose build --ssh SSH` |  |
@@ -97,7 +97,7 @@ How a command runs (the "Where" column):
 | | `-c`, `--change` | covered | form field | `docker compose commit --change KEY=VALUE SERVICE` |  |
 | | `--index` | covered | form field | `docker compose commit --index 1 SERVICE` |  |
 | | `-m`, `--message` | covered | form field | `docker compose commit --message MESSAGE SERVICE` |  |
-| | `-p`, `--pause` | covered | form field | `docker compose commit -p SERVICE` |  |
+| | `-p`, `--pause` | covered | form field | `docker compose commit --pause=false SERVICE` |  |
 | **`config`** | | covered | palette `ctrl+p`: config (viewer) | `docker compose config` | Parse, resolve and render compose file in canonical format |
 | | `--environment` | covered | form field | `docker compose config --environment` |  |
 | | `--format` | covered | form field | `docker compose config --format FORMAT` |  |
@@ -184,7 +184,7 @@ How a command runs (the "Where" column):
 | | `--filter` | covered | form field | `docker compose ps --filter FILTER` |  |
 | | `--format` | covered | form field | `docker compose ps --format FORMAT` |  |
 | | `--no-trunc` | covered | form field | `docker compose ps --no-trunc` |  |
-| | `--orphans` | covered | form field | `docker compose ps --orphans` |  |
+| | `--orphans` | covered | form field | `docker compose ps --orphans=false` |  |
 | | `-q`, `--quiet` | covered | form field | `docker compose ps -q` |  |
 | | `--services` | covered | form field | `docker compose ps --services` |  |
 | | `--status` | covered | form field | `docker compose ps --status KEY=VALUE` |  |
@@ -224,7 +224,7 @@ How a command runs (the "Where" column):
 | | `--entrypoint` | covered | form field | `docker compose run --entrypoint ENTRYPOINT SERVICE` |  |
 | | `-e`, `--env` | covered | form field | `docker compose run --env KEY=VALUE SERVICE` |  |
 | | `--env-from-file` | covered | form field | `docker compose run --env-from-file KEY=VALUE SERVICE` |  |
-| | `-i`, `--interactive` | covered | form field | `docker compose run -i SERVICE` |  |
+| | `-i`, `--interactive` | covered | form field | `docker compose run --interactive=false SERVICE` |  |
 | | `-l`, `--label` | covered | form field | `docker compose run --label KEY=VALUE SERVICE` |  |
 | | `--name` | covered | form field | `docker compose run --name NAME SERVICE` |  |
 | | `--no-deps` | covered | form field | `docker compose run --no-deps SERVICE` |  |
@@ -301,7 +301,7 @@ How a command runs (the "Where" column):
 | | `--down-project` | covered | form field | `docker compose wait --down-project` | makes the command write: **red, asks first.** |
 | **`watch`** | | covered | key `W` · palette `ctrl+p`: watch (form) | `docker compose watch` | Watch build context for service and rebuild/refresh containers when files are updated |
 | | `--no-up` | covered | form field | `docker compose watch --no-up` |  |
-| | `--prune` | covered | form field | `docker compose watch --prune` |  |
+| | `--prune` | covered | form field | `docker compose watch --prune=false` |  |
 | | `--quiet` | covered | form field | `docker compose watch --quiet` |  |
 
 <!-- generated:end -->
@@ -327,6 +327,10 @@ How a command runs (the "Where" column):
 * **partial**: `--progress` (applies to the commands run as the classic command, not to the keys), `stats --no-stream`
   (the viewer shows one snapshot; the live values are on the tiles and the Stats tab).
 * **export** needs `--output` (a tar archive on a terminal is of no use); `cp` to or from standard input (`-`) is not offered.
+* **Mouse** is not a CLI matter: it is an input device of the cockpit (USER_GUIDE.md, "Mouse"). Every click does what a key does; `COMPOSE_TUI_NO_MOUSE=1` leaves the mouse to the terminal.
+* **Guards.** A mutating form is refused under `--read-only` (the `watch` form included), and so are `exec`, `run`,
+  `attach` and the `e` key: they run any command in a container. Under `--dry-run` the `W` key
+  refuses (watch cannot be dry). The viewer has no keyboard for the child, so `rm` is run with `-f` (the TUI asked first).
 * **Interactive commands** (`exec`, `run`, `attach`, a foreground `up`) depend on the terminal being handed over:
   they work like the classic command, and are the one thing that cannot run under `--dry-run` (the CLI refuses).
 * **Compose-file order** (G14) is read from the files' `services:` keys; `include:` and `extends:` are not followed.

@@ -50,8 +50,14 @@ func (c *Client) argv(ref client.Ref, act client.Action) []string {
 
 func (c *Client) env() []string {
 	env := os.Environ()
-	if ctx := c.cfg.ContextName; ctx != "" && ctx != "default" && os.Getenv("DOCKER_HOST") == "" && os.Getenv("DOCKER_CONTEXT") == "" {
+	if os.Getenv("DOCKER_HOST") != "" || os.Getenv("DOCKER_CONTEXT") != "" {
+		return env
+	}
+	switch ctx := c.cfg.ContextName; {
+	case ctx != "" && ctx != "default":
 		env = append(env, "DOCKER_CONTEXT="+ctx)
+	case c.cfg.Host != "":
+		env = append(env, "DOCKER_HOST="+c.cfg.Host) // docker -H … compose tui
 	}
 	return env
 }

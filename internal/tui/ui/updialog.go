@@ -285,7 +285,7 @@ func (m Model) viewUp(r rend) string {
 		if set {
 			col = t.accent
 		}
-		return p.sp(1) + p.keycap(key) + p.sp(1) + p.txt(t.muted, padRight(name, 6)) + p.bold(col, "‹ "+val+" ›")
+		return p.hitKey(key, p.sp(1)+p.keycap(key)+p.sp(1)+p.txt(t.muted, padRight(name, 6))+p.bold(col, "‹ "+val+" ›"))
 	}
 	body = append(body, mode("b", "build", buildModeLabel(d.build), d.build != client.BuildDefault), mode("p", "pull", pullModeLabel(d.pull), d.pull != client.PullDefault), "")
 	act := d.action()
@@ -325,7 +325,7 @@ func (m Model) viewUp(r rend) string {
 		state := pr.txt(t.stateColor(it.st), t.glyph(it.st, m.spin)) + pr.sp(1)
 		what = ansi.Truncate(what, max(width-34, 8), t.ch("…", "~"))
 		cell := cur + pr.sp(1) + mark + pr.sp(1) + num + state + pr.bold(t.fg, padRight(it.name, 16)) + pr.txt(t.muted, what)
-		body = append(body, p.finishRow(cell, width-4, sel))
+		body = append(body, p.hit(hitAct{kind: hitCursor, n: i}, p.finishRow(cell, width-4, sel)))
 	}
 	if rest := len(vis) - first - maxRows; rest > 0 {
 		body = append(body, p.sp(3)+p.txt(t.muted, fmt.Sprintf("↓ %d more", rest)))
@@ -399,6 +399,22 @@ func (d upDialog) markDigit(s string) upDialog {
 	}
 	marks := cloneSet(d.marks)
 	if name := d.items[i].name; marks[name] {
+		delete(marks, name)
+	} else {
+		marks[name] = true
+	}
+	d.marks = marks
+	return d
+}
+
+// toggleAt marks or unmarks the n-th visible service.
+func (d upDialog) toggleAt(n int) upDialog {
+	vis := d.visible()
+	if n < 0 || n >= len(vis) {
+		return d
+	}
+	marks := cloneSet(d.marks)
+	if name := vis[n].name; marks[name] {
 		delete(marks, name)
 	} else {
 		marks[name] = true

@@ -349,3 +349,66 @@ func TestTabOnAKeyItemOpensTheFormOfItsCommand(t *testing.T) {
 	h.mustContain("--remove-orphans")
 	assert.Equal(t, h.m.ov.fm.path, "down")
 }
+
+func TestWatchFormIsRefusedInReadOnlyAndWatchKeyInDryRun(t *testing.T) {
+	h := newHarness(t, harnessOpts{w: 120, h: 40, dark: true, readOnly: true})
+	h.keysSeq("enter", "ctrl+p")
+	h.typeText("watch watch")
+	h.key("tab")
+	h.mustContain("read-only")
+	assert.Assert(t, h.m.ov.kind != ovForm)
+
+	d := newHarness(t, harnessOpts{w: 120, h: 40, dark: true})
+	d.keysSeq("enter", ",", "down", "down", "space", "enter", "W")
+	d.mustContain("watch cannot run under --dry-run")
+	assert.Assert(t, !d.m.ck.watchOn)
+}
+
+func TestRmFormForcesBecauseTheViewerCannotAnswerAPrompt(t *testing.T) {
+	h := newHarness(t, harnessOpts{w: 120, h: 40, dark: true})
+	h.keysSeq("enter", "ctrl+p")
+	h.typeText("rm removes")
+	h.key("tab")
+	h.mustContain("$ docker compose rm -f api")
+}
+
+func TestABooleanThatIsOnByDefaultCanBeSwitchedOff(t *testing.T) {
+	h := newHarness(t, harnessOpts{w: 120, h: 40, dark: true})
+	h.keysSeq("enter", "ctrl+p")
+	h.typeText("watch watch")
+	h.key("tab")
+	f := h.m.ov.fm
+	assert.Assert(t, f.field("prune").on, "--prune is on by default in the CLI: the form says so")
+	assert.Assert(t, !strings.Contains(f.action().CLI(f.ref), "prune"))
+	f.field("prune").on = false
+	assert.Assert(t, strings.Contains(f.action().CLI(f.ref), "--prune=false"), f.action().CLI(f.ref))
+}
+
+func TestACommandThatChangesTheProjectIsARunningOperationInTheViewer(t *testing.T) {
+	h := newHarness(t, harnessOpts{w: 120, h: 40, dark: true})
+	h.fake.BlockOutput()
+	h.keysSeq("enter", "ctrl+p")
+	h.typeText("stop services")
+	h.key("tab")
+	h.key("enter")
+	h.waitContain("running")
+	assert.Equal(t, h.m.runningOps(), 1)
+	h.key("ctrl+c") // asks before quitting
+	assert.Assert(t, h.m.ov.kind == ovQuit)
+	h.key("esc")
+}
+
+func TestTheDisplayedCommandNamesTheProjectAndItsDirectory(t *testing.T) {
+	ref := client.Ref{Name: "foo", WorkingDir: "/srv/shop", ConfigFiles: []string{"/srv/shop/sub/compose.yaml"}}
+	assert.Equal(t, client.Action{Command: "down"}.CLI(ref), "docker compose -p foo --project-directory /srv/shop down")
+	assert.DeepEqual(t, ref.ExecPrefix(), []string{"-f", "/srv/shop/sub/compose.yaml", "--project-directory", "/srv/shop", "-p", "foo"})
+	same := client.Ref{Name: "shop", WorkingDir: "/srv/shop", ConfigFiles: []string{"/srv/shop/compose.yaml"}}
+	assert.Equal(t, client.Action{Command: "down"}.CLI(same), "docker compose down")
+}
+
+func TestOutputIsMadeSafeToDraw(t *testing.T) {
+	assert.Equal(t, cleanLine("a\tb"), "a    b")
+	assert.Equal(t, cleanLine("10%\r50%\r100%"), "100%")
+	assert.Equal(t, cleanLine("done\r"), "done")
+	assert.Equal(t, cleanLine("\x1b[31mred\x1b[0m"), "red")
+}

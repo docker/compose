@@ -37,9 +37,23 @@ import (
 
 var update = flag.Bool("regen", false, "rewrite flags_gen.go and the generated block of docs/tui/COVERAGE.md")
 
+// cleanEnv removes the variables that change the defaults of the flags
+// (COMPOSE_PROGRESS, COMPOSE_ENV_FILES, DOCKER_HOST…): the tree must be the same on every machine.
+func cleanEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(k, "COMPOSE_") || strings.HasPrefix(k, "DOCKER_") {
+			t.Setenv(k, "") // registers the restore
+			assert.NilError(t, os.Unsetenv(k))
+		}
+	}
+}
+
 // liveTree dumps the cobra tree of `docker compose` the way docs/yaml does.
 func liveTree(t *testing.T) []client.CommandInfo {
 	t.Helper()
+	cleanEnv(t)
 	dockerCli, err := command.NewDockerCli()
 	assert.NilError(t, err)
 	root := compose.RootCommand(dockerCli, nil)
@@ -315,6 +329,7 @@ func TestEveryCoveredFlagRendersInTheCLI(t *testing.T) {
 // The command the matrix shows for each flag is one the real CLI accepts: it is
 // resolved and its flags parsed by the cobra tree itself.
 func TestEveryExampleIsAcceptedByTheRealParser(t *testing.T) {
+	cleanEnv(t)
 	dockerCli, err := command.NewDockerCli()
 	assert.NilError(t, err)
 	root := compose.RootCommand(dockerCli, nil)

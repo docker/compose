@@ -61,8 +61,9 @@ func TestRunRefusesANonTerminal(t *testing.T) {
 func TestCapabilities(t *testing.T) {
 	env := func(kv map[string]string) func(string) string { return func(k string) string { return kv[k] } }
 	assert.Equal(t, capabilities(env(nil)), termCaps{})
-	assert.Equal(t, capabilities(env(map[string]string{"TERM": "dumb"})), termCaps{ascii: true, noColor: true})
+	assert.Equal(t, capabilities(env(map[string]string{"TERM": "dumb"})), termCaps{ascii: true, noColor: true, noMouse: true})
 	assert.Equal(t, capabilities(env(map[string]string{"TERM": "linux"})), termCaps{ascii: true})
+	assert.Equal(t, capabilities(env(map[string]string{"COMPOSE_TUI_NO_MOUSE": "1"})), termCaps{noMouse: true})
 	assert.Equal(t, capabilities(env(map[string]string{"TERM": "xterm-256color", "COMPOSE_TUI_ASCII": "1"})), termCaps{ascii: true})
 	assert.Equal(t, capabilities(env(map[string]string{"COMPOSE_TUI_ASCII": "0"})), termCaps{})
 	assert.Equal(t, capabilities(env(map[string]string{"TERM": "xterm", "NO_COLOR": "1"})), termCaps{noColor: true})

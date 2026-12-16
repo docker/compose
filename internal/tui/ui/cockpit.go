@@ -616,7 +616,7 @@ func (m Model) runAction(act client.Action) (Model, tea.Cmd) {
 		return mm, cmd
 	}
 	if m.settings.DryRun && act.Kind != client.OpWatch && act.Kind != client.OpRun {
-		// the SDK would print its dry-run report on the terminal (G7/G29): run the classic command
+		// the SDK would print its dry-run report on the terminal (G7/G28): run the classic command
 		argv := act.Argv()
 		return m.openViewer(client.Action{Command: argv[0], Args: argv[1:]}, false)
 	}
@@ -919,10 +919,13 @@ func doneText(a activity, now time.Time) string {
 }
 
 func (m Model) runningOps() int {
-	if m.ck == nil {
-		return 0
-	}
 	n := 0
+	if m.ov.kind == ovViewer && m.ov.vw.running && m.ov.vw.mutating {
+		n++ // a command that changes the project, still running in the viewer
+	}
+	if m.ck == nil {
+		return n
+	}
 	for _, a := range m.ck.acts {
 		if a.running && a.kind != "watch" { // watch is a mode, not an operation to wait for
 			n++
@@ -976,6 +979,9 @@ func (m Model) toggleWatch() (Model, tea.Cmd) {
 	}
 	if why, ok := m.mutable(); !ok {
 		return m.toast(why, true)
+	}
+	if m.settings.DryRun {
+		return m.toast("watch cannot run under --dry-run: it syncs files and rebuilds for real (turn dry-run off in ,)", true)
 	}
 	if p := c.loadProblem(); p != "" && !c.snap.Loaded {
 		return m.toast("watch needs a valid compose file: "+firstLine(p), true)

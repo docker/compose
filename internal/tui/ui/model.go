@@ -57,6 +57,8 @@ type Options struct {
 	OpenURL func(url string) error
 	// Exec hands the terminal to a command; nil uses tea.ExecProcess (tests inject it).
 	Exec func(*exec.Cmd, tea.ExecCallback) tea.Cmd
+	// NoMouse leaves the mouse to the terminal (text selection, scrollback).
+	NoMouse bool
 }
 
 type screenID int
@@ -96,6 +98,8 @@ type Model struct {
 
 	sessID int
 
+	hits      *hitBox
+	click     lastClick
 	settings  client.Settings // the global flags of the `,` overlay
 	viewerSeq int
 }
@@ -117,7 +121,7 @@ func New(opts Options) Model {
 	if opts.LogCap == 0 {
 		opts.LogCap = logCap
 	}
-	m := Model{opts: opts, th: opts.Theme, now: opts.Clock(), env: opts.Client.Env(), engineOK: true, screen: scrProjects}
+	m := Model{opts: opts, hits: &hitBox{}, th: opts.Theme, now: opts.Clock(), env: opts.Client.Env(), engineOK: true, screen: scrProjects}
 	m.proj.loading = true
 	return m
 }
@@ -262,6 +266,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onHandoff(msg)
 	case tea.KeyPressMsg:
 		return m.onKey(msg)
+	case tea.MouseMsg:
+		return m.onMouse(msg)
 	}
 	if m.ck == nil {
 		switch s := msg.(type) {
@@ -386,10 +392,21 @@ func (m Model) View() tea.View {
 		return v
 	}
 	v.Content = m.render()
+	if !m.opts.NoMouse {
+		v.MouseMode = tea.MouseModeCellMotion
+	}
 	return v
 }
 
 func (m Model) render() string {
+	reg := &hitReg{}
+	frame := m.renderMarked(reg)
+	frame, rects := extractHits(frame, reg)
+	m.hits.set(rects)
+	return frame
+}
+
+func (m Model) renderMarked(reg *hitReg) string {
 	if m.width < minW || m.height < minH {
 		r := rend{t: m.th}
 		msg := r.bold(m.th.warn, "Terminal too small") + "\n" + r.txt(m.th.sub, sizeMsg(m.width, m.height))
@@ -401,16 +418,20 @@ func (m Model) render() string {
 	if dim && !th.NoColor {
 		th = th.dimmed()
 	}
+	under := reg
+	if dim {
+		under = nil // an overlay hides what is under it: only it is clickable
+	}
 	switch m.screen {
 	case scrProjects:
-		base = m.viewProjects(rend{t: th})
+		base = m.viewProjects(rend{t: th, reg: under})
 	case scrBrowser:
-		base = m.viewBrowser(rend{t: th})
+		base = m.viewBrowser(rend{t: th, reg: under})
 	case scrCockpit:
-		base = m.ck.view(m, rend{t: th})
+		base = m.ck.view(m, rend{t: th, reg: under})
 	}
 	if dim {
-		return splice(base, m.viewOverlay(rend{t: m.th}), m.width, m.height)
+		return splice(base, m.viewOverlay(rend{t: m.th, reg: reg}), m.width, m.height)
 	}
 	return base
 }

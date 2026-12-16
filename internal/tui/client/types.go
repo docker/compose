@@ -552,8 +552,11 @@ var defaultFileNames = map[string]bool{
 // not the ones compose finds by itself, then the global settings.
 func (r Ref) displayPrefix() []string {
 	var out []string
-	if r.Name != "" && !r.HasModel() {
+	if r.Name != "" && (!r.HasModel() || r.Name != defaultProjectName(r.WorkingDir)) {
 		out = append(out, "-p", r.Name)
+	}
+	if r.projectDirDiffers() {
+		out = append(out, "--project-directory", r.WorkingDir)
 	}
 	for _, f := range r.ConfigFiles {
 		if !defaultFileNames[filepath.Base(f)] {
@@ -566,6 +569,23 @@ func (r Ref) displayPrefix() []string {
 	return append(out, r.Settings.Args()...)
 }
 
+// projectDirDiffers: compose takes the project directory from the first file,
+// unless told otherwise, and the model must be the one the TUI shows.
+func (r Ref) projectDirDiffers() bool {
+	return r.WorkingDir != "" && len(r.ConfigFiles) > 0 && filepath.Clean(filepath.Dir(r.ConfigFiles[0])) != filepath.Clean(r.WorkingDir)
+}
+
+// defaultProjectName is the name compose derives from a directory.
+func defaultProjectName(dir string) string {
+	var b strings.Builder
+	for _, c := range strings.ToLower(filepath.Base(dir)) {
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-' {
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
+}
+
 // ExecPrefix is the prefix of the command the TUI really runs: always the
 // files and the project name, so that the command acts on this project
 // whatever the directory it is run from.
@@ -573,6 +593,9 @@ func (r Ref) ExecPrefix() []string {
 	var out []string
 	for _, f := range r.ConfigFiles {
 		out = append(out, "-f", f)
+	}
+	if r.projectDirDiffers() {
+		out = append(out, "--project-directory", r.WorkingDir)
 	}
 	if r.Name != "" {
 		out = append(out, "-p", r.Name)
@@ -589,7 +612,11 @@ func (a Action) Argv() []string {
 				out = append(out, flagWord(a.Command, f.Name))
 			}
 			for _, v := range f.Values {
-				out = append(out, "--"+f.Name, v)
+				if isBoolFlag(a.Command, f.Name) {
+					out = append(out, "--"+f.Name+"="+v) // --pause=false
+				} else {
+					out = append(out, "--"+f.Name, v)
+				}
 			}
 		}
 		out = append(out, a.Services...)
@@ -632,6 +659,17 @@ func (a Action) Argv() []string {
 		return append([]string{"run", "--rm"}, svc...)
 	}
 	return append([]string{string(a.Kind)}, svc...)
+}
+
+func isBoolFlag(path, name string) bool {
+	if info, ok := Command(path); ok {
+		for _, f := range info.Flags {
+			if f.Name == name {
+				return f.Type == "bool"
+			}
+		}
+	}
+	return false
 }
 
 // flagWord is a boolean flag as it is usually typed: -d, not --detach.

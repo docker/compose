@@ -88,6 +88,17 @@ Rules kept:
   `publish --with-env`, `wait --down-project`, push, kill) with the confirmation armed after 1 s,
   `--read-only` refuses every mutating form, a read-only command is always allowed.
 
+## Mouse
+
+What can be clicked is **marked in the rendered strings** with zero-width OSC 777 sequences (`rend.hit`,
+`ui/hit.go`); `render()` removes them and turns them into rectangles in screen coordinates (`extractHits`: it tracks the
+cell width of what precedes each mark, so boxes, side-by-side panes and a modal spliced over a screen need no
+position bookkeeping) before the frame goes out, so the terminal never sees them. The rectangles are kept in a
+`hitBox` that `Update` reads: Bubble Tea draws after every update, so a click always meets the frame the user saw.
+An open overlay hides the marks of the screen under it. A click is the key press it stands for (`press`), or a
+selection (`hitCursor`, `hitFocus`, `hitTab`, `hitCell`), so every guard of the keys applies. A stray click does not
+close a running mutating command or a form that has been edited. `Options.NoMouse` / `COMPOSE_TUI_NO_MOUSE`.
+
 ## Docker Desktop and the plain Engine
 
 Nothing branches on the context name. Differences that show: CPU% is relative to

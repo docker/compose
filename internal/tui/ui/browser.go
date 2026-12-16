@@ -27,6 +27,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/docker/compose/v5/internal/tui/client"
 )
@@ -424,7 +425,9 @@ func (m Model) viewBrowser(r rend) string {
 		body = append(body, r.txt(t.muted, "in ")+r.bold(t.fg, shortPath(m.br.dir, m.opts.Home)))
 	}
 	body = append(body, m.composeLine(r))
-	body = append(body, strings.Split(strings.TrimRight(fp.View(), "\n"), "\n")...)
+	for i, l := range strings.Split(strings.TrimRight(fp.View(), "\n"), "\n") {
+		body = append(body, r.hit(hitAct{kind: hitCursor, n: i}, r.pad(l, mainW-4))) // the whole row is clickable
+	}
 	panelH := pickerH + 4
 	main := r.box(r.bold(t.fg, "Folders"), r.txt(t.muted, "any folder on this machine"), body, mainW, panelH, t.accent)
 	col := main
@@ -449,7 +452,8 @@ func (m Model) composeLine(r rend) string {
 	case m.br.scanErr != "":
 		return r.txt(t.err, t.ch("✗", "x")+" "+m.br.scanErr)
 	case len(m.br.composes) > 0:
-		return r.txt(t.ok, t.ch("◆", "*")+" compose project here: ") + r.bold(t.fg, strings.Join(m.br.composes, " + ")) + r.txt(t.sub, "   press ") + r.keycap("o") + r.txt(t.sub, " to open it")
+		here := r.txt(t.ok, t.ch("◆", "*")+" compose project here: ") + r.bold(t.fg, strings.Join(m.br.composes, " + "))
+		return here + r.txt(t.sub, "   press ") + r.hitKey("o", r.keycap("o")) + r.txt(t.sub, " to open it")
 	}
 	return r.txt(t.muted, "no compose file in this folder — go into a folder, or "+"open a .yaml with enter")
 }
@@ -457,7 +461,7 @@ func (m Model) composeLine(r rend) string {
 func (m Model) placesPanel(r rend, width, height int) string {
 	t := r.t
 	row := func(k, label, path string) string {
-		return r.sp(1) + r.keycap(k) + r.sp(1) + r.txt(t.fg, padRight(label, 9)) + r.txt(t.muted, shortPath(path, m.opts.Home))
+		return r.hitKey(k, r.sp(1)+r.keycap(k)+r.sp(1)+r.txt(t.fg, padRight(label, 9))+r.txt(t.muted, shortPath(path, m.opts.Home)))
 	}
 	body := []string{
 		"",
@@ -472,7 +476,7 @@ func (m Model) placesPanel(r rend, width, height int) string {
 			if i >= 9 {
 				break
 			}
-			body = append(body, r.sp(1)+r.keycap(itoa(i+1))+r.sp(1)+r.txt(t.sub, shortPath(d, m.opts.Home)))
+			body = append(body, r.hitKey(itoa(i+1), r.sp(1)+r.keycap(itoa(i+1))+r.sp(1)+r.txt(t.sub, shortPath(d, m.opts.Home))))
 		}
 	}
 	return r.box(r.bold(t.fg, "Places"), r.txt(t.muted, "jump anywhere"), body, width, height, t.border)
@@ -487,4 +491,15 @@ func (m Model) browserTips(r rend, width, height int) string {
 		r.sp(1) + r.keycap("o") + r.txt(t.sub, " opens the compose file of the folder you are in (with its override file when present)."),
 	}
 	return r.box(r.bold(t.fg, "How it works"), "", body, width, height, t.border)
+}
+
+// cursorLine is the row of the folder list the cursor is on.
+func (m Model) cursorLine() int {
+	fp := themedPicker(m.br.fp, m.th)
+	for i, l := range strings.Split(strings.TrimRight(ansi.Strip(fp.View()), "\n"), "\n") {
+		if strings.HasPrefix(l, ">") {
+			return i
+		}
+	}
+	return 0
 }

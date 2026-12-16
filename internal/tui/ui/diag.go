@@ -287,7 +287,7 @@ func (c *cockpit) focusCard(m Model, r rend, width, height int) string {
 func (r rend) footerKeys(items [][2]string) string {
 	parts := make([]string, 0, len(items))
 	for _, it := range items {
-		parts = append(parts, r.bold(r.t.accent, it[0])+r.txt(r.t.sub, " "+it[1]))
+		parts = append(parts, r.hitKey(it[0], r.bold(r.t.accent, it[0])+r.txt(r.t.sub, " "+it[1])))
 	}
 	return r.sp(1) + strings.Join(parts, r.sp(2))
 }

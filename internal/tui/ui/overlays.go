@@ -414,6 +414,10 @@ func (m Model) keysConfirm(k tea.KeyPressMsg) (Model, tea.Cmd) {
 // ───────────────────────────── views ─────────────────────────────
 
 func (m Model) viewOverlay(r rend) string {
+	return r.hitLines(hitAct{kind: hitInside}, m.overlayBox(r))
+}
+
+func (m Model) overlayBox(r rend) string {
 	switch m.ov.kind {
 	case ovHelp:
 		return m.viewHelp(r)
@@ -469,7 +473,7 @@ func (m Model) viewPicker(r rend) string {
 			cur = pr.bold(t.accent, t.ch("▸", ">"))
 		}
 		cell := cur + mark + num + pr.txt(t.stateColor(it.st), t.glyph(it.st, m.spin)) + pr.sp(1) + pr.bold(t.fg, it.name)
-		cells = append(cells, p.finishRow(pr.pad(cell, colW), colW, sel))
+		cells = append(cells, p.hit(hitAct{kind: hitCursor, n: i}, p.finishRow(pr.pad(cell, colW), colW, sel)))
 	}
 	rows := (len(cells) + cols - 1) / cols
 	for i := 0; i < rows; i++ {
@@ -525,7 +529,7 @@ func (m Model) viewConfirm(r rend) string {
 				box, col = p.bold(t.err, "[x]"), t.err
 			}
 		}
-		return p.sp(1) + box + p.sp(1) + p.bold(t.accent, k) + p.sp(2) + p.txt(col, padRight(label, 18)) + p.txt(t.muted, detail)
+		return p.hitKey(k, p.sp(1)+box+p.sp(1)+p.bold(t.accent, k)+p.sp(2)+p.txt(col, padRight(label, 18))+p.txt(t.muted, detail))
 	}
 	body := []string{"", p.sp(1) + p.bold(t.fg, cf.title)}
 	for _, l := range cf.lines {
@@ -573,7 +577,7 @@ func (m Model) viewConfirm(r rend) string {
 		yesBtn = yesStyle.Render(yes)
 		noBtn = lipgloss.NewStyle().Background(t.keyBg).Foreground(t.fg).Bold(true).Render(" esc  Cancel ")
 	}
-	btns := noBtn + p.sp(3) + yesBtn
+	btns := p.hitKey("esc", noBtn) + p.sp(3) + p.hitKey("y", yesBtn)
 	body = append(body, p.sp(max((width-4-w(btns))/2, 1))+btns, "")
 	return p.box(p.bold(t.fg, string(cf.act.Kind))+p.txt(t.muted, " · confirm"), p.txt(t.muted, "esc cancels"), body, width, len(body)+2, bc)
 }

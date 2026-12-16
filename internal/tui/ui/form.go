@@ -62,7 +62,8 @@ type formField struct {
 }
 
 type formState struct {
-	settings bool // the global flags: enter applies them instead of running a command
+	opened   string // what the form showed when it opened: a click outside closes it only while it is unchanged
+	settings bool   // the global flags: enter applies them instead of running a command
 	path     string
 	info     client.CommandInfo
 	disp     client.CommandDisp
@@ -131,7 +132,7 @@ func newForm(path string, ref client.Ref, services []string, focus string) (form
 		fl := formField{name: fi.Name, positive: true, usage: fi.Usage, choice: -1, danger: fd.Danger, mutates: fd.Mutates, def: fi.Default, required: fd.Required}
 		switch {
 		case fi.Type == "bool":
-			fl.kind, fl.on = fkBool, set[fi.Name]
+			fl.kind, fl.on = fkBool, set[fi.Name] || fi.Default == "true"
 		case len(fi.Choices()) > 0:
 			fl.kind, fl.choices = fkChoice, fi.Choices()
 		case fi.Type == "int":
@@ -265,7 +266,13 @@ func (f formState) addPositional(a *client.Action, fl formField) {
 func (fl formField) flagValue() (client.FlagValue, bool) {
 	switch fl.kind {
 	case fkBool:
-		return client.FlagValue{Name: fl.name}, fl.on
+		switch def := fl.def == "true"; {
+		case fl.on && !def:
+			return client.FlagValue{Name: fl.name}, true
+		case !fl.on && def:
+			return client.FlagValue{Name: fl.name, Values: []string{"false"}}, true // switched off: --pause=false
+		}
+		return client.FlagValue{}, false
 	case fkChoice:
 		if fl.choice >= 0 {
 			return client.FlagValue{Name: fl.name, Values: []string{fl.choices[fl.choice]}}, true
@@ -373,6 +380,7 @@ func (m Model) openCommand(path string, asForm bool) (Model, tea.Cmd) {
 			return m.openViewer(all.action(), false)
 		}
 	}
+	f.opened = f.fingerprint()
 	m.ov = overlay{kind: ovForm, fm: f}
 	return m, nil
 }
@@ -390,6 +398,7 @@ func (m Model) openFormWith(path string, pre func(*formState)) (Model, tea.Cmd) 
 		}
 	}
 	pre(&form)
+	form.opened = form.fingerprint()
 	m.ov = overlay{kind: ovForm, fm: form}
 	return m, nil
 }
@@ -453,11 +462,13 @@ func (m Model) keysForm(k tea.KeyPressMsg) (Model, tea.Cmd) {
 	f := m.ov.fm
 	n := len(f.fields)
 	if n == 0 {
-		if k.String() == "esc" {
+		switch k.String() {
+		case "esc":
 			m.ov = overlay{}
-			return m, nil
+		case "enter":
+			return m.submitForm()
 		}
-		return m.submitForm()
+		return m, nil
 	}
 	fl := &f.fields[f.cursor]
 	f.err = ""
@@ -568,7 +579,7 @@ func (f formState) label(fl formField) string {
 	}
 }
 
-func (f formState) valueCell(r rend, m Model, fl formField, sel bool, room int) string {
+func (f formState) valueCell(r rend, m Model, idx int, fl formField, sel bool, room int) string {
 	t := r.t
 	cur := ""
 	if sel {
@@ -576,17 +587,19 @@ func (f formState) valueCell(r rend, m Model, fl formField, sel bool, room int) 
 	}
 	switch fl.kind {
 	case fkBool:
+		cell := r.txt(t.muted, "[ ]")
 		if fl.on {
-			return r.bold(t.accent, "[x]") + r.txt(t.sub, " on")
+			cell = r.bold(t.accent, "[x]") + r.txt(t.sub, " on")
 		}
-		return r.txt(t.muted, "[ ]")
+		return r.hit(hitAct{kind: hitCell, n: idx, n2: -1}, cell)
 	case fkChoice:
+		cell := r.bold(t.accent, "‹ "+fl.choices[max(fl.choice, 0)]+" ›")
 		if fl.choice < 0 {
-			return r.txt(t.muted, "‹ "+t.ch("unset", "unset")+" ›")
+			cell = r.txt(t.muted, "‹ unset ›")
 		}
-		return r.bold(t.accent, "‹ "+fl.choices[fl.choice]+" ›")
+		return r.hit(hitAct{kind: hitCell, n: idx, n2: -1}, cell)
 	case fkServices:
-		return f.servicesCell(r, fl, sel, room)
+		return f.servicesCell(r, idx, fl, sel, room)
 	}
 	if fl.text == "" && !sel {
 		def := ""
@@ -598,7 +611,7 @@ func (f formState) valueCell(r rend, m Model, fl formField, sel bool, room int) 
 	return r.txt(t.fg, ansi.Truncate(fl.text, room-1, t.ch("…", "~"))) + cur
 }
 
-func (f formState) servicesCell(r rend, fl formField, sel bool, room int) string {
+func (f formState) servicesCell(r rend, idx int, fl formField, sel bool, room int) string {
 	t := r.t
 	var parts []string
 	start := max(fl.sub-2, 0)
@@ -626,11 +639,14 @@ func (f formState) servicesCell(r rend, fl formField, sel bool, room int) string
 			parts = append(parts, r.txt(t.muted, "…"))
 			break
 		}
-		parts = append(parts, cell)
+		parts = append(parts, r.hit(hitAct{kind: hitCell, n: idx, n2: i + 1}, cell))
 		used += w(cell) + 2
 	}
 	return strings.Join(parts, r.sp(2))
 }
+
+// fingerprint is what the form would run: it changes when the user changes a field.
+func (f formState) fingerprint() string { return f.preview() }
 
 // preview is the command shown under the fields.
 func (f formState) preview() string {
@@ -692,9 +708,9 @@ func (m Model) viewForm(r rend) string {
 			col = t.err
 		}
 		room := inner - labelW - 4
-		val := f.valueCell(pr, m, fl, sel, room)
+		val := f.valueCell(pr, m, i, fl, sel, room)
 		row := cur + pr.sp(1) + pr.bold(col, padRight(name, labelW)) + val
-		body = append(body, p.finishRow(row, inner, sel))
+		body = append(body, p.hit(hitAct{kind: hitCell, n: i}, p.finishRow(row, inner, sel)))
 	}
 	for len(body) < min(rows, len(f.fields)) {
 		body = append(body, "")
@@ -741,4 +757,27 @@ func (m Model) viewForm(r rend) string {
 		more = p.txt(t.muted, more)
 	}
 	return p.box(title, more, body, width, min(height, len(body)+2), t.accent)
+}
+
+// clickForm handles a click in the form: a field is selected, a switch flips,
+// a choice moves on, a service is marked.
+func (m Model) clickForm(a hitAct) (tea.Model, tea.Cmd) {
+	f := m.ov.fm
+	if a.n >= len(f.fields) {
+		return m, nil
+	}
+	f.cursor = a.n
+	fl := &f.fields[a.n]
+	switch {
+	case a.n2 == -1 && fl.kind == fkBool:
+		fl.on = !fl.on
+	case a.n2 == -1 && fl.kind == fkChoice:
+		fl.choice = cycle(fl.choice, len(fl.choices), 1)
+	case a.n2 > 0 && fl.kind == fkServices:
+		fl.sub = a.n2 - 1
+		toggleService(fl, f.services)
+	}
+	_, _, rows, _ := m.formLayout(f)
+	m.ov.fm = f.scrolled(rows)
+	return m, nil
 }

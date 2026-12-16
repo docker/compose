@@ -139,8 +139,8 @@ func focused(d CommandDisp, flags map[string]FlagDisp) CommandDisp {
 	return d
 }
 
-func form(key string, mutating, confirm bool, pos []PosArg, flags map[string]FlagDisp) CommandDisp {
-	return CommandDisp{Exec: ExecForm, Mutating: mutating, Confirm: confirm, Key: key, Pos: pos, NeedsProject: true, Flags: flags, Focus: key != "" && key != "D" && key != "U" && key != "W"}
+func form(key string, confirm bool, pos []PosArg, flags map[string]FlagDisp) CommandDisp {
+	return CommandDisp{Exec: ExecForm, Mutating: true, Confirm: confirm, Key: key, Pos: pos, NeedsProject: true, Flags: flags, Focus: key != "" && key != "D" && key != "U" && key != "W"}
 }
 
 const statsWhy = "the viewer shows one snapshot (a stream redraws the whole terminal); the tiles and the Stats tab show the live values"
@@ -165,53 +165,53 @@ var Dispositions = map[string]CommandDisp{
 	"alpha viz":                     viewer(nil, true, nil),
 	"attach":                        {Exec: ExecHandoff, Mutating: true, Pos: svc1(), NeedsProject: true},
 	"bridge":                        {Exec: ExecGroup},
-	"bridge convert":                autoYes(form("", true, true, nil, nil)),
+	"bridge convert":                autoYes(form("", true, nil, nil)),
 	"bridge transformations":        {Exec: ExecGroup},
-	"bridge transformations create": form("", true, false, []PosArg{{Name: "PATH", Kind: PosPath, Required: true}}, nil),
+	"bridge transformations create": form("", false, []PosArg{{Name: "PATH", Kind: PosPath, Required: true}}, nil),
 	"bridge transformations list":   viewer(nil, false, nil),
-	"build":                         form("", true, false, svcs(), nil),
-	"commit":                        form("", true, false, []PosArg{{Name: "SERVICE", Kind: PosService, Required: true}, {Name: "REPOSITORY[:TAG]"}}, nil),
+	"build":                         form("", false, svcs(), map[string]FlagDisp{"push": {Danger: true}}),
+	"commit":                        form("", false, []PosArg{{Name: "SERVICE", Kind: PosService, Required: true}, {Name: "REPOSITORY[:TAG]"}}, nil),
 	"config":                        viewer(svcs(), true, map[string]FlagDisp{"output": {Mutates: true, Why: "writes a file"}}),
-	"cp":                            form("", true, false, []PosArg{{Name: "SRC", Required: true}, {Name: "DEST", Required: true}}, nil),
-	"create":                        form("", true, false, svcs(), nil),
-	"down":                          form("D", true, true, svcs(), map[string]FlagDisp{"volumes": {Danger: true}, "rmi": {Danger: true}}),
+	"cp":                            form("", false, []PosArg{{Name: "SRC", Required: true}, {Name: "DEST", Required: true}}, nil),
+	"create":                        form("", false, svcs(), nil),
+	"down":                          form("D", true, svcs(), map[string]FlagDisp{"volumes": {Danger: true}, "rmi": {Danger: true}}),
 	"events":                        viewer(svcs(), true, nil),
 	"exec": {
 		Exec: ExecHandoff, Mutating: true, NeedsProject: true,
 		Pos:      []PosArg{{Name: "SERVICE", Kind: PosService, Required: true}, {Name: "COMMAND", Required: true, Default: "sh"}, {Name: "ARGS", Variadic: true}},
 		ViewerIf: []string{"detach", "no-tty"},
 	},
-	"export": form("", true, false, svc1(), map[string]FlagDisp{"output": {Required: true, Why: "a tar archive on standard output cannot be shown: the form requires --output"}}),
+	"export": form("", false, svc1(), map[string]FlagDisp{"output": {Required: true, Why: "a tar archive on standard output cannot be shown: the form requires --output"}}),
 	"images": viewer(svcs(), true, nil),
-	"kill":   form("ctrl+k", true, true, svcs(), nil),
+	"kill":   form("ctrl+k", true, svcs(), nil),
 	"logs":   focused(viewer(svcs(), true, nil), map[string]FlagDisp{"follow": {Where: "form; the cockpit's log canvas follows by default"}}),
 	"ls":     viewer(nil, false, nil),
-	"pause":  form("p", true, false, svcs(), nil),
+	"pause":  form("p", false, svcs(), nil),
 	"port":   viewer([]PosArg{{Name: "SERVICE", Kind: PosService, Required: true}, {Name: "PRIVATE_PORT", Required: true}}, true, nil),
 	"ps":     viewer(svcs(), true, map[string]FlagDisp{"quiet": {}}),
 	"publish": {
 		Exec: ExecForm, Mutating: true, Confirm: true, AutoYes: true, Pos: []PosArg{{Name: "REPOSITORY[:TAG]", Required: true}}, NeedsProject: true,
 		Flags: map[string]FlagDisp{"with-env": {Danger: true}},
 	},
-	"pull":    form("", true, false, svcs(), nil),
-	"push":    form("", true, true, svcs(), nil),
-	"restart": form("r", true, false, svcs(), nil),
-	"rm":      form("x", true, true, svcs(), map[string]FlagDisp{"volumes": {Danger: true}}),
+	"pull":    form("", false, svcs(), nil),
+	"push":    form("", true, svcs(), nil),
+	"restart": form("r", false, svcs(), nil),
+	"rm":      defaulted(form("x", true, svcs(), map[string]FlagDisp{"volumes": {Danger: true}}), FlagValue{Name: "force"}),
 	"run": {
 		Exec: ExecHandoff, Mutating: true, ViewerIf: []string{"detach", "no-tty"}, NeedsProject: true,
 		Pos:   []PosArg{{Name: "SERVICE", Kind: PosService, Required: true}, {Name: "COMMAND"}, {Name: "ARGS", Variadic: true}},
 		Flags: map[string]FlagDisp{"detach": {Where: "form; -d runs in the background and is shown as an activity, no hand-off"}},
 	},
-	"scale": form("", true, false, []PosArg{{Name: "SERVICE=REPLICAS", Required: true, Variadic: true}}, nil),
-	"start": form("S", true, false, svcs(), nil),
+	"scale": form("", false, []PosArg{{Name: "SERVICE=REPLICAS", Required: true, Variadic: true}}, nil),
+	"start": form("S", false, svcs(), nil),
 	"stats": defaulted(viewer(svcs(), true, map[string]FlagDisp{"no-stream": {Status: StatusPartial, Why: statsWhy}}), FlagValue{Name: "no-stream"}),
-	"stop":  form("s", true, false, svcs(), nil),
+	"stop":  form("s", false, svcs(), nil),
 	"top":   focused(viewer(svcs(), true, nil), nil),
 	"tui": {
 		Exec: ExecNA, Why: "this is the TUI; the classic commands are reached through the palette",
 		Flags: map[string]FlagDisp{"read-only": {Status: StatusLaunch, Why: "given when starting the TUI"}},
 	},
-	"unpause": form("p", true, false, svcs(), nil),
+	"unpause": form("p", false, svcs(), nil),
 	"up": {
 		Exec: ExecForm, Mutating: true, Key: "U", Pos: svcs(), NeedsProject: true,
 		Defaults:   []FlagValue{{Name: "detach"}},
@@ -225,8 +225,8 @@ var Dispositions = map[string]CommandDisp{
 	},
 	"version": viewer(nil, false, nil),
 	"volumes": viewer(svcs(), true, nil),
-	"wait":    form("", true, false, svcs(), map[string]FlagDisp{"down-project": {Danger: true, Mutates: true}}),
-	"watch":   form("W", false, false, svcs(), nil),
+	"wait":    form("", false, svcs(), map[string]FlagDisp{"down-project": {Danger: true, Mutates: true}}),
+	"watch":   form("W", false, svcs(), nil),
 }
 
 // ByPath returns the disposition of a command.
@@ -260,6 +260,9 @@ func FlagStatus(path string, f FlagInfo) (Status, string, string) {
 func SampleValue(f FlagInfo) []string {
 	switch f.Type {
 	case "bool":
+		if f.Default == "true" {
+			return []string{"false"} // the only way to change a flag that is on by default
+		}
 		return nil
 	case "int":
 		return []string{"1"}

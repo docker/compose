@@ -141,7 +141,7 @@ func (m Model) onViewerMsg(msg viewerMsg) (Model, tea.Cmd) {
 			}
 			continue
 		}
-		v.lines = append(v.lines, ansi.Strip(it.line))
+		v.lines = append(v.lines, cleanLine(it.line))
 	}
 	if over := len(v.lines) - viewerMaxLines; over > 0 {
 		v.lines, v.dropped = append([]string(nil), v.lines[over:]...), v.dropped+over
@@ -234,6 +234,10 @@ func (m Model) keysViewer(k tea.KeyPressMsg) (Model, tea.Cmd) {
 			v.run.cancel()
 		}
 		m.ov = overlay{}
+		if v.running { // closed before the end: the command was interrupted, the activity says so
+			v.running, v.ended, v.failed = false, m.opts.Clock(), "interrupted from the viewer"
+			m = m.afterViewerCommand(v)
+		}
 		return m, nil
 	case "up", "k":
 		set(cur - 1)
@@ -376,4 +380,18 @@ func (m Model) viewViewer(r rend) string {
 	body = append(body, "", r.lr(p.sp(1)+status+p.txt(t.muted, "  ·  "+pos)+find, "", inner), keys)
 	title := p.txt(t.faint, "$ ") + p.bold(t.fg, ansi.Truncate(v.cli, width-14, t.ch("…", "~")))
 	return p.box(title, p.txt(t.muted, "output"), body, width, height, t.accent)
+}
+
+// cleanLine makes a line of output safe to draw: no escape sequences, a
+// carriage return keeps what was written last (progress lines), tabs are spaces.
+func cleanLine(s string) string {
+	s = ansi.Strip(s)
+	if i := strings.LastIndex(s, "\r"); i >= 0 {
+		if rest := s[i+1:]; rest != "" {
+			s = rest
+		} else {
+			s = strings.TrimRight(s[:i], "\r")
+		}
+	}
+	return strings.ReplaceAll(s, "\t", "    ")
 }

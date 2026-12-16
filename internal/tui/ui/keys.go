@@ -82,17 +82,18 @@ func (m Model) quitCmd() tea.Cmd {
 func (m Model) keysOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch m.ov.kind {
 	case ovHelp:
+		m.ov.helpTop = min(m.ov.helpTop, m.helpMaxTop()) // the counter never runs past the end
 		switch k.String() {
 		case "esc", "?", "q", "enter":
 			m.ov = overlay{}
 		case "up", "k":
 			m.ov.helpTop = max(m.ov.helpTop-1, 0)
 		case "down", "j":
-			m.ov.helpTop++
+			m.ov.helpTop = min(m.ov.helpTop+1, m.helpMaxTop())
 		case "pgup":
 			m.ov.helpTop = max(m.ov.helpTop-10, 0)
 		case "pgdown":
-			m.ov.helpTop += 10
+			m.ov.helpTop = min(m.ov.helpTop+10, m.helpMaxTop())
 		}
 		return m, nil
 	case ovPicker:

@@ -117,6 +117,8 @@ func helpSections(screen screenID) []helpSection {
 		}},
 		{"Anywhere", []helpRow{
 			{"ctrl+p", "palette: every action and every docker compose command by name; enter runs, tab opens its flags"},
+			{"mouse", "click a tile, row, tab, keycap, button or checkbox · double click opens · wheel scrolls · shift+drag selects text"},
+			{"", "click outside or right click closes an overlay (not a running command or an edited form)"},
 			{",", "settings: profiles, env files, dry-run, parallel, progress — applied to everything"},
 			{"P", "back to the project list"},
 			{"?", "this help"},
@@ -136,6 +138,11 @@ func (m Model) helpLines(r rend) []string {
 		}
 	}
 	return out
+}
+
+// helpMaxTop is how far the help can scroll.
+func (m Model) helpMaxTop() int {
+	return max(len(m.helpLines(rend{t: m.th}))-(min(m.height-2, 40)-4), 0)
 }
 
 func (m Model) viewHelp(r rend) string {

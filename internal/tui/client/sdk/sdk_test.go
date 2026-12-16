@@ -108,7 +108,7 @@ func TestRunJobStreamsOutputAndReportsTheExitCode(t *testing.T) {
 	code, err := c.RunJob(t.Context(), client.Ref{Name: "shop", WorkingDir: dir, ConfigFiles: []string{"/x/compose.yaml"}}, "migrate", func(l client.LogLine) { lines = append(lines, l.Text) })
 	assert.NilError(t, err)
 	assert.Equal(t, code, 3)
-	assert.DeepEqual(t, lines, []string{"args: compose -f /x/compose.yaml -p shop run --rm -T migrate", "oops"})
+	assert.DeepEqual(t, lines, []string{"args: compose -f /x/compose.yaml --project-directory " + dir + " -p shop run --rm -T migrate", "oops"})
 	run := c.runs["shop/migrate"]
 	assert.Assert(t, !run.Running && run.ExitCode == 3)
 	// the last run is what the snapshot reports for the job

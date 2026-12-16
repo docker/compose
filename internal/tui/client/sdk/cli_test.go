@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,9 +40,15 @@ func TestCommandRunsThisBinaryInTheProjectWithItsSettingsAndContext(t *testing.T
 	assert.DeepEqual(t, cmd.Args, []string{"/opt/dc", "-f", "/srv/shop/compose.yaml", "-p", "shop", "--profile", "debug", "--dry-run", "stop", "--timeout", "5", "api"})
 	assert.Equal(t, cmd.Dir, "/srv/shop")
 	assert.Assert(t, slices.Contains(cmd.Env, "DOCKER_CONTEXT=desktop-linux"))
-	// the default context is not forced, and an explicit host wins
-	c.cfg.ContextName = "default"
-	assert.Assert(t, !slices.Contains(c.command(t.Context(), ref, client.Action{Command: "ps"}).Env, "DOCKER_CONTEXT=default"))
+	// the default context is not forced; the host the TUI talks to is passed on (docker -H … compose tui)
+	c.cfg.ContextName, c.cfg.Host = "default", "tcp://engine:2376"
+	env := c.command(t.Context(), ref, client.Action{Command: "ps"}).Env
+	assert.Assert(t, !slices.Contains(env, "DOCKER_CONTEXT=default"))
+	assert.Assert(t, slices.Contains(env, "DOCKER_HOST=tcp://engine:2376"))
+	// an explicit host of the environment wins
+	t.Setenv("DOCKER_HOST", "unix:///elsewhere.sock")
+	assert.Assert(t, !slices.Contains(c.command(t.Context(), ref, client.Action{Command: "ps"}).Env, "DOCKER_HOST=tcp://engine:2376"))
+	t.Setenv("DOCKER_HOST", "")
 	// plugin mode: docker compose
 	assert.DeepEqual(t, (&Client{}).self(), []string{"docker", "compose"})
 }
@@ -55,13 +62,25 @@ func TestOutputStreamsAndCancelInterrupts(t *testing.T) {
 	assert.NilError(t, os.WriteFile(stub, []byte("#!/bin/sh\ntrap 'echo interrupted; exit 130' INT\necho started\nwhile :; do sleep 0.1; done\n"), 0o755))
 	c := &Client{cfg: Config{Self: []string{stub}}}
 	ctx, cancel := context.WithCancel(t.Context())
+	var mu sync.Mutex
 	var lines []string
+	started := make(chan struct{})
 	done := make(chan int, 1)
 	go func() {
-		code, _ := c.Output(ctx, client.Ref{Name: "p", WorkingDir: dir}, client.Action{Command: "events"}, func(l client.LogLine) { lines = append(lines, l.Text) })
+		code, _ := c.Output(ctx, client.Ref{Name: "p", WorkingDir: dir}, client.Action{Command: "events"}, func(l client.LogLine) {
+			mu.Lock()
+			defer mu.Unlock()
+			if lines = append(lines, l.Text); len(lines) == 1 {
+				close(started)
+			}
+		})
 		done <- code
 	}()
-	time.Sleep(500 * time.Millisecond)
+	select {
+	case <-started: // the trap is installed before "started" is printed
+	case <-time.After(8 * time.Second):
+		t.Fatal("the command printed nothing")
+	}
 	cancel()
 	select {
 	case code := <-done:
@@ -69,5 +88,7 @@ func TestOutputStreamsAndCancelInterrupts(t *testing.T) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("cancel did not end the command")
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	assert.DeepEqual(t, lines, []string{"started", "interrupted"})
 }

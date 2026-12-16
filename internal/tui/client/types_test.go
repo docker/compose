@@ -23,7 +23,7 @@ import (
 )
 
 func TestActionCLI(t *testing.T) {
-	ref := Ref{Name: "shop", WorkingDir: "/x", ConfigFiles: []string{"/x/compose.yaml"}}
+	ref := Ref{Name: "shop", WorkingDir: "/x/shop", ConfigFiles: []string{"/x/shop/compose.yaml"}}
 	for _, tc := range []struct {
 		act  Action
 		want string

@@ -39,6 +39,28 @@ A failed pull (`pull access denied`, unknown manifest, unreachable registry) lea
 lines under the error: build it instead (`b`), `docker login`, or pull policy `never`.
 `--read-only` disables every key that changes the project, and the ones that run a command in a container (`e`, `exec`, `run`, `attach`).
 
+## Mouse
+
+The mouse is on by default and does only what a key already does; the keyboard stays complete.
+
+| Where | Click | Double click · other |
+|---|---|---|
+| service tile (cockpit) | focus it | open its details |
+| tab of the focus card | switch to it | |
+| a keycap or its label (footer, banner, dialogs, buttons) | press that key | |
+| project list row | select it | open it |
+| folder browser row, place, `o` | select / jump / open the compose file | go into the folder |
+| palette item | run it | |
+| `u`/`b` dialog: a service · the build or pull line | mark it · cycle it | |
+| confirmation: a checkbox, Cancel, the red button | tick it, cancel, run (when armed) | |
+| form: a field · a switch · a choice · a service | select · flip · next value · mark | |
+| outside an overlay | close it | right click closes too |
+| the wheel | scrolls the logs, the viewer, the help; moves in lists and pickers | |
+
+**Selecting text** with the mouse needs the terminal: hold **Shift** while dragging (Option on macOS terminals, Fn in some;
+iTerm2: Option). `COMPOSE_TUI_NO_MOUSE=1` turns the mouse capture off for good (and `TERM=dumb` does).
+In the viewer `c` copies the whole output and `y` the command without selecting anything.
+
 ## Every command of `docker compose`
 
 `ctrl+p`, then the name of the command (`ps`, `top`, `config`, `stop`, `cp`, `exec`, `publish`, `bridge convert`…):

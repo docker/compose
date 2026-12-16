@@ -83,6 +83,7 @@ func (m Model) openSettings() Model {
 		{kind: fkInt, name: "parallel", positive: true, usage: "--parallel: max parallelism of the commands run as the classic command (-1 unlimited); the keys use 8", text: zeroEmpty(s.Parallel)},
 		{kind: fkChoice, name: "progress", positive: true, usage: "--progress: progress output of the classic commands", choices: progressModes, choice: slices.Index(progressModes, s.Progress)},
 	}
+	f.opened = f.fingerprint()
 	m.ov = overlay{kind: ovForm, fm: f}
 	return m
 }

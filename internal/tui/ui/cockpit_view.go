@@ -347,7 +347,7 @@ func (c *cockpit) strip(m Model, r rend, width int, lay layoutKind) string {
 			if i < extra {
 				ww++
 			}
-			chips = append(chips, c.chip(m, r, i, ww))
+			chips = append(chips, r.hitLines(hitAct{kind: hitFocus, n: i}, c.chip(m, r, i, ww)))
 			if i < n-1 {
 				chips = append(chips, strings.Repeat(" \n", 3)+" ")
 			}
@@ -381,7 +381,7 @@ func (c *cockpit) compactStrip(m Model, r rend, width int) string {
 				it = "[" + it + "]"
 			}
 		}
-		items[i], widths[i] = it, w(it)
+		items[i], widths[i] = r.hit(hitAct{kind: hitFocus, n: i}, it), w(it)
 	}
 	total := 0
 	for _, x := range widths {
@@ -595,11 +595,12 @@ func (c *cockpit) banner(m Model, r rend, width int, compact bool) string {
 	if p.blocker != "" {
 		left += b.txt(t.muted, "  ·  ") + b.txt(t.sub, "waits on ") + b.bold(t.fg, p.blocker) + b.txt(t.warn, " "+t.glyph(p.blockSt, 0)+" "+p.blockSt.String())
 	}
+	left = b.hitKey("!", left) // the whole message opens the diagnosis
 	if compact {
-		return b.lr(left, b.txt(t.muted, fmt.Sprintf("%d/%d ", c.prob+1, len(probs)))+b.bold(t.err, "!")+b.txt(t.sub, " why "), width)
+		return b.lr(left, b.txt(t.muted, fmt.Sprintf("%d/%d ", c.prob+1, len(probs)))+b.hitKey("!", b.bold(t.err, "!")+b.txt(t.sub, " why ")), width)
 	}
-	right := b.txt(t.muted, fmt.Sprintf("problem %d of %d   ", c.prob+1, len(probs))) + b.bold(t.err, "!") + b.txt(t.sub, " diagnose   ") +
-		b.bold(t.accent, "l") + b.txt(t.sub, " solo logs   ") + b.bold(t.accent, "r") + b.txt(t.sub, " restart  ")
+	right := b.txt(t.muted, fmt.Sprintf("problem %d of %d   ", c.prob+1, len(probs))) + b.hitKey("!", b.bold(t.err, "!")+b.txt(t.sub, " diagnose")) + b.sp(3) +
+		b.hitKey("l", b.bold(t.accent, "l")+b.txt(t.sub, " solo logs")) + b.sp(3) + b.hitKey("r", b.bold(t.accent, "r")+b.txt(t.sub, " restart")) + b.sp(2)
 	return b.lr(left, right, width)
 }
 

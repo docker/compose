@@ -352,7 +352,7 @@ func (m Model) projectRows(r rend, vis []projRow, width, height int) []string {
 		top = m.proj.cursor - (height - 2) + 1
 	}
 	for i := top; i < len(vis) && len(rows) < height; i++ {
-		rows = append(rows, m.projectRow(r, vis[i], i == m.proj.cursor, nameW, width))
+		rows = append(rows, r.hit(hitAct{kind: hitCursor, n: i}, m.projectRow(r, vis[i], i == m.proj.cursor, nameW, width)))
 	}
 	return rows
 }

@@ -19,6 +19,6 @@ api│   e               shell in the service                                 �
 que│   o               open the first published port in the browser         │   
 ─ a│   R               force-recreate (asks)                                │s ─
 14:│                                                                        │   
-14:│   esc  close   1–18 of 42 · ↑↓ scroll                                  │   
+14:│   esc  close   1–18 of 44 · ↑↓ scroll                                  │   
   r╰────────────────────────────────────────────────────────────────────────╯it 
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

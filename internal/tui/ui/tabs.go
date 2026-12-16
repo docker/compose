@@ -33,13 +33,14 @@ func (r rend) tabStrip(active int, width int) string {
 	t := r.t
 	var parts []string
 	for i, n := range tabNames {
+		act := hitAct{kind: hitTab, n: i}
 		switch {
 		case i != active:
-			parts = append(parts, r.txt(t.muted, " "+n+" "))
+			parts = append(parts, r.hit(act, r.txt(t.muted, " "+n+" ")))
 		case t.NoColor:
-			parts = append(parts, lipgloss.NewStyle().Reverse(true).Bold(true).Render(" "+n+" "))
+			parts = append(parts, r.hit(act, lipgloss.NewStyle().Reverse(true).Bold(true).Render(" "+n+" ")))
 		default:
-			parts = append(parts, lipgloss.NewStyle().Background(t.accent).Foreground(t.bg).Bold(true).Render(" "+n+" "))
+			parts = append(parts, r.hit(act, lipgloss.NewStyle().Background(t.accent).Foreground(t.bg).Bold(true).Render(" "+n+" ")))
 		}
 	}
 	return r.pad(r.sp(1)+strings.Join(parts, r.txt(t.faint, t.ch("│", "|"))), width)

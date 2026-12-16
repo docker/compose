@@ -361,7 +361,7 @@ func (m Model) viewPalette(r rend) string {
 		}
 		left := cur + pr.sp(1) + pr.txt(t.fg, it.label)
 		line := pr.lr(left, pr.txt(t.muted, it.hint), width-4)
-		body = append(body, p.finishRow(line, width-4, sel))
+		body = append(body, p.hit(hitAct{kind: hitCursor, n: i}, p.finishRow(line, width-4, sel)))
 	}
 	if len(vis) == 0 {
 		body = append(body, p.sp(2)+p.txt(t.muted, "nothing matches “"+pal.query+"”"))

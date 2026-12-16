@@ -41,7 +41,7 @@
 │                                                   │   t               timestamps                                                                 │                                                   │
 │                                                   │                                                                                              │logs  r restart  e shell  ] next tab               │
 ╰───────────────────────────────────────────────────│                                                                                              │───────────────────────────────────────────────────╯
-╭─ activity ────────────────────────────────────────│   esc  close   1–36 of 42 · ↑↓ scroll                                                        │──────────── ops and engine events · newest first ─╮
+╭─ activity ────────────────────────────────────────│   esc  close   1–36 of 44 · ↑↓ scroll                                                        │──────────── ops and engine events · newest first ─╮
 │ 14:05:41  ✔ start   queue        started 1 contain╰──────────────────────────────────────────────────────────────────────────────────────────────╯                                                   │
 │ 14:04:08  ✗ health  api          api unhealthy                                                                                                                                                       │
 │ 13:56:22  ✔ start   cache, db, … started 8 containers                                                                                                                                                │

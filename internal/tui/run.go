@@ -78,7 +78,7 @@ func Run(ctx context.Context, opts Options) error {
 	th.NoColor = th.NoColor || caps.noColor
 	home, _ := os.UserHomeDir()
 	wd, _ := os.Getwd()
-	model := ui.New(ui.Options{Context: ctx, Client: opts.Client, Theme: th, ReadOnly: opts.ReadOnly, Home: home, StartDir: wd})
+	model := ui.New(ui.Options{Context: ctx, Client: opts.Client, Theme: th, NoMouse: caps.noMouse, ReadOnly: opts.ReadOnly, Home: home, StartDir: wd})
 
 	// closing the terminal window ends the program like q does (the terminal is restored)
 	ctx, stop := signal.NotifyContext(ctx, hangup)
@@ -126,6 +126,7 @@ var hangup = syscall.SIGHUP
 type termCaps struct {
 	ascii   bool // no box-drawing, braille or symbols: plain ASCII
 	noColor bool
+	noMouse bool // leave the mouse to the terminal
 }
 
 // capabilities reads TERM and the opt-outs: TERM=dumb has no colour and no
@@ -141,6 +142,9 @@ func capabilities(getenv func(string) string) termCaps {
 	}
 	if v, err := strconv.ParseBool(getenv("COMPOSE_TUI_ASCII")); err == nil && v {
 		c.ascii = true
+	}
+	if v, err := strconv.ParseBool(getenv("COMPOSE_TUI_NO_MOUSE")); err == nil && v || getenv("TERM") == "dumb" {
+		c.noMouse = true
 	}
 	if getenv("NO_COLOR") != "" {
 		c.noColor = true
