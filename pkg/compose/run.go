@@ -31,6 +31,7 @@ import (
 	"github.com/moby/moby/api/types/events"
 	"github.com/moby/moby/client"
 	"github.com/moby/moby/client/pkg/stringid"
+	"github.com/sirupsen/logrus"
 
 	"github.com/docker/compose/v5/internal/envresolver"
 	"github.com/docker/compose/v5/pkg/api"
@@ -53,8 +54,29 @@ func (s *composeService) RunOneOffContainer(ctx context.Context, project *types.
 
 	sigc := make(chan os.Signal, 128)
 	signal.Notify(sigc)
-	go cmd.ForwardAllSignals(ctx, s.apiClient(), result.containerID, sigc)
 	defer signal.Stop(sigc)
+
+	// The command context is cancelled when the parent docker CLI terminates
+	// and closes the plugin socket. Signal forwarding and the attach/exit
+	// wait must outlive that, or the run aborts and leaves the container
+	// behind: keep them on a context only this function cancels, and let the
+	// guard turn the parent closing into a stop request for the container.
+	runCtx, cancelRun := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelRun()
+
+	guard := newRunStopGuard(s.apiClient(), result.containerID)
+	forwarded := make(chan os.Signal, 128)
+	go guard.filterSignals(runCtx, sigc, forwarded)
+	go func() {
+		select {
+		case <-ctx.Done():
+			if _, err := guard.onParentDeath(runCtx); err != nil {
+				logrus.Debugf("failed to stop container %s after parent termination: %v", result.containerID, err)
+			}
+		case <-runCtx.Done():
+		}
+	}()
+	go cmd.ForwardAllSignals(runCtx, s.apiClient(), result.containerID, forwarded)
 
 	// If the service has post_start hooks, set up a goroutine that waits for
 	// the container to start and then executes them. This is needed because
@@ -68,7 +90,7 @@ func (s *composeService) RunOneOffContainer(ctx context.Context, project *types.
 		}()
 	}
 
-	err = cmd.RunStart(ctx, s.dockerCli, &cmd.StartOptions{
+	err = cmd.RunStart(runCtx, s.dockerCli, &cmd.StartOptions{
 		OpenStdin:  !options.Detach && options.Interactive,
 		Attach:     !options.Detach,
 		Containers: []string{result.containerID},
