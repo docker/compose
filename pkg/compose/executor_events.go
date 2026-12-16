@@ -425,6 +425,8 @@ func progressName(op planning.Operation) string {
 		return "Network " + op.Name
 	case planning.OpCreateVolume, planning.OpRemoveVolume:
 		return "Volume " + op.Name
+	case planning.OpRemoveJob:
+		return "Job " + op.Name
 	}
 	if op.Container != nil {
 		return getContainerProgressName(*op.Container)
@@ -449,7 +451,7 @@ func emitStartEvent(node *planning.PlanNode, events api.EventProcessor) {
 		if !followsPreStop(node) {
 			events.On(progress.Stopping(name))
 		}
-	case planning.OpRemoveContainer, planning.OpRemoveNetwork, planning.OpRemoveVolume:
+	case planning.OpRemoveContainer, planning.OpRemoveNetwork, planning.OpRemoveVolume, planning.OpRemoveJob:
 		events.On(progress.Removing(name))
 	}
 }
@@ -473,7 +475,7 @@ func emitDoneEvent(node *planning.PlanNode, events api.EventProcessor) {
 		events.On(progress.New(name, api.Done, api.StatusStarted))
 	case planning.OpStopContainer:
 		events.On(progress.Stopped(name))
-	case planning.OpRemoveContainer, planning.OpRemoveNetwork, planning.OpRemoveVolume:
+	case planning.OpRemoveContainer, planning.OpRemoveNetwork, planning.OpRemoveVolume, planning.OpRemoveJob:
 		events.On(progress.Removed(name))
 	}
 }

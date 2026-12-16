@@ -32,6 +32,7 @@ import (
 	"github.com/moby/moby/client/pkg/stringid"
 	"github.com/sirupsen/logrus"
 
+	jobsv0 "github.com/docker/compose/v5/internal/jobsapi"
 	"github.com/docker/compose/v5/internal/planning"
 	"github.com/docker/compose/v5/internal/progress"
 	"github.com/docker/compose/v5/pkg/api"
@@ -91,6 +92,33 @@ func (exec *planExecutor) execRemoveNetworkKeepInUse(ctx context.Context, node *
 		kept("Resource is still in use")
 	case err != nil:
 		return fmt.Errorf("failed to remove network %s: %w", op.Name, err)
+	}
+	return nil
+}
+
+// execRemoveJob removes a job from the engine's jobs registry. Run history is
+// kept by default. A job that has gone since it was listed, or that the engine
+// reports still in use, is an outcome of the row and not a failure.
+func (exec *planExecutor) execRemoveJob(ctx context.Context, node *planning.PlanNode) error {
+	op := node.Operation
+	if exec.compose.dryRun {
+		return nil // see registerScheduledJobs
+	}
+	jc, err := exec.compose.jobsClient()
+	if err != nil {
+		return err
+	}
+	err = jobsv0.MapError(jc.Remove(ctx, &jobsv0.RemoveRequest{JobRef: op.ID}))
+	stillInUse, alreadyGone := classifyRemovalError(err)
+	switch {
+	case stillInUse:
+		outcome := progress.New(progressName(op), api.Warning, "Resource is still in use")
+		exec.pctx.set(node.ID, operationResult{Outcome: &outcome})
+	case alreadyGone:
+		outcome := progress.New(progressName(op), api.Done, "Warning: No resource found to remove")
+		exec.pctx.set(node.ID, operationResult{Outcome: &outcome})
+	case err != nil:
+		return err
 	}
 	return nil
 }

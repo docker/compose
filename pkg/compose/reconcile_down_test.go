@@ -459,6 +459,31 @@ func TestPlanDown_SelectedServicesStillRemoveTheNetworks(t *testing.T) {
 `)+"\n")
 }
 
+// The jobs the engine holds go once every container is gone, the retained hook
+// containers included, each on its own.
+func TestPlanDown_JobsGoOnceTheContainersAre(t *testing.T) {
+	project := &types.Project{Name: "myproject", Services: types.Services{"db": {Name: "db"}}}
+	observed := observedRunning("db")
+	observed.HookContainers = map[string][]observedContainer{"db": {hookRunner("db")}}
+	observed.Jobs = []observedJob{{Name: "backup", Ref: "myproject.backup"}, {Name: "sync", Ref: "myproject.sync"}}
+
+	plan, err := reconcile(t.Context(), project, observed, downScopeOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:db:1, StopContainer, down requested
+[1] -> #2 service:db:1, RemoveContainer, down requested
+[2] -> #3 hook:myproject-db-pre_start-0, RemoveContainer, retained pre_start hook container
+[2,3] -> #4 job:backup, RemoveJob, down requested
+[2,3] -> #5 job:sync, RemoveJob, down requested
+`)+"\n")
+	for _, node := range plan.Nodes[3:] {
+		op := node.Operation
+		assert.Assert(t, op.KeepInUse && op.Independent, "%s must tolerate a job gone and fail on its own", op.ResourceID)
+		assert.Equal(t, op.ID, "myproject."+op.Name)
+	}
+}
+
 // A resource the engine does not have is not planned: no network, no volume,
 // nothing to create or start.
 func TestPlanDown_PlansNothingButTheContainers(t *testing.T) {

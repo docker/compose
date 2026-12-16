@@ -71,6 +71,10 @@ const (
 	// OpRunPreStop runs the pre_stop hooks of a container Compose is about to
 	// stop. The stop depends on it.
 	OpRunPreStop OperationType = 44
+
+	// Job operations
+	// OpRemoveJob removes a job from the engine's jobs registry.
+	OpRemoveJob OperationType = 50
 )
 
 // PlanPhase situates a node in the plan lifecycle. The Create phase converges
@@ -128,6 +132,8 @@ func (o OperationType) String() string {
 		return "RunPostStart"
 	case OpCreateHookContainer:
 		return "CreateHookContainer"
+	case OpRemoveJob:
+		return "RemoveJob"
 	default:
 		return fmt.Sprintf("Unknown(%d)", int(o))
 	}
@@ -152,7 +158,10 @@ type Operation struct {
 	CreateNodeID int                  // for OpRenameContainer/start-phase ops: ID of the CreateContainer node whose result to target (0 with Container set: rename that existing container)
 	Condition    string               // for OpWaitCondition: depends_on condition to wait for (service_healthy, ...)
 	HookIndex    int                  // for OpCreateHookContainer: position of the hook in the service's hook list
-	ID           string               // for OpRemoveNetwork: the ID of the network, when the plan was built from the networks the engine holds (Name otherwise)
+	// ID identifies the resource to remove when the plan was built from what the
+	// engine holds: the ID of the network (OpRemoveNetwork, Name otherwise), the
+	// name a job is registered under (OpRemoveJob).
+	ID string
 	// RemoveVolumes asks OpRemoveContainer to also remove the container's
 	// anonymous volumes — what removing a hook-runner container has always done.
 	RemoveVolumes bool
@@ -174,8 +183,8 @@ type Operation struct {
 	IgnoreGone bool
 	// KeepInUse makes the removal of a resource that is still in use, or that
 	// the engine no longer has, an outcome and not a failure: the resource is
-	// left in place and the row says so (OpRemoveNetwork). It is what a
-	// teardown has always done with a network that containers outside the
+	// left in place and the row says so (OpRemoveNetwork, OpRemoveJob). It is
+	// what a teardown has always done with a network that containers outside the
 	// project still use.
 	KeepInUse bool
 	// Independent keeps the failure of this operation from cancelling the rest
