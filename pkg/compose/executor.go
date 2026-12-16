@@ -673,6 +673,9 @@ func (exec *planExecutor) executeNode(ctx context.Context, node *planning.PlanNo
 	case planning.OpCreateVolume:
 		return exec.execCreateVolume(ctx, op)
 	case planning.OpRemoveVolume:
+		if op.KeepInUse {
+			return exec.execRemoveVolumeOfProject(ctx, node)
+		}
 		return exec.execRemoveVolume(ctx, op)
 	case planning.OpCreateContainer:
 		return exec.execCreateContainer(ctx, node)

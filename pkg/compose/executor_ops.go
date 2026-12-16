@@ -117,7 +117,7 @@ func (exec *planExecutor) execRemoveImage(ctx context.Context, node *planning.Pl
 }
 
 // keepRemovalOutcome ends the row of a removal that found its resource in use,
-// or gone, on a warning and not on a failure, as removeResource does: it is the
+// or gone, on a warning and not on a failure, as a teardown always did: it is the
 // outcome of the removal and the resource is left as it is. Any other error is
 // the failure of the node.
 func (exec *planExecutor) keepRemovalOutcome(node *planning.PlanNode, err error) error {
@@ -189,6 +189,26 @@ func (exec *planExecutor) execCreateVolume(ctx context.Context, op planning.Oper
 func (exec *planExecutor) execRemoveVolume(ctx context.Context, op planning.Operation) error {
 	_, err := exec.compose.apiClient().VolumeRemove(ctx, op.Name, client.VolumeRemoveOptions{Force: true})
 	return err
+}
+
+// execRemoveVolumeOfProject removes a named volume of a project that is torn
+// down. A volume declared with an explicit name can belong to another project
+// sharing that name, or have been created outside Compose: up only reuses such a
+// volume (see ownedConfigHash), so down must not remove it either, and the row
+// says why. A volume still in use, or gone, is left as it is.
+func (exec *planExecutor) execRemoveVolumeOfProject(ctx context.Context, node *planning.PlanNode) error {
+	op := node.Operation
+	if op.Owner != exec.project.Name {
+		reason := fmt.Sprintf("Volume belongs to project %q", op.Owner)
+		if op.Owner == "" {
+			reason = "Volume was not created by Docker Compose"
+		}
+		outcome := progress.New(progressName(op), api.Warning, "Skipped", reason)
+		exec.pctx.set(node.ID, operationResult{Outcome: &outcome})
+		return nil
+	}
+	_, err := exec.compose.apiClient().VolumeRemove(ctx, op.Name, client.VolumeRemoveOptions{Force: true})
+	return exec.keepRemovalOutcome(node, err)
 }
 
 // --- Container operations ---

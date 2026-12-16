@@ -508,6 +508,31 @@ func TestPlanDown_ImagesGoOnceTheContainersAre(t *testing.T) {
 	}
 }
 
+// The named volumes down --volumes removes go once the containers are, each with
+// the project it belongs to for the removal to check.
+func TestPlanDown_VolumesGoOnceTheContainersAre(t *testing.T) {
+	project := &types.Project{Name: "myproject", Services: types.Services{"db": {Name: "db"}}}
+	observed := observedRunning("db")
+	observed.Volumes = map[string][]observedVolume{
+		"data":   {{Name: "myproject_data", ProjectName: "myproject"}},
+		"shared": {{Name: "shared", ProjectName: "other"}},
+	}
+
+	plan, err := reconcile(t.Context(), project, observed, downScopeOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:db:1, StopContainer, down requested
+[1] -> #2 service:db:1, RemoveContainer, down requested
+[2] -> #3 volume:data, RemoveVolume, down requested
+[2] -> #4 volume:shared, RemoveVolume, down requested
+`)+"\n")
+	assert.Equal(t, plan.Nodes[3].Operation.Owner, "other")
+	for _, node := range plan.Nodes[2:] {
+		assert.Assert(t, node.Operation.KeepInUse && node.Operation.Independent, node.Operation.ResourceID)
+	}
+}
+
 // A resource the engine does not have is not planned: no network, no volume,
 // nothing to create or start.
 func TestPlanDown_PlansNothingButTheContainers(t *testing.T) {
