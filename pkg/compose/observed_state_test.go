@@ -18,6 +18,7 @@ package compose
 
 import (
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/compose-spec/compose-go/v2/types"
@@ -676,10 +677,13 @@ func TestWarnUnmanagedVolumes(t *testing.T) {
 
 type capturingEvents struct {
 	progress.Noop
+	mu        sync.Mutex
 	resources []api.Resource
 }
 
 func (c *capturingEvents) On(events ...api.Resource) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.resources = append(c.resources, events...)
 }
 

@@ -51,7 +51,11 @@ type observedState struct {
 	// recorded here and the reconciler selects the right one and reports the
 	// others as orphans (see selectNetwork/selectVolume).
 	Networks map[string][]observedNetwork // compose network key → observed
-	Volumes  map[string][]observedVolume  // compose volume key → observed
+	// LinkNetworks are the relay link networks of the provider services of the
+	// project, which belong to no compose network key: only a teardown observes
+	// them.
+	LinkNetworks []observedNetwork
+	Volumes      map[string][]observedVolume // compose volume key → observed
 	// HookContainers are ephemeral lifecycle-hook runners (HookLabel set),
 	// per service: fresh runners prepared by a previous plan and not yet
 	// consumed, or leftovers of a run that failed before removing them.
@@ -292,23 +296,8 @@ func (s *composeService) collectObservedState(ctx context.Context, project *type
 // out of collectObservedState to keep cognitive complexity in check (and
 // gated behind scope.plansCreatePhase() there -- see its own comment).
 func (s *composeService) collectObservedNetworksAndVolumes(ctx context.Context, project *types.Project, state *observedState) error {
-	networkList, err := s.apiClient().NetworkList(ctx, client.NetworkListOptions{
-		Filters: naming.ProjectFilter(project.Name),
-	})
-	if err != nil {
+	if err := s.observeNetworks(ctx, project.Name, state); err != nil {
 		return err
-	}
-	for _, network := range networkList.Items {
-		key := network.Labels[api.NetworkLabel]
-		if key == "" {
-			continue
-		}
-		state.Networks[key] = append(state.Networks[key], observedNetwork{
-			ID:          network.ID,
-			Name:        network.Name,
-			ConfigHash:  network.Labels[api.ConfigHashLabel],
-			ProjectName: network.Labels[api.ProjectLabel],
-		})
 	}
 
 	volList, err := s.apiClient().VolumeList(ctx, client.VolumeListOptions{
@@ -335,6 +324,47 @@ func (s *composeService) collectObservedNetworksAndVolumes(ctx context.Context, 
 	}
 
 	return s.discoverUnmanagedVolumes(ctx, project, state)
+}
+
+// observeNetworks records in state.Networks the networks of the project that
+// carry a compose network key, as many as there are under one key.
+func (s *composeService) observeNetworks(ctx context.Context, projectName string, state *observedState) error {
+	networkList, err := s.apiClient().NetworkList(ctx, client.NetworkListOptions{
+		Filters: naming.ProjectFilter(projectName),
+	})
+	if err != nil {
+		return err
+	}
+	for _, network := range networkList.Items {
+		key := network.Labels[api.NetworkLabel]
+		if key == "" {
+			continue
+		}
+		state.Networks[key] = append(state.Networks[key], observedNetwork{
+			ID:          network.ID,
+			Name:        network.Name,
+			ConfigHash:  network.Labels[api.ConfigHashLabel],
+			ProjectName: network.Labels[api.ProjectLabel],
+		})
+	}
+	return nil
+}
+
+// observeLinkNetworks records in state.LinkNetworks the relay link networks of
+// the project.
+func (s *composeService) observeLinkNetworks(ctx context.Context, projectName string, state *observedState) error {
+	networks, err := s.relayService().LinkNetworks(ctx, projectName)
+	if err != nil {
+		return err
+	}
+	for _, network := range networks {
+		state.LinkNetworks = append(state.LinkNetworks, observedNetwork{
+			ID:          network.ID,
+			Name:        network.Name,
+			ProjectName: projectName,
+		})
+	}
+	return nil
 }
 
 // discoverUnmanagedNetworks augments the observed state with networks that match

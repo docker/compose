@@ -19,10 +19,8 @@ package compose
 import (
 	"context"
 
-	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
-	"golang.org/x/sync/semaphore"
 
 	relaymgr "github.com/docker/compose/v5/internal/relay" // not "relay": a test type of this package already goes by that name
 	"github.com/docker/compose/v5/pkg/api"
@@ -40,26 +38,6 @@ func (s *composeService) relayService() *relaymgr.Service {
 
 func isRelayContainer(ctr container.Summary) bool {
 	return relaymgr.IsContainer(ctr)
-}
-
-// ensureRelayLinkNetworksDown returns down ops removing every provider
-// service's relay link network, one op per network, each gated on the shared
-// limiter like its siblings.
-func (s *composeService) ensureRelayLinkNetworksDown(ctx context.Context, project *types.Project, limiter *semaphore.Weighted) []downOp {
-	relays := s.relayService()
-	networks, err := relays.LinkNetworks(ctx, project.Name)
-	if err != nil {
-		// surfaced by the op rather than aborting down: the rest of the
-		// project's cleanup is independent of this lookup
-		return []downOp{func() error { return err }}
-	}
-	ops := make([]downOp, 0, len(networks))
-	for _, n := range networks {
-		ops = append(ops, limitedDownOp(ctx, limiter, func() error {
-			return relays.RemoveLinkNetwork(ctx, n)
-		}))
-	}
-	return ops
 }
 
 // relayBackend is the engine of a composeService, as internal/relay sees it.

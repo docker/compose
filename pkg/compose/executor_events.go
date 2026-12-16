@@ -175,6 +175,12 @@ func (gs *groupState) triggersWorking(t planning.OperationType) bool {
 
 func (gt *groupTracker) onNodeDone(node *planning.PlanNode, events api.EventProcessor) {
 	if node.Group == "" {
+		if gt.exec != nil {
+			if outcome := gt.exec.pctx.get(node.ID).Outcome; outcome != nil {
+				events.On(*outcome)
+				return
+			}
+		}
 		emitDoneEvent(node, events)
 		return
 	}

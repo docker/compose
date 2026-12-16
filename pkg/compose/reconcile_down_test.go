@@ -385,7 +385,82 @@ func TestPlanDown_RetainedHookContainersAlone(t *testing.T) {
 `)+"\n")
 }
 
-// The plan of the teardown has no network, no volume, nothing to create or start.
+func liveNetwork(key, name string) []observedNetwork {
+	return []observedNetwork{{ID: key + "-id", Name: name, ProjectName: "myproject"}}
+}
+
+// The networks of the project are removed once every container is gone, the
+// hook containers included, in the order of their keys. Those the project does
+// not own (external), the ones the engine does not have, and the ones that go
+// by another name than the declared one are left alone. A relay link network
+// goes with them.
+func TestPlanDown_NetworksGoOnceTheContainersAre(t *testing.T) {
+	project := &types.Project{
+		Name: "myproject",
+		Networks: types.Networks{
+			"front":    {Name: "myproject_front"},
+			"back":     {Name: "myproject_back"},
+			"shared":   {Name: "shared", External: true},
+			"absent":   {Name: "myproject_absent"},
+			"renamed":  {Name: "myproject_renamed"},
+			"declared": {Name: "myproject_declared"},
+		},
+		Services: types.Services{"db": {Name: "db"}},
+	}
+	observed := observedRunning("db")
+	observed.HookContainers = map[string][]observedContainer{"db": {hookRunner("db")}}
+	observed.Networks = map[string][]observedNetwork{
+		"front":    liveNetwork("front", "myproject_front"),
+		"back":     liveNetwork("back", "myproject_back"),
+		"shared":   liveNetwork("shared", "shared"),
+		"renamed":  liveNetwork("renamed", "myproject_older"),
+		"declared": append(liveNetwork("declared", "myproject_other"), liveNetwork("declared-too", "myproject_declared")...),
+	}
+	observed.LinkNetworks = []observedNetwork{{ID: "link-id", Name: "myproject_db_relay"}}
+
+	plan, err := reconcile(t.Context(), project, observed, downScopeOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:db:1, StopContainer, down requested
+[1] -> #2 service:db:1, RemoveContainer, down requested
+[2] -> #3 hook:myproject-db-pre_start-0, RemoveContainer, retained pre_start hook container
+[2,3] -> #4 network:back, RemoveNetwork, down requested
+[2,3] -> #5 network:declared, RemoveNetwork, down requested
+[2,3] -> #6 network:front, RemoveNetwork, down requested
+[2,3] -> #7 network:myproject_db_relay, RemoveNetwork, down requested
+`)+"\n")
+	for _, node := range plan.Nodes[3:] {
+		op := node.Operation
+		assert.Assert(t, op.KeepInUse && op.Independent, "%s must keep a network in use and fail on its own", op.ResourceID)
+		assert.Assert(t, op.ID != "", op.ResourceID)
+	}
+}
+
+// A teardown limited to some services still removes the networks of the project:
+// the ones containers of other services use are kept, and said so, when the
+// removal runs.
+func TestPlanDown_SelectedServicesStillRemoveTheNetworks(t *testing.T) {
+	project := &types.Project{
+		Name:     "myproject",
+		Networks: types.Networks{"default": {Name: "myproject_default"}},
+		Services: types.Services{"db": {Name: "db"}, "cache": {Name: "cache"}},
+	}
+	observed := observedRunning("db", "cache")
+	observed.Networks = map[string][]observedNetwork{"default": liveNetwork("default", "myproject_default")}
+
+	plan, err := reconcile(t.Context(), project, observed, downScopeOptions("db"), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:db:1, StopContainer, down requested
+[1] -> #2 service:db:1, RemoveContainer, down requested
+[2] -> #3 network:default, RemoveNetwork, down requested
+`)+"\n")
+}
+
+// A resource the engine does not have is not planned: no network, no volume,
+// nothing to create or start.
 func TestPlanDown_PlansNothingButTheContainers(t *testing.T) {
 	project := &types.Project{
 		Name:     "myproject",
