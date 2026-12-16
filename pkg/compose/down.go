@@ -149,7 +149,7 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 	// What comes next (networks, jobs, images, volumes) is only done once they
 	// are all gone.
 	observed := downObservedState(project, containers, hookContainers)
-	listingErrs := s.observeResourcesToRemove(ctx, projectName, observed)
+	listingErrs := s.observeResourcesToRemove(ctx, project, observed, len(options.Services) == 0)
 	if hookErr != nil {
 		listingErrs = append(listingErrs, hookErr)
 	}
@@ -171,12 +171,6 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 	}
 
 	var ops []downOp
-	// unlike a network, which stays while a container still uses it, nothing
-	// keeps a job that a partial down must leave alone
-	if len(options.Services) == 0 {
-		ops = append(ops, s.ensureJobsDown(ctx, project)...)
-	}
-
 	if imageProject != nil {
 		ops = append(ops, s.ensureImagesDown(ctx, imageProject, options, limiter)...)
 	}
@@ -208,8 +202,14 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 // are gone. What cannot be listed is not removed, and its error is returned for
 // the end of the teardown: the resources of a project are removed independently of
 // one another.
-func (s *composeService) observeResourcesToRemove(ctx context.Context, projectName string, observed *observedState) []error {
+func (s *composeService) observeResourcesToRemove(ctx context.Context, project *types.Project, observed *observedState, jobs bool) []error {
+	projectName := project.Name
 	var errs []error
+	// unlike a network, which stays while a container still uses it, nothing
+	// keeps a job that a partial down must leave alone
+	if jobs {
+		s.observeJobs(ctx, project, observed)
+	}
 	if err := s.observeNetworks(ctx, projectName, observed); err != nil {
 		errs = append(errs, fmt.Errorf("failed to list networks: %w", err))
 	}

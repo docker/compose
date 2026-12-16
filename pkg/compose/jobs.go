@@ -862,41 +862,38 @@ func (s *composeService) streamJobLogs(ctx context.Context, containerID string, 
 	return err
 }
 
-// ensureJobsDown removes the project's jobs from the engine. Run history is
-// kept by default (RunsRemoval left empty); each removal tolerates the job
-// already being gone, matching removeResource's NotFound handling.
-func (s *composeService) ensureJobsDown(ctx context.Context, project *types.Project) []downOp {
-	// a manual job does not outlive its run, unless `run` was killed before it
-	// could remove it: every job goes, a missing one is tolerated
+// observeJobs records in state.Jobs the jobs of the project that a teardown
+// removes from the engine: every one of them, a missing one being tolerated, as
+// a manual job does not outlive its run, unless `run` was killed before it could
+// remove it. There is none when the engine has no jobs registry to remove them
+// from.
+func (s *composeService) observeJobs(ctx context.Context, project *types.Project, state *observedState) {
 	names := sortedJobNames(project.Jobs, nil)
 	if len(names) == 0 {
-		return nil
+		return
 	}
 	st, err := s.jobsAvailability(ctx, project.Name)
 	if errors.Is(err, errJobsExtensionNotReady) {
 		logrus.Warnf("jobs of project %q not removed: %v", project.Name, err)
 	}
 	if err != nil || st != jobsAvailable {
-		return nil
+		return
 	}
-
-	var ops []downOp
 	for _, name := range names {
-		ops = append(ops, func() error {
-			return s.removeResource("Job "+name, func() error {
-				if s.dryRun {
-					return nil // see registerScheduledJobs
-				}
-				jc, err := s.jobsClient()
-				if err != nil {
-					return err
-				}
-				err = jc.Remove(ctx, &jobsv0.RemoveRequest{JobRef: engineJobName(project, name)})
-				return jobsv0.MapError(err)
-			})
-		})
+		state.Jobs = append(state.Jobs, observedJob{Name: name, Ref: engineJobName(project, name)})
 	}
-	return ops
+}
+
+// removeJobs removes the given jobs of the project from the engine, as a
+// teardown of nothing else.
+func (s *composeService) removeJobs(ctx context.Context, project *types.Project, jobs types.Jobs) error {
+	state := &observedState{ProjectName: project.Name}
+	s.observeJobs(ctx, &types.Project{Name: project.Name, Jobs: jobs}, state)
+	plan, err := reconcile(ctx, &types.Project{Name: project.Name}, state, ReconcileOptions{Scope: ScopeDown}, s.prompt)
+	if err != nil {
+		return err
+	}
+	return s.newPlanExecutor(project, state).run(ctx, plan)
 }
 
 // actualJobs reconstructs a project's jobs from the engine's own registry,
@@ -992,10 +989,5 @@ func (s *composeService) handleOrphanJobs(ctx context.Context, project *types.Pr
 		}
 		return nil
 	}
-	// independent removals: one failing does not stop the others
-	var eg errgroup.Group
-	for _, op := range s.ensureJobsDown(ctx, &types.Project{Name: project.Name, Jobs: orphans}) {
-		eg.Go(op)
-	}
-	return eg.Wait()
+	return s.removeJobs(ctx, project, orphans)
 }

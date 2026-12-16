@@ -63,6 +63,15 @@ type observedState struct {
 	// observed runner and plans fresh ones (see planPreStartHookRunners), so
 	// the set always converges to the current service definition.
 	HookContainers map[string][]observedContainer // service name → hook containers
+	// Jobs are the jobs the engine's registry holds for the project, which only a
+	// teardown observes.
+	Jobs []observedJob
+}
+
+// observedJob is a job of the engine's jobs registry.
+type observedJob struct {
+	Name string // the name the project knows it by
+	Ref  string // the name the engine registered it under
 }
 
 // selectNetwork picks, among the live networks recorded for a compose key, the

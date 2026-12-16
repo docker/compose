@@ -653,6 +653,8 @@ func (exec *planExecutor) executeNode(ctx context.Context, node *planning.PlanNo
 			return exec.execRemoveNetworkKeepInUse(ctx, node)
 		}
 		return exec.execRemoveNetwork(ctx, op)
+	case planning.OpRemoveJob:
+		return exec.execRemoveJob(ctx, node)
 	case planning.OpDisconnectNetwork:
 		return exec.execDisconnectNetwork(ctx, op)
 	case planning.OpConnectNetwork:

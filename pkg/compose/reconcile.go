@@ -1804,7 +1804,7 @@ func (r *reconciler) planStopPhase() error {
 // of the targeted services and of the services depending on them are stopped
 // and removed, in reverse dependency order, then the orphans when they are asked
 // for, then the pre_start hook containers a failed hook left behind, then the
-// networks. Volumes, images and jobs are not part of the plan.
+// networks, then the jobs. Volumes and images are not part of the plan.
 func (r *reconciler) planDownPhase() error {
 	targets := r.options.Services
 	if len(targets) > 0 {
@@ -1822,6 +1822,7 @@ func (r *reconciler) planDownPhase() error {
 	}
 	r.planDownHookContainers()
 	r.planDownNetworks()
+	r.planDownJobs()
 	return nil
 }
 
@@ -2006,6 +2007,24 @@ func (r *reconciler) planDownNetworks() {
 	}
 	for _, link := range r.observed.LinkNetworks {
 		r.planRemoveNetwork("network:"+link.Name, link, gone)
+	}
+}
+
+// planDownJobs plans the removal of the jobs the engine holds for the project,
+// once every container is gone. A job that is gone already is tolerated, and
+// one failing does not stop the others. Run history is kept.
+func (r *reconciler) planDownJobs() {
+	gone := r.containersGone()
+	for _, job := range r.observed.Jobs {
+		r.plan.AddNode(planning.Operation{
+			Type:        planning.OpRemoveJob,
+			ResourceID:  "job:" + job.Name,
+			Cause:       "down requested",
+			Name:        job.Name,
+			ID:          job.Ref,
+			KeepInUse:   true,
+			Independent: true,
+		}, "", gone...)
 	}
 }
 
