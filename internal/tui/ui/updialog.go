@@ -16,6 +16,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -191,27 +192,7 @@ func (m Model) keysUp(k tea.KeyPressMsg) (Model, tea.Cmd) {
 	d := m.ov.up
 	s := k.String()
 	if d.filtering {
-		switch s {
-		case "esc":
-			d.filter, d.filtering = "", false
-		case "enter":
-			d.filtering = false
-		case "up", "ctrl+p":
-			d.cursor = max(d.cursor-1, 0)
-		case "down", "ctrl+n":
-			d.cursor = min(d.cursor+1, max(len(d.visible())-1, 0))
-		case "backspace":
-			if r := []rune(d.filter); len(r) > 0 {
-				d.filter = string(r[:len(r)-1])
-				d.cursor = 0
-			}
-		default:
-			if k.Text != "" {
-				d.filter += k.Text
-				d.cursor = 0
-			}
-		}
-		m.ov.up = d
+		m.ov.up = d.filterKey(k)
 		return m, nil
 	}
 	vis := d.visible()
@@ -243,6 +224,20 @@ func (m Model) keysUp(k tea.KeyPressMsg) (Model, tea.Cmd) {
 		d = d.cyclePull()
 	case "/":
 		d.filtering = true
+	case "f":
+		act := d.action()
+		return m.openFormWith("up", func(f *formState) {
+			for _, s := range act.Services {
+				if fl := f.fieldAt("SERVICE"); fl != nil && fl.marks != nil {
+					fl.marks[s] = true
+				}
+			}
+			f.setBool("build", act.BuildsAlways())
+			f.setBool("no-build", act.Build == client.BuildNever)
+			if fl := f.field("pull"); fl != nil && act.Pull != client.PullDefault {
+				fl.choice = slices.Index(fl.choices, string(act.Pull))
+			}
+		})
 	case "enter":
 		if !d.runnable() {
 			return m.toast("no service matches the filter: nothing to run", true)
@@ -250,17 +245,7 @@ func (m Model) keysUp(k tea.KeyPressMsg) (Model, tea.Cmd) {
 		m.ov = overlay{}
 		return m.runAction(d.action())
 	default:
-		if len(s) == 1 && s[0] >= '1' && s[0] <= '9' && d.filter == "" {
-			if i := int(s[0] - '1'); i < len(d.items) {
-				marks := cloneSet(d.marks)
-				if marks[d.items[i].name] {
-					delete(marks, d.items[i].name)
-				} else {
-					marks[d.items[i].name] = true
-				}
-				d.marks = marks
-			}
-		}
+		d = d.markDigit(s)
 	}
 	m.ov.up = d
 	return m, nil
@@ -374,6 +359,50 @@ func (m Model) viewUp(r rend) string {
 		}
 		body = append(body, lead+p.txt(t.fg, l))
 	}
-	body = append(body, "", p.footerKeys([][2]string{{"enter", "run"}, {"space", "mark"}, {"a", "all"}, {"n", "none"}, {"/", "find"}, {"esc", "cancel"}}))
+	body = append(body, "", p.footerKeys([][2]string{{"enter", "run"}, {"space", "mark"}, {"a", "all"}, {"n", "none"}, {"/", "find"}, {"f", "more flags"}, {"esc", "cancel"}}))
 	return p.box(p.bold(t.fg, d.title), p.txt(t.muted, "u up…  b build"), body, width, len(body)+2, t.accent)
+}
+
+// filterKey handles a key while the filter line is being typed.
+func (d upDialog) filterKey(k tea.KeyPressMsg) upDialog {
+	switch k.String() {
+	case "esc":
+		d.filter, d.filtering = "", false
+	case "enter":
+		d.filtering = false
+	case "up", "ctrl+p":
+		d.cursor = max(d.cursor-1, 0)
+	case "down", "ctrl+n":
+		d.cursor = min(d.cursor+1, max(len(d.visible())-1, 0))
+	case "backspace":
+		if r := []rune(d.filter); len(r) > 0 {
+			d.filter = string(r[:len(r)-1])
+			d.cursor = 0
+		}
+	default:
+		if k.Text != "" {
+			d.filter += k.Text
+			d.cursor = 0
+		}
+	}
+	return d
+}
+
+// markDigit marks the service shown with that number (not while a filter hides the numbers).
+func (d upDialog) markDigit(s string) upDialog {
+	if len(s) != 1 || s[0] < '1' || s[0] > '9' || d.filter != "" {
+		return d
+	}
+	i := int(s[0] - '1')
+	if i >= len(d.items) {
+		return d
+	}
+	marks := cloneSet(d.marks)
+	if name := d.items[i].name; marks[name] {
+		delete(marks, name)
+	} else {
+		marks[name] = true
+	}
+	d.marks = marks
+	return d
 }

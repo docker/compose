@@ -1,0 +1,79 @@
+# The "demo" stack of the production-ready pass: a project in trouble, on a real engine, offline
+# (busybox only). `sh setup.sh` brings it to the state of the prototype's live demo:
+# api unhealthy (waits on a queue that is starting), web ready to be rebuilt, CPU and memory moving.
+name: shop
+
+services:
+  db:
+    image: busybox
+    init: true
+    command:
+      - sh
+      - -c
+      - |
+        while :; do echo "LOG duration: 1.$$(date +%S) ms  statement: SELECT count(*) FROM jobs WHERE state = 1"; sleep 4; done
+    healthcheck: {test: ["CMD", "true"], interval: 5s}
+  cache:
+    image: busybox
+    init: true
+    command: sh -c 'while :; do echo "Background saving terminated with success"; sleep 7; done'
+    healthcheck: {test: ["CMD", "true"], interval: 5s}
+  mail:
+    image: busybox
+    init: true
+    command: sh -c 'while :; do echo "INF [smtp] message queued for lea@example.com (4.2 kB)"; sleep 9; done'
+  proxy:
+    image: busybox
+    init: true
+    command: sh -c 'while :; do echo "INF GET /api/products 200 14ms router=api@docker"; sleep 3; done'
+    ports: ["18080:80", "18443:443"]
+  queue:
+    image: busybox
+    init: true
+    environment:
+      QUEUE_DELAY: ${QUEUE_DELAY:-0}
+    # accepts connections only after QUEUE_DELAY seconds, and uses some CPU and memory
+    command:
+      - sh
+      - -c
+      - |
+        x=$$(head -c 118000000 /dev/zero | tr '\0' a)
+        ( while :; do :; done ) &
+        echo "info Starting RabbitMQ 4.1.2 on Erlang 27.3 - booting 14 plugins"
+        sleep $$QUEUE_DELAY
+        echo "info Server startup complete; 14 plugins started."
+        exec nc -lk -p 5672 -e true
+    cpus: 0.6
+    mem_limit: 1g
+    healthcheck: {test: ["CMD", "nc", "-z", "localhost", "5672"], interval: 3s, timeout: 2s, retries: 3, start_period: 600s}
+  api:
+    image: busybox
+    init: true
+    depends_on:
+      db: {condition: service_healthy}
+      cache: {condition: service_started}
+      queue: {condition: service_healthy}
+    command:
+      - sh
+      - -c
+      - |
+        x=$$(head -c 200000000 /dev/zero | tr '\0' a)
+        ( while :; do :; done ) &
+        echo "INFO starting shop-api v0.14.2 env=dev"
+        n=0
+        while :; do
+          n=$$((n+1))
+          nc -z -w1 queue 5672 || echo "ERROR amqp: dial tcp queue:5672: connect: connection refused (retry $$n/inf)"
+          echo "WARN http: GET /health 503 5001ms - dependency amqp not ready"
+          sleep 3
+        done
+    cpus: 0.4
+    mem_limit: 512m
+    healthcheck: {test: ["CMD", "nc", "-z", "-w1", "queue", "5672"], interval: 3s, timeout: 2s, retries: 3}
+  web:
+    build: ./web
+  worker:
+    image: busybox
+    init: true
+    deploy: {replicas: 2}
+    command: sh -c 'while :; do echo "info worker polling jobs queue=default concurrency=8"; sleep 5; done'

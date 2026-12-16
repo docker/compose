@@ -23,6 +23,7 @@ import (
 
 	"github.com/compose-spec/compose-go/v2/types"
 	dockercli "github.com/docker/cli/cli"
+	"github.com/docker/cli/cli-plugins/metadata"
 	"github.com/docker/cli/cli/command"
 	"github.com/spf13/cobra"
 
@@ -72,6 +73,7 @@ func runTUI(ctx context.Context, cmd *cobra.Command, dockerCli command.Cli, back
 			return opts.projectOrName(ctx, dockerCli)
 		},
 		Cwd:         cwd(),
+		Self:        tuiSelf(),
 		ContextName: dockerCli.CurrentContext(),
 		Host:        dockerCli.DockerEndpoint().Host,
 	})
@@ -107,4 +109,18 @@ func tuiNoColor(cmd *cobra.Command) bool {
 func cwd() string {
 	wd, _ := os.Getwd()
 	return wd
+}
+
+// tuiSelf is the command that runs this compose again, for the commands the TUI
+// runs as the classic command: this very binary when run standalone (so that a dev
+// build is not replaced by the installed one), the docker CLI that started us
+// (`docker compose`) when run as its plugin.
+func tuiSelf() []string {
+	if docker := os.Getenv(metadata.ReexecEnvvar); docker != "" {
+		return []string{docker, "compose"}
+	}
+	if exe, err := os.Executable(); err == nil {
+		return []string{exe}
+	}
+	return []string{"docker", "compose"}
 }

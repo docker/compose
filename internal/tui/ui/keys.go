@@ -44,6 +44,14 @@ func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "?":
 			m.ov = overlay{kind: ovHelp}
 			return m, nil
+		case ",":
+			if m.screen == scrProjects || m.screen == scrCockpit && m.ck != nil && m.ck.have {
+				return m.openSettings(), nil
+			}
+		case "ctrl+p":
+			if (m.screen == scrProjects || m.screen == scrCockpit && m.ck != nil && m.ck.have) && m.ov.kind == ovNone {
+				return m.openPalette(), nil
+			}
 		case "q":
 			if m.runningOps() > 0 {
 				m.ov = overlay{kind: ovQuit}
@@ -91,6 +99,12 @@ func (m Model) keysOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.keysPicker(k)
 	case ovUp:
 		return m.keysUp(k)
+	case ovPalette:
+		return m.keysPalette(k)
+	case ovViewer:
+		return m.keysViewer(k)
+	case ovForm:
+		return m.keysForm(k)
 	case ovConfirm:
 		return m.keysConfirm(k)
 	case ovQuit:
@@ -196,11 +210,15 @@ func (m Model) soloLogs(svc string) Model {
 }
 
 func (m Model) shell(svc string) (tea.Model, tea.Cmd) {
+	if why, ok := m.mutable(); !ok {
+		return m.toast(why, true)
+	}
 	cmd, err := m.opts.Client.Shell(m.ck.ref, svc)
 	if err != nil {
 		return m.toast(err.Error(), true)
 	}
-	return m, tea.ExecProcess(cmd, func(err error) tea.Msg { return shellMsg{err: err} })
+	act := client.Action{Command: "exec", Services: []string{svc}, Args: []string{"sh"}}
+	return m.handoffCmd(cmd, act.CLI(m.ck.ref), "exec", svc)
 }
 
 // keysCockpit handles a key on the project screen.
@@ -287,6 +305,10 @@ func (m Model) keysCockpit(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if cc.follow {
 			cc.skip = 0
 		}
+		m.ck = cc
+	case "w":
+		cc := c.clone()
+		cc.wrap = !cc.wrap
 		m.ck = cc
 	case "t":
 		cc := c.clone()
@@ -378,4 +400,11 @@ func (m Model) openDiag() (tea.Model, tea.Cmd) {
 
 func (m Model) logHeight() int {
 	return max(m.height-16, 4)
+}
+
+func (m Model) setFocus(i int) (tea.Model, tea.Cmd) {
+	cc := m.ck.clone()
+	cc.focus = i
+	m.ck = cc
+	return m, cc.inspectFocusCmd(m)
 }

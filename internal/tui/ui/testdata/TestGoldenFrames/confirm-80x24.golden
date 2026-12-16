@@ -1,24 +1,24 @@
  ◆ compose  shop  ○ watch off · ✔ 3 ● 3 ◔ 1 ✗ 1                  ● engine 14:06 
   1✗api   2✔cache  3✔db  4●mail  5●proxy  6◔queue  7✔web  8●worker×2            
-▌ ✗ api is unhealthy  ·  waits on queue ◔ starting                    1/1 ! why 
-─ log╭─ down · confirm ───────────────────────────────────── esc cancels ─╮nes ─
-api  │                                                                    │     
-proxy│  Stop and remove the shop project?                                 │     
-api  │  9 containers (8 services) and the networks are removed.           │y 3/…
+▌ ✗ a╭─ down · confirm ───────────────────────────────────── esc cancels ─╮ why 
+─ log│                                                                    │nes ─
+api  │  Stop and remove the shop project?                                 │     
+proxy│  9 containers (8 services) and the networks are removed.           │     
+api  │  networks: shop_default                                            │y 3/…
 queue│                                                                    │     
 worke│  [x] o  remove orphans    services removed from the file           │     
-db   │  [x] v  delete volumes    named and anonymous: data is lost        │     
+db   │  [x] v  delete volumes    shop_dbdata, shop_queue (and anonymous … │     
 api  │  [ ] i  delete images     images of the services                   │     
-queue│                                                                    │     
-api  │  equivalent command                                                │y 4/…
-mail │  $ docker compose down --remove-orphans --volumes                  │4.2 …
-worke│                                                                    │     
-proxy│  ▲ data will be permanently deleted                                │     
-db   │                                                                    │g' W…
-api  │       esc  Cancel     y  Down and delete data (armed in 1s)        │     
-queue│                                                                    │     
-─ act╰────────────────────────────────────────────────────────────────────╯nts ─
- No operation yet — U up · u up… · W watch · r restart · b build                
-                                                                                
+queue│   f  more flags: timeout, rmi local…                               │     
+api  │                                                                    │y 4/…
+mail │  equivalent command                                                │4.2 …
+worke│  $ docker compose down --remove-orphans --volumes                  │     
+proxy│                                                                    │     
+db   │  ▲ data will be permanently deleted                                │g' W…
+api  │                                                                    │     
+queue│       esc  Cancel     y  Down and delete data (armed in 1s)        │     
+─ act│                                                                    │nts ─
+14:05╰────────────────────────────────────────────────────────────────────╯     
+14:04  ✗ health  api     api unhealthy                                          
   r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

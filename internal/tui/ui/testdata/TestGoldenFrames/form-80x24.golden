@@ -1,0 +1,24 @@
+ ◆ compose  shop  ○ watch off · ✔ 3 ● 3 ◔ 1 ✗ 1                  ● engine 14:06 
+  1✗api   2✔cache  3✔db  4●mail  5●proxy  6◔queue  7✔web  8●worker×2            
+▌ ✗ api is unhealthy  ·  waits on queue ◔ starting                    1/1 ! why 
+─ logs · all services ───────────────────────────────── ● following · 23 lines ─
+api    │ WARN http: GET /health 503 5001ms — dependency amqp not ready          
+proxy  │ INF GET /api/products 200 14ms router=api@docker                       
+api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 3/…
+que╭─ stop · Stop services ─────────────────────────────────────────────────╮   
+wor│   SERVICE                   ◉ api  ○ cache  ○ db  ○ mail  ○ proxy  …   │   
+db │ ▸ --timeout                 5▏                                         │   
+api│  Specify a shutdown timeout in seconds                                 │   
+que│  $ docker compose stop --timeout 5 api                                 │   
+api│  changes the project; the output is shown after                        │4/…
+mai│                                                                        │2 …
+wor│  ↑↓ field  space toggle  ←→ choose  enter run  esc cancel              │   
+pro╰────────────────────────────────────────────────────────────────────────╯   
+db     │ LOG duration: 0.912 ms  statement: UPDATE jobs SET state = 'running' W…
+api    │ WARN http: GET /health 503 5001ms — dependency amqp not ready          
+queue  │ info Server startup complete; 14 plugins started.                      
+─ activity ─────────────────────────────────────────────── ops + engine events ─
+14:05  ✔ start   queue   started 1 container                                    
+14:04  ✗ health  api     api unhealthy                                          
+  r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
+  FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

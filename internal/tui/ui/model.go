@@ -55,6 +55,8 @@ type Options struct {
 	LogCap int
 	// OpenURL opens a URL in the browser; nil uses the OS opener.
 	OpenURL func(url string) error
+	// Exec hands the terminal to a command; nil uses tea.ExecProcess (tests inject it).
+	Exec func(*exec.Cmd, tea.ExecCallback) tea.Cmd
 }
 
 type screenID int
@@ -84,12 +86,18 @@ type Model struct {
 	noteID int
 
 	proj projectsState
-	br   browserState
-	ck   *cockpit
+
+	previews    map[string]preview
+	previewBusy map[string]bool
+	br          browserState
+	ck          *cockpit
 
 	ov overlay
 
 	sessID int
+
+	settings  client.Settings // the global flags of the `,` overlay
+	viewerSeq int
 }
 
 type note struct {
@@ -129,6 +137,9 @@ func (m Model) Init() tea.Cmd {
 
 // Shutdown cancels every running effect. It is safe to call twice.
 func (m Model) Shutdown() {
+	if m.ov.kind == ovViewer && m.ov.vw.run != nil {
+		m.ov.vw.run.cancel()
+	}
 	if m.ck != nil {
 		m.ck.shutdown()
 	}
@@ -209,6 +220,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tickMsg:
 		return m.onTick()
+	case viewerStart:
+		return m.onViewerStart(msg)
+	case viewerMsg:
+		return m.onViewerMsg(msg)
+	case previewMsg:
+		return m.onPreview(msg), nil
 	case noteMsg:
 		if m.note.id == msg.id {
 			m.note = note{id: msg.id}
@@ -241,6 +258,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.toast("shell: "+msg.err.Error(), true)
 		}
 		return m, nil
+	case handoffMsg:
+		return m.onHandoff(msg)
 	case tea.KeyPressMsg:
 		return m.onKey(msg)
 	}
@@ -273,6 +292,11 @@ func (m Model) onTick() (tea.Model, tea.Cmd) {
 	cmds := []tea.Cmd{tickCmd()}
 	if m.ck != nil {
 		cmds = append(cmds, m.ck.onTick(&m)...)
+	}
+	if m.screen == scrProjects {
+		var cmd tea.Cmd
+		m, cmd = m.maybePreview()
+		cmds = append(cmds, cmd)
 	}
 	return m, tea.Batch(cmds...)
 }
@@ -328,10 +352,11 @@ func (m Model) openProject(ref client.Ref) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.ck.stopCmd())
 	}
 	m.sessID++
+	ref.Settings = m.settings
 	m.ck = newCockpit(m.opts, ref, m.sessID)
 	m.screen = scrCockpit
 	m.ov = overlay{}
-	cmds = append(cmds, startSessionCmd(m.opts.Context, m.opts.Client, ref, m.sessID), snapshotCmd(m.opts.Context, m.opts.Client, ref, m.sessID))
+	cmds = append(cmds, startSessionCmd(m.opts.Context, m.opts.Client, ref, m.sessID, m.opts.Clock().Add(-eventHistory)), snapshotCmd(m.opts.Context, m.opts.Client, ref, m.sessID))
 	return m, tea.Batch(cmds...)
 }
 

@@ -45,6 +45,7 @@ type activity struct {
 	running bool
 	seen    map[string]bool
 	done    int
+	n       int // events folded in (history rows)
 	// outcome is the last status text of each container the operation touched.
 	outcome map[string]string
 }
@@ -96,6 +97,7 @@ type cockpit struct {
 	snapErr string
 	stale   bool
 
+	started  time.Time // when the cockpit opened: older events are history
 	focus    int
 	tab      int // active tab of the focus card
 	scope    map[string]bool
@@ -104,6 +106,7 @@ type cockpit struct {
 	skip     int
 	query    input
 	showTime bool
+	wrap     bool
 	prob     int
 
 	acts    []activity
@@ -134,7 +137,7 @@ type stateAt struct {
 
 func newCockpit(opts Options, ref client.Ref, id int) *cockpit {
 	return &cockpit{
-		ref: ref, id: id, follow: true, showTime: true, buf: logbuf.New(opts.LogCap),
+		ref: ref, id: id, started: opts.Clock(), follow: true, showTime: true, buf: logbuf.New(opts.LogCap),
 		scope: map[string]bool{}, ops: map[int]*opRun{}, insp: map[string]inspEntry{}, seen: map[string]stateAt{}, lastRefresh: opts.Clock(),
 	}
 }
@@ -211,7 +214,7 @@ type (
 	}
 )
 
-func startSessionCmd(root context.Context, cl client.Client, ref client.Ref, id int) tea.Cmd {
+func startSessionCmd(root context.Context, cl client.Client, ref client.Ref, id int, since time.Time) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithCancel(root)
 		s := &session{id: id, ctx: ctx, cancel: cancel}
@@ -219,7 +222,7 @@ func startSessionCmd(root context.Context, cl client.Client, ref client.Ref, id 
 			_ = cl.Logs(ctx, ref, client.LogsOpts{Tail: 200}, emit)
 		})
 		s.events = startPump(ctx, func(ctx context.Context, emit func(client.Event)) {
-			_ = cl.Events(ctx, ref, time.Now(), emit)
+			_ = cl.Events(ctx, ref, since, emit)
 		})
 		return sessionMsg{s: s}
 	}
@@ -271,6 +274,9 @@ func (c *cockpit) update(m Model, msg tea.Msg) (Model, tea.Cmd, bool) {
 		}
 		cc := c.clone()
 		cc.addLogs(msg.b.items)
+		if msg.b.crash != "" {
+			cc.addNote(m.now, "", "✗ the log stream crashed and stopped: "+msg.b.crash)
+		}
 		m.ck = cc
 		if msg.b.done {
 			return m, nil, true
@@ -282,6 +288,9 @@ func (c *cockpit) update(m Model, msg tea.Msg) (Model, tea.Cmd, bool) {
 		}
 		cc := c.clone()
 		cc.onEvents(m.opts.Clock(), msg.b.items)
+		if msg.b.crash != "" {
+			cc.addNote(m.now, "", "✗ the event stream crashed and stopped: "+msg.b.crash)
+		}
 		m.ck = cc
 		if msg.b.done {
 			return m, nil, true
@@ -312,10 +321,7 @@ func (c *cockpit) update(m Model, msg tea.Msg) (Model, tea.Cmd, bool) {
 		mm, cmd := m.onWatch(msg)
 		return mm, cmd, true
 	case statsMsg:
-		if msg.sess != c.id {
-			return m, nil, true
-		}
-		return c.onStats(m, msg), nil, true
+		return c.onStatsMsg(m, msg), nil, true
 	case inspectMsg:
 		if msg.sess != c.id {
 			return m, nil, true
@@ -465,8 +471,57 @@ func (c *cockpit) setActivity(id int, f func(a *activity)) {
 	}
 }
 
+// eventHistory is how far back the engine is asked for events when the cockpit
+// opens: the activity panel starts with what happened, not with nothing.
+const (
+	eventHistory = 30 * time.Minute
+	historySkew  = 2 * time.Second
+)
+
+// onHistory folds in an event of before the cockpit opened: an activity row
+// only, no log note, no refresh. Starts within 3 s of each other are one row.
+func (c *cockpit) onHistory(e client.Event) {
+	switch {
+	case e.Action == "start":
+		if c.startsMergeWith(e) {
+			a := c.acts[0]
+			if !strings.Contains(", "+a.target+",", ", "+e.Service+",") {
+				a.target += ", " + e.Service
+			}
+			a.end, a.n = e.Time, a.n+1
+			a.text = fmt.Sprintf("started %d containers", a.n)
+			c.acts = slices.Clone(c.acts)
+			c.acts[0] = a
+			return
+		}
+		c.addActivity(activity{at: e.Time, end: e.Time, kind: "start", target: e.Service, state: client.StateHealthy, text: "started 1 container", pct: -1, n: 1})
+	case e.Action == "health_status: unhealthy":
+		c.pushEventActivity(e, "health", client.StateUnhealthy, e.Service+" unhealthy", "")
+	case e.Action == "health_status: healthy":
+		c.pushEventActivity(e, "health", client.StateHealthy, e.Service+" healthy", "")
+	case e.Action == "die" && failedExit(e.ExitCode):
+		c.pushEventActivity(e, "exit", client.StateFailed, fmt.Sprintf("%s exited with code %s", e.Service, e.ExitCode), "")
+	}
+}
+
+// startsMergeWith tells whether a history start joins the newest row: a row of
+// starts that is no operation, at most 3 s older than the event.
+func (c *cockpit) startsMergeWith(e client.Event) bool {
+	if len(c.acts) == 0 || c.acts[0].kind != "start" || c.acts[0].running {
+		return false
+	}
+	d := e.Time.Sub(c.acts[0].end)
+	return d >= 0 && d < 3*time.Second
+}
+
 func (c *cockpit) onEvents(now time.Time, evs []client.Event) {
 	for _, e := range evs {
+		// older than the cockpit is history; a small tolerance keeps live events of a
+		// remote daemon whose clock runs a little behind from being taken for history
+		if !e.Time.IsZero() && e.Time.Before(c.started.Add(-historySkew)) {
+			c.onHistory(e)
+			continue
+		}
 		c.refreshDue = true
 		switch {
 		case e.Action == "health_status: unhealthy":
@@ -476,13 +531,17 @@ func (c *cockpit) onEvents(now time.Time, evs []client.Event) {
 		case e.Action == "oom":
 			c.pushEventActivity(e, "oom", client.StateFailed, e.Service+" killed: out of memory", "! why")
 			c.addNote(e.Time, e.Service, "restarted/killed: OOM")
-		case e.Action == "die" && e.ExitCode != "" && e.ExitCode != "0" && !c.opRunning():
+		case e.Action == "die" && failedExit(e.ExitCode) && !c.opRunning():
 			c.pushEventActivity(e, "exit", client.StateFailed, fmt.Sprintf("%s exited with code %s", e.Service, e.ExitCode), "! why")
 			c.addNote(e.Time, e.Service, "exited with code "+e.ExitCode)
 		}
 	}
 	_ = now
 }
+
+// failedExit tells an exit code that is a failure: 0 is success and 143 is a
+// SIGTERM, which is how a stop ends a container.
+func failedExit(code string) bool { return code != "" && code != "0" && code != "143" }
 
 func (c *cockpit) opRunning() bool {
 	for _, a := range c.acts {
@@ -556,6 +615,11 @@ func (m Model) runAction(act client.Action) (Model, tea.Cmd) {
 		mm, cmd := m.toast(why, true)
 		return mm, cmd
 	}
+	if m.settings.DryRun && act.Kind != client.OpWatch && act.Kind != client.OpRun {
+		// the SDK would print its dry-run report on the terminal (G7/G29): run the classic command
+		argv := act.Argv()
+		return m.openViewer(client.Action{Command: argv[0], Args: argv[1:]}, false)
+	}
 	if needsModel(act.Kind) && m.ck.loadProblem() != "" && !m.ck.snap.Loaded {
 		return m.toast("the compose file is invalid: "+firstLine(m.ck.loadProblem()), true)
 	}
@@ -613,11 +677,14 @@ func (m Model) onOp(msg opMsg) (Model, tea.Cmd) {
 				jobLines = append(jobLines, *it.line)
 			case it.upd != nil:
 				a.progress(*it.upd)
-				c.noteBuildStep(it.upd.Resource == "build", it.upd.Text)
+				c.noteBuildStep(it.upd.Resource == "build", it.upd.Text, c.buildOwner(a.target))
 			}
 		}
 	})
 	c.addLogs(jobLines)
+	if finished && failure == nil && msg.b.crash != "" {
+		failure = fmt.Errorf("the operation crashed: %s", msg.b.crash)
+	}
 	if finished {
 		actKind := ""
 		c.setActivity(msg.id, func(a *activity) {
@@ -697,7 +764,7 @@ func (a *activity) progress(u client.OpUpdate) {
 
 // noteBuildStep records the step the builder is at for a service, from its
 // plain output ("#7 [web 4/9] RUN npm ci"), so that the tile can say "building 4/9".
-func (c *cockpit) noteBuildStep(isBuild bool, text string) {
+func (c *cockpit) noteBuildStep(isBuild bool, text, owner string) {
 	if !isBuild {
 		return
 	}
@@ -714,7 +781,32 @@ func (c *cockpit) noteBuildStep(isBuild bool, text string) {
 	if c.building == nil {
 		c.building = map[string][2]int{}
 	}
-	c.building[mm[1]] = [2]int{i, n}
+	name := mm[1]
+	if name == "" { // a single-stage build prints "[ 5/13]": the service is the one being built
+		name = owner
+	}
+	if name != "" {
+		c.building[name] = [2]int{i, n}
+	}
+}
+
+// buildOwner is the service a nameless build step belongs to: the target of
+// the operation when it is one service, else the only service of the project
+// that has a build section, else nobody (parallel builds cannot be told apart).
+func (c *cockpit) buildOwner(target string) string {
+	if s, ok := c.snap.Service(target); ok && s.Built {
+		return target
+	}
+	owner := ""
+	for _, s := range c.snap.Services {
+		if s.Built {
+			if owner != "" {
+				return ""
+			}
+			owner = s.Name
+		}
+	}
+	return owner
 }
 
 // noteFailure writes the whole error into the log canvas, where it can be
@@ -911,7 +1003,7 @@ func (m Model) toggleWatch() (Model, tea.Cmd) {
 var buildLine = regexp.MustCompile(`\[[^\]]*?(\d+)/(\d+)\]`)
 
 // buildService adds the service to buildLine: "[web 4/9]" or "[web build 6/9]".
-var buildService = regexp.MustCompile(`\[([^\s\]]+)(?: [^\s\]]+)* (\d+)/(\d+)\]`)
+var buildService = regexp.MustCompile(`\[([^\s\]]*)(?: [^\s\]]+)* ?(\d+)/(\d+)\]`)
 
 var buildStep = regexp.MustCompile(`\[(\S+) build (\d+)/(\d+)\]`)
 
@@ -1044,4 +1136,11 @@ func wrapText(s string, width int) []string {
 		out = append(out, cur)
 	}
 	return out
+}
+
+func (c *cockpit) onStatsMsg(m Model, msg statsMsg) Model {
+	if msg.sess != c.id {
+		return m
+	}
+	return c.onStats(m, msg)
 }

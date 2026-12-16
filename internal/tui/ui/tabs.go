@@ -58,7 +58,7 @@ func (c *cockpit) serviceTab(m Model, r rend, name string, width, height int, fo
 	var body []string
 	switch c.tab {
 	case 1:
-		body = c.logsTab(m, r, name, width, height-3)
+		body = c.logsTab(m, r, name, width, height-5)
 	case 2:
 		body = c.healthTab(m, r, name, width)
 	case 3:
@@ -69,13 +69,14 @@ func (c *cockpit) serviceTab(m Model, r rend, name string, width, height int, fo
 		body = c.inspectTab(m, r, name, width)
 	default:
 		body = c.serviceBody(m, r, name, width, height < 24)
-		if free := height - len(body) - 3; free >= 3 {
+		if free := height - len(body) - 4; free >= 3 {
 			body = append(body, "")
 			body = append(body, c.latestLogs(r, name, width, free)...)
 		}
 	}
-	if len(body) > height-2 {
-		body = body[:max(height-2, 1)]
+	// the tab strip, a blank row and the footer take three rows of the card
+	if len(body) > height-3 {
+		body = body[:max(height-3, 1)]
 	}
 	body = append(body, "", r.footerKeys(footer))
 	return append([]string{r.tabStrip(c.tab, width)}, body...)

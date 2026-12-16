@@ -211,7 +211,7 @@ func (m Model) header(r rend, where string, width int) string {
 	if t.NoColor {
 		logo = r.bold(t.fg, "[compose]")
 	}
-	left := logo + r.sp(1) + r.bold(t.fg, where)
+	left := logo + r.sp(1) + r.bold(t.fg, where) + m.settingsPills(r)
 	sep := r.txt(t.faint, "  "+t.ch("│", "|")+"  ")
 	right := ""
 	ctx := m.env.Context
@@ -274,7 +274,7 @@ func (m Model) viewProjects(r rend) string {
 	leftCol := lipgloss.JoinVertical(lipgloss.Left, left...)
 	body := leftCol
 	if wide {
-		body = lipgloss.JoinHorizontal(lipgloss.Top, leftCol, " ", m.projectPreview(r, prevW, min(bodyH, max(lipgloss.Height(leftCol), 14))))
+		body = lipgloss.JoinHorizontal(lipgloss.Top, leftCol, " ", m.projectPreview(r, prevW, bodyH))
 	}
 	lines = append(lines, body)
 	out := strings.Join(lines, "\n")
@@ -440,12 +440,14 @@ func (m Model) projectPreview(r rend, width, height int) string {
 	if len(s.Ref.ConfigFiles) == 0 {
 		body = append(body, r.txt(t.muted, " files     ")+r.txt(t.sub, "unknown — label-only mode (no U up, no watch)"))
 	}
+	body = append(body, "", r.section("Services", "", width-4))
+	body = append(body, m.previewServices(r, s.Ref.Name, width-4, max(height-len(body)-7, 3))...)
 	body = append(body, "", r.txt(t.muted, " opens the cockpit: service strip, merged logs, activity"))
 	if row.absent {
 		body = append(body, r.txt(t.muted, " nothing is running yet — press ")+r.bold(t.accent, "U")+r.txt(t.muted, " inside to start it"))
 	}
 	body = append(body, "", r.sp(1)+r.keycap("enter")+r.txt(t.sub, " open  ")+r.keycap("o")+r.txt(t.sub, " browse"))
-	return r.box(title, r.txt(t.muted, "selection"), body, width, height, t.border)
+	return r.box(title, r.txt(t.muted, "selection"), body, width, min(height, len(body)+2), t.border)
 }
 
 func (m Model) browseCard(r rend, width int) string {

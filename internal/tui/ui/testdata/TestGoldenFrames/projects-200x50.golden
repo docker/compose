@@ -8,18 +8,18 @@
 │                                                                                                                                     │ │  files     ~/src/shop/compose.yaml                           │
 ╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │            ~/src/shop/compose.override.yaml                  │
 ╭─ Open a compose file ───────────────────────────────────────────────────────────────────────────────────────────────────────────────╮ │                                                              │
-│                                                                                                                                     │ │  opens the cockpit: service strip, merged logs, activity     │
-│  A Compose project can live anywhere on this machine.                                                                               │ │                                                              │
-│   o  browse folders: up to the drive root,  ~  home,  g  type a path                                                                │ │   enter  open   o  browse                                    │
-│  Start the TUI from a folder with a compose file and it is preselected above.                                                       │ │                                                              │
+│                                                                                                                                     │ │ Services                                                     │
+│  A Compose project can live anywhere on this machine.                                                                               │ │  reading the services… ⣾                                     │
+│   o  browse folders: up to the drive root,  ~  home,  g  type a path                                                                │ │                                                              │
+│  Start the TUI from a folder with a compose file and it is preselected above.                                                       │ │  opens the cockpit: service strip, merged logs, activity     │
 ╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │                                                              │
-╭─ Keys ────────────────────────────────────────────────────────────────────────────────────────────────────── ? opens the full list ─╮ │                                                              │
-│                                                                                                                                     │ │                                                              │
-│   enter  open the cockpit  o  browse folders    /  filter                                                                           │ │                                                              │
-│   ↑↓  move              r  refresh           ?  all keys                                                                            │ │                                                              │
-│                                                                                                                                     │ │                                                              │
-│  Inside a project: U up  W watch  r restart  ! why  D down                                                                          │ │                                                              │
-╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────────────────────────────────────╯
+╭─ Keys ────────────────────────────────────────────────────────────────────────────────────────────────────── ? opens the full list ─╮ │   enter  open   o  browse                                    │
+│                                                                                                                                     │ ╰──────────────────────────────────────────────────────────────╯
+│   enter  open the cockpit  o  browse folders    /  filter                                                                           │                                                                 
+│   ↑↓  move              r  refresh           ?  all keys                                                                            │                                                                 
+│                                                                                                                                     │                                                                 
+│  Inside a project: U up  W watch  r restart  ! why  D down                                                                          │                                                                 
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯                                                                 
 
 
 

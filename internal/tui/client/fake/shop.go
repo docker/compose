@@ -71,7 +71,7 @@ func shopSnapshot() client.Snapshot {
 		},
 		{Name: "worker", Image: "shop-worker:dev", Desired: 2, Containers: ctrs("shop", "worker", 2, client.StateRunning, "Up 10 minutes")},
 	}
-	return client.Snapshot{Ref: ShopRef, Services: svcs, Loaded: true, Taken: Clock}
+	return client.Snapshot{Ref: ShopRef, Services: svcs, Loaded: true, Taken: Clock, Volumes: []string{"shop_dbdata", "shop_queue"}, Networks: []string{"shop_default"}}
 }
 
 func logAt(sec float64, svc, text string) client.LogLine {
@@ -138,6 +138,15 @@ func Shop() *Fake {
 	}}, nil, "/srv/mailer/docker-compose.yml")
 	f.SetHere(&ShopRef)
 	f.SetInspection("shop", "api", shopInspection())
+	ev := func(ago time.Duration, svc, action string) client.Event {
+		return client.Event{Time: Clock.Add(-ago), Service: svc, Container: "shop-" + svc + "-1", Action: action}
+	}
+	var past []client.Event
+	for i, svc := range []string{"cache", "db", "mail", "proxy", "queue", "web", "worker", "api"} {
+		past = append(past, ev(10*time.Minute-time.Duration(i)*300*time.Millisecond, svc, "start"))
+	}
+	past = append(past, ev(2*time.Minute+14*time.Second, "api", "health_status: unhealthy"), ev(41*time.Second, "queue", "start"))
+	f.SetHistory("shop", past...)
 	const mib = 1 << 20
 	for _, u := range []struct {
 		id       string

@@ -85,3 +85,56 @@ func TestResponsivenessWithChattyLogs(t *testing.T) {
 	_ = h.m.View()
 	assert.Assert(t, time.Since(start) < frameBudget)
 }
+
+// Scale: 200 services in one project, 100 projects on the engine. The frame
+// and the key stay under frameBudget, and the per-service state stays bounded.
+func TestTwoHundredServices(t *testing.T) {
+	if testing.Short() {
+		t.Skip("timing test")
+	}
+	h := newHarness(t, harnessOpts{w: 200, h: 50, dark: true, fake: manyServices(200)})
+	h.key("enter")
+	for i := 0; i < 5; i++ {
+		h.advance(3 * time.Second)
+	}
+	var durations []time.Duration
+	for i := 0; i < 60; i++ {
+		start := time.Now()
+		mm, _ := h.m.Update(keyMsg("right"))
+		h.m = mm.(Model)
+		_ = h.m.View()
+		durations = append(durations, time.Since(start))
+	}
+	slices.SortFunc(durations, func(a, b time.Duration) int { return int(a - b) })
+	p95 := durations[len(durations)*95/100]
+	t.Logf("200 services: p95 of move+frame %v", p95)
+	assert.Assert(t, p95 < frameBudget, "p95 %v", p95)
+	assert.Assert(t, len(h.m.ck.stats) <= 200)
+	assert.Assert(t, len(h.m.ck.statsTargets()) <= statsMaxIDs)
+	h.mustContain("svc")
+}
+
+func TestHundredProjects(t *testing.T) {
+	if testing.Short() {
+		t.Skip("timing test")
+	}
+	f := fake.Shop()
+	for i := 0; i < 100; i++ {
+		ref := client.Ref{Name: fmt.Sprintf("proj%03d", i), WorkingDir: fmt.Sprintf("/srv/proj%03d", i), ConfigFiles: []string{fmt.Sprintf("/srv/proj%03d/compose.yaml", i)}}
+		f.AddProject(client.ProjectSummary{Ref: ref, Status: "running(2)", Running: 2}, client.Snapshot{Loaded: true}, nil)
+	}
+	h := newHarness(t, harnessOpts{w: 200, h: 50, dark: true, fake: f})
+	var durations []time.Duration
+	for i := 0; i < 100; i++ {
+		start := time.Now()
+		mm, _ := h.m.Update(keyMsg("down"))
+		h.m = mm.(Model)
+		_ = h.m.View()
+		durations = append(durations, time.Since(start))
+	}
+	slices.SortFunc(durations, func(a, b time.Duration) int { return int(a - b) })
+	p95 := durations[len(durations)*95/100]
+	t.Logf("100 projects: p95 of move+frame %v", p95)
+	assert.Assert(t, p95 < 50*time.Millisecond, "p95 %v", p95)
+	assert.Assert(t, len(h.m.proj.rows) >= 100)
+}

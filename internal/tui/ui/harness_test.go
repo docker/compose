@@ -18,6 +18,7 @@ package ui
 
 import (
 	"context"
+	"os/exec"
 	"reflect"
 	"strings"
 	"sync"
@@ -55,7 +56,9 @@ type harnessOpts struct {
 	home     string
 	start    string
 	fake     *fake.Fake
+	wrap     func(client.Client) client.Client // puts a decorator around the fake
 	open     func(string) error
+	exec     func(*exec.Cmd, tea.ExecCallback) tea.Cmd
 }
 
 func newHarness(t *testing.T, o harnessOpts) *harness {
@@ -71,8 +74,8 @@ func newHarness(t *testing.T, o harnessOpts) *harness {
 	th.NoColor = o.noColor
 	h := &harness{t: t, fake: o.fake, ctx: ctx, cancel: cancel, clock: fake.Clock}
 	h.m = New(Options{
-		Context: ctx, Client: o.fake, Theme: th, ReadOnly: o.readOnly, Home: o.home, StartDir: o.start,
-		Clock: h.clockNow, NoTick: true, LogCap: 500, OpenURL: o.open,
+		Context: ctx, Client: wrapClient(o), Theme: th, ReadOnly: o.readOnly, Home: o.home, StartDir: o.start,
+		Clock: h.clockNow, NoTick: true, LogCap: 500, OpenURL: o.open, Exec: o.exec,
 	})
 	t.Cleanup(func() {
 		cancel()
@@ -211,6 +214,10 @@ func keyMsg(s string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl}
 	case "ctrl+c":
 		return tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+	case "ctrl+p":
+		return tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl}
+	case "ctrl+n":
+		return tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl}
 	}
 	r := []rune(s)
 	if len(r) == 1 {
@@ -271,4 +278,11 @@ func (h *harness) advance(d time.Duration) {
 	h.mu.Unlock()
 	h.send(tickMsg{})
 	h.settle()
+}
+
+func wrapClient(o harnessOpts) client.Client {
+	if o.wrap != nil {
+		return o.wrap(o.fake)
+	}
+	return o.fake
 }

@@ -39,9 +39,63 @@ Rules kept:
 2. **Directory browser**: the Bubbles `filepicker` wrapped with a path line, a
    "compose project here" detector (`o` opens it with its override file), places
    (`~`, `/`, start folder, folders of known projects), typed path (`g`).
-3. **Cockpit**: header, service strip, problem banner, merged logs, focus card
-   (≥ 180 columns), activity timeline, keycap footer, status pills.
-   Overlays: help (`?`), verb picker, confirm, diagnosis (`!`), details (`enter`).
+3. **Cockpit**: header, service strip (state, CPU/MEM, build step), problem
+   banner, merged logs (`w` wraps), focus card with tabs (≥ 180 columns),
+   activity timeline (backfilled from 30 minutes of engine events), keycap
+   footer, status pills. Overlays: help (`?`), command palette (`ctrl+p`),
+   verb picker, up…/build… dialog (`u`, `b`), confirm, diagnosis (`!`),
+   details (`enter`, the same tabs).
+
+## Added in the production-ready pass
+
+* **Stats (G1)**: `Client.Stats` samples containers through the Engine API
+  (`ContainerStats`, one-shot: no stream, no previous-sample wait). The CPU
+  percentage is a delta between two of our own samples (kept in `client/sdk`,
+  pruned to the containers still asked for). The cockpit polls from its tick, every
+  2 s, for at most 12 running containers around the focus (a service is sampled
+  whole or not at all) and keeps 32 samples per service; a poll is a `tea.Cmd`, so
+  no goroutine is added. Numbers older than 10 s are never shown.
+* **Command palette** (`palette.go`): items are generated from the same verb table
+  as the keys. Choosing one calls what the key calls (`applyVerb`, `runAction`,
+  `openConfirm`, `keysCockpit`…): confirmations, `--read-only` and engine-lost
+  refusal apply unchanged. Fuzzy matching is written here (no dependency).
+* **Project previews** (`preview.go`): the selected project's services, read with
+  `Snapshot` from the tick (one read per project per 5 s, cache ≤ 100).
+* **Robustness**: a panicking stream producer ends that stream with a visible note
+  (`pump` recover); `Run` returns a Bubble Tea panic as an error and ends on SIGHUP
+  with the terminal restored; `TERM=dumb|linux|vt100` and `COMPOSE_TUI_ASCII` select
+  ASCII, `NO_COLOR` / `TERM=dumb` no colour. A real daemon cut is tested
+  (`client/sdk/daemon_e2e_test.go`, build tag `e2e`).
+
+## Phase 6: the whole CLI surface
+
+* **One inventory, one table.** `client/flags_gen.go` is the cobra tree of `docker compose`
+  (generated, 44 commands, 231 flags); `client/commands.go` says how each command is reached
+  (viewer, form, hand-off, key). `docs/tui/COVERAGE.md` is rendered from both and
+  `go test ./internal/tui/coverage` fails when the CLI gains a command or a flag the table does not
+  know, when a disposition names something that does not exist, or when the exact command shown for
+  a flag is not accepted by the real parser.
+* **Generic mechanisms, no bespoke screens**: the palette lists every command (`palCommand`); the
+  form (`ui/form.go`) has one field per visible flag (bool, choice, text, int, list, services) and
+  shows the exact command; the viewer (`ui/viewer.go`) runs a command and shows its output;
+  the hand-off (`ui/handoff.go`) gives the terminal to `exec`/`run`/`attach`/foreground `up`; the
+  settings (`ui/settings.go`) are the global flags. One renderer, `Action.Argv`/`CLI`, produces what is
+  shown and what is run.
+* **Executor rule.** The keys keep the SDK paths. Everything else runs the classic command through this
+  binary (`sdk.Config.Self`, `client/sdk/cli.go`: G25), so flags and output are exactly the CLI's.
+  Dry-run therefore applies to everything (G28).
+* **Guards are shared**: a mutating command asks first when it is dangerous (`down -v`, `rm -v`,
+  `publish --with-env`, `wait --down-project`, push, kill) with the confirmation armed after 1 s,
+  `--read-only` refuses every mutating form, a read-only command is always allowed.
+
+## Docker Desktop and the plain Engine
+
+Nothing branches on the context name. Differences that show: CPU% is relative to
+the CPUs of the Desktop VM; the first call after Resource Saver wakes the VM is
+slow (the 1.5 s per-container stats timeout shows "—" until it answers, and the
+snapshot is retried every 3 s while the engine is unreachable); Windows containers report no CPU counters and show "—".
+macOS and Windows are cross-compiled and vetted (`GOOS=darwin|windows go vet
+./internal/tui/...`) but were not run on those systems.
 
 ## Why the Bubbles filepicker
 

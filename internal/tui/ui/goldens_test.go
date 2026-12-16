@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/x/exp/golden"
 	"gotest.tools/v3/assert"
@@ -48,6 +49,10 @@ var frameCases = []frameCase{
 	{"card", []string{"enter", "right", "right", "enter"}},
 	{"scope", []string{"enter", "1", "3", "8"}},
 	{"build", []string{"enter", "b", "space", "down", "space"}},
+	{"palette", []string{"enter", "ctrl+p"}},
+	{"form", []string{"enter", "ctrl+p", "s", "t", "o", "p", "space", "s", "e", "r", "v", "i", "c", "e", "s", "tab", "down", "5"}},
+	{"viewer", []string{"enter", "ctrl+p", "p", "s", "space", "l", "i", "s", "t", "space", "c", "o", "n", "t", "enter"}},
+	{"settings", []string{"enter", ","}},
 }
 
 var sizes = [][2]int{{80, 24}, {200, 50}}
@@ -58,7 +63,9 @@ func TestGoldenFrames(t *testing.T) {
 			t.Run(fmt.Sprintf("%s-%dx%d", fc.name, sz[0], sz[1]), func(t *testing.T) {
 				h := newHarness(t, harnessOpts{w: sz[0], h: sz[1], dark: true, home: "/home/lea"})
 				h.keysSeq(fc.keys...)
-				h.waitFor("the initial logs", func() bool { return h.m.ck == nil || (h.m.ck.buf.Len() >= 23 && h.m.ck.have) })
+				h.waitFor("the initial logs and the history", func() bool {
+					return h.m.ck == nil || (h.m.ck.buf.Len() >= 23 && h.m.ck.have && len(h.m.ck.acts) > 0 && (h.m.ov.kind != ovViewer || !h.m.ov.vw.running))
+				})
 				golden.RequireEqual(t, []byte(h.screen()))
 			})
 		}
@@ -114,4 +121,13 @@ func TestLightThemeAndNoColor(t *testing.T) {
 	golden.RequireEqual(t, []byte(plain.screen()))
 	// reverse video marks the selection when there is no colour
 	assert.Assert(t, reverseVideo.MatchString(plain.m.render()), "reverse video")
+}
+
+// The project list with the services of the selection read from the engine.
+func TestGoldenProjectPreview(t *testing.T) {
+	h := newHarness(t, harnessOpts{w: 200, h: 50, dark: true, home: "/home/lea"})
+	h.advance(time.Second)
+	h.advance(time.Second)
+	h.mustContain("queue")
+	golden.RequireEqual(t, []byte(h.screen()))
 }

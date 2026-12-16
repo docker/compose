@@ -20,7 +20,6 @@
 package sdk
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -68,6 +67,9 @@ type Config struct {
 	// Cwd is the working directory, used to name a project whose file is broken.
 	Cwd  string
 	Host string
+	// Self is the command that runs this compose (the binary itself when
+	// standalone, `docker compose` as a plugin); empty means `docker compose`.
+	Self []string
 }
 
 // Client is the SDK-backed client.Client.
@@ -86,6 +88,7 @@ type Client struct {
 type modelAt struct {
 	p  *types.Project
 	at time.Time
+	sk string // the global settings the model was loaded with
 }
 
 const modelTTL = 5 * time.Second
@@ -220,10 +223,22 @@ func projectNameOf(dir string) string {
 	return b.String()
 }
 
-func (c *Client) remember(p *types.Project) {
+func (c *Client) remember(p *types.Project, settings ...client.Settings) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.models[p.Name] = modelAt{p: p, at: time.Now()}
+	sk := ""
+	if len(settings) > 0 {
+		sk = settingsKey(settings[0])
+	}
+	c.models[p.Name] = modelAt{p: p, at: time.Now(), sk: sk}
+}
+
+// settingsKey identifies the settings that change how a model loads.
+func settingsKey(s client.Settings) string {
+	if len(s.Profiles) == 0 && len(s.EnvFiles) == 0 && !s.Compatibility && !s.AllResources {
+		return ""
+	}
+	return strings.Join(s.Profiles, ",") + "|" + strings.Join(s.EnvFiles, ",") + "|" + strconv.FormatBool(s.Compatibility) + strconv.FormatBool(s.AllResources)
 }
 
 // Open implements client.Client.
@@ -251,13 +266,21 @@ func (c *Client) model(ctx context.Context, ref client.Ref, fresh bool) (*types.
 	if !ref.HasModel() {
 		return cached.p, nil
 	}
+	sk := settingsKey(ref.Settings)
+	if cached.p != nil && cached.sk != sk {
+		fresh, cached.p = true, nil // loaded with other profiles or env files: not this model
+	}
 	if cached.p != nil && !fresh && time.Since(cached.at) < modelTTL {
 		return cached.p, nil
 	}
 	p, err := c.read.LoadProject(ctx, api.ProjectLoadOptions{
-		ProjectName: ref.Name,
-		ConfigPaths: ref.ConfigFiles,
-		WorkingDir:  ref.WorkingDir,
+		ProjectName:   ref.Name,
+		ConfigPaths:   ref.ConfigFiles,
+		WorkingDir:    ref.WorkingDir,
+		Profiles:      ref.Settings.Profiles,
+		EnvFiles:      ref.Settings.EnvFiles,
+		Compatibility: ref.Settings.Compatibility,
+		All:           ref.Settings.AllResources,
 	})
 	if err != nil {
 		if cached.p != nil && !fresh {
@@ -265,7 +288,7 @@ func (c *Client) model(ctx context.Context, ref client.Ref, fresh bool) (*types.
 		}
 		return nil, err
 	}
-	c.remember(p)
+	c.remember(p, ref.Settings)
 	return p, nil
 }
 
@@ -307,7 +330,7 @@ func (c *Client) Snapshot(ctx context.Context, ref client.Ref) (client.Snapshot,
 			names = append(names, name) // orphan or label-only
 		}
 	}
-	sort.Strings(names)
+	sortServices(names, fileOrder(ref.ConfigFiles))
 	for _, name := range names {
 		svc := client.Service{Name: name, Containers: byService[name]}
 		if model != nil && !slices.Contains(model.ServiceNames(), name) {
@@ -323,10 +346,36 @@ func (c *Client) Snapshot(ctx context.Context, ref client.Ref) (client.Snapshot,
 	}
 	markOneShots(snap.Services)
 	if model != nil {
+		snap.Volumes, snap.Networks = ownedResources(model)
 		snap.Services = append(snap.Services, disabledServices(model)...)
 		snap.Services = append(snap.Services, c.jobServices(ref.Name, model)...)
 	}
 	return snap, nil
+}
+
+// ownedResources are the volumes and networks a down removes: those the project
+// declares and does not take from outside (external ones are never removed).
+func ownedResources(model *types.Project) (volumes, networks []string) {
+	for key, v := range model.Volumes {
+		if !v.External {
+			volumes = append(volumes, orName(v.Name, key))
+		}
+	}
+	for key, n := range model.Networks {
+		if !n.External {
+			networks = append(networks, orName(n.Name, key))
+		}
+	}
+	sort.Strings(volumes)
+	sort.Strings(networks)
+	return volumes, networks
+}
+
+func orName(name, key string) string {
+	if name != "" {
+		return name
+	}
+	return key
 }
 
 // disabledServices lists the services a profile keeps out of the model, so that
@@ -380,14 +429,6 @@ func scheduleOf(j types.JobConfig) string {
 }
 
 // composeArgs are the `docker compose` flags that select the project.
-func composeArgs(ref client.Ref) []string {
-	args := []string{"compose"}
-	for _, f := range ref.ConfigFiles {
-		args = append(args, "-f", f)
-	}
-	return append(args, "-p", ref.Name)
-}
-
 // RunJob implements client.Client with `docker compose run --rm -T <job>`:
 // the same entry point as the CLI (G21: materializing a job as a service is
 // not available to SDK callers).
@@ -402,39 +443,10 @@ func (c *Client) RunJob(ctx context.Context, ref client.Ref, name string, sink f
 		defer c.mu.Unlock()
 		c.runs[key] = &client.JobRun{ExitCode: code, Started: run.Started, Ended: time.Now()}
 	}
-	cmd := exec.CommandContext(ctx, "docker", append(composeArgs(ref), "run", "--rm", "-T", name)...)
-	cmd.Dir = ref.WorkingDir
-	// on cancel ask compose to stop and remove the container (--rm) rather than kill the client
-	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
-	cmd.WaitDelay = 10 * time.Second
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		finish(-1)
-		return -1, err
-	}
-	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
-		finish(-1)
-		return -1, err
-	}
-	rd := bufio.NewReaderSize(out, 64*1024)
-	for {
-		// ReadLine has no line limit problem: an over-long line comes in pieces
-		line, _, err := rd.ReadLine()
-		if err != nil {
-			break
-		}
-		sink(client.LogLine{Time: time.Now(), Service: name, Replica: name, Text: string(line)})
-	}
-	_, _ = io.Copy(io.Discard, out) // never leave the child blocked on a full pipe
-	waitErr := cmd.Wait()
-	code := cmd.ProcessState.ExitCode()
+	act := client.Action{Command: "run", Flags: []client.FlagValue{{Name: "rm"}, {Name: "no-tty"}}, Services: []string{name}}
+	code, err := c.runCLI(ctx, c.command(ctx, ref, act), name, sink)
 	finish(code)
-	var exit *exec.ExitError
-	if waitErr != nil && !errors.As(waitErr, &exit) {
-		return code, waitErr
-	}
-	return code, nil
+	return code, err
 }
 
 // markOneShots flags the services another one waits to complete (jobs of the stack).
@@ -886,10 +898,7 @@ func inspectionOf(r container.InspectResponse) client.Inspection {
 // Shell implements client.Client with a `docker compose exec` subprocess,
 // run through tea.ExecProcess (the terminal is handed over).
 func (c *Client) Shell(ref client.Ref, service string) (*exec.Cmd, error) {
-	args := append(composeArgs(ref), "exec", service, "sh")
-	cmd := exec.Command("docker", args...)
-	cmd.Dir = ref.WorkingDir
-	return cmd, nil
+	return c.Command(ref, client.Action{Command: "exec", Services: []string{service}, Args: []string{"sh"}})
 }
 
 func firstLine(s string) string {

@@ -18,6 +18,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -34,8 +35,9 @@ const (
 // pump turns a blocking producer (an SDK call that reports through a
 // callback) into batched messages.
 type pump[T any] struct {
-	ch   chan T
-	done chan struct{}
+	ch    chan T
+	done  chan struct{}
+	crash string // set (before done is closed) when the producer panicked
 }
 
 // startPump runs produce in its own goroutine. The goroutine ends when
@@ -44,6 +46,13 @@ func startPump[T any](ctx context.Context, produce func(ctx context.Context, emi
 	p := &pump[T]{ch: make(chan T, pumpBuffer), done: make(chan struct{})}
 	go func() {
 		defer close(p.done)
+		// a panic in an SDK callback or in the producer must not take the
+		// terminal down with it: it ends this stream and says so
+		defer func() {
+			if r := recover(); r != nil {
+				p.crash = fmt.Sprint(r)
+			}
+		}()
 		produce(ctx, func(v T) {
 			select {
 			case p.ch <- v:
@@ -57,7 +66,8 @@ func startPump[T any](ctx context.Context, produce func(ctx context.Context, emi
 // batch is what a pump delivers.
 type batch[T any] struct {
 	items []T
-	done  bool // the producer ended and every item was delivered
+	done  bool   // the producer ended and every item was delivered
+	crash string // why, when it ended by panicking
 }
 
 // wait is the tea.Cmd that delivers the next batch, wrapped in a message by wrap.
@@ -74,7 +84,7 @@ func (p *pump[T]) wait(ctx context.Context, wrap func(batch[T]) tea.Msg) tea.Cmd
 				case v := <-p.ch:
 					items = append(items, v)
 				default:
-					return wrap(batch[T]{items: items, done: true})
+					return wrap(batch[T]{items: items, done: true, crash: p.crash})
 				}
 			}
 		case <-ctx.Done():

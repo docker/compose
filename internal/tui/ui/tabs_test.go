@@ -1,3 +1,19 @@
+/*
+   Copyright 2026 Docker Compose CLI authors
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
 package ui
 
 import (
@@ -60,15 +76,17 @@ func TestDetailsOverlayHasTheTabsToo(t *testing.T) {
 	assert.Assert(t, h.m.ov.kind == ovNone)
 }
 
-// The card is full: no more than two blank rows at its bottom at 200x50.
-func TestFocusCardHasNoEmptyTail(t *testing.T) {
-	for _, tab := range []int{0, 1, 2, 4, 5} {
+// The diagnosis fills the card and every tab keeps its footer, at 200x50 and in
+// the details overlay (the other tabs hold only as much as the service has).
+func TestFocusCardHasNoEmptyTailAndKeepsItsFooter(t *testing.T) {
+	for tab := range tabNames {
 		h := newHarness(t, harnessOpts{w: 200, h: 50, dark: true})
 		h.key("enter")
 		h.waitContain("curl -fsS")
 		for range tab {
 			h.key("]")
 		}
+		h.mustContain("next tab")
 		blank := 0
 		for _, line := range strings.Split(h.screen(), "\n") {
 			i := strings.LastIndex(line, "│ │")
@@ -81,8 +99,9 @@ func TestFocusCardHasNoEmptyTail(t *testing.T) {
 				blank = 0
 			}
 		}
-		if tab == 0 {
-			assert.Assert(t, blank <= 2, "tab %d ends with %d blank rows:\n%s", tab, blank, h.screen())
-		}
+		assert.Assert(t, blank <= 2 || tab != 0, "tab %s ends with %d blank rows:\n%s", tabNames[tab], blank, h.screen())
+		h.key("enter") // the details overlay
+		h.mustContain("next tab")
+		h.key("esc")
 	}
 }

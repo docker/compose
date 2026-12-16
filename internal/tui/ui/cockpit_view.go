@@ -131,7 +131,7 @@ func (c *cockpit) header(m Model, r rend, width int, compact bool) string {
 	if t.NoColor {
 		logo = r.bold(t.fg, "[compose]")
 	}
-	left := logo + r.sp(1) + r.bold(t.fg, c.ref.Name)
+	left := logo + r.sp(1) + r.bold(t.fg, c.ref.Name) + m.settingsPills(r)
 	cnt := countsOf(c.snap)
 	summary := ""
 	if c.have {
@@ -647,6 +647,24 @@ func (c *cockpit) logLine(r rend, l logbuf.Line, width, nameW int, withTS bool) 
 		fill := width - w(left) - w(body) - 2
 		return r.pad(left+body+r.sp(1)+r.txt(t.muted, repeat(t.ch("╌", "-"), fill)), width)
 	}
+	pf := c.logPrefix(r, l, nameW, withTS)
+	lvl, rest := level(l.Text)
+	var sb strings.Builder
+	sb.WriteString(pf)
+	if lvl != "" {
+		sb.WriteString(r.level(lvl) + r.sp(1))
+	}
+	if l.Stderr && lvl == "" {
+		sb.WriteString(r.txt(t.warn, rest))
+	} else {
+		sb.WriteString(r.txt(t.fg, rest))
+	}
+	return r.pad(sb.String(), width)
+}
+
+// logPrefix is the time, the service name and the bar before a line's text.
+func (c *cockpit) logPrefix(r rend, l logbuf.Line, nameW int, withTS bool) string {
+	t := r.t
 	col := t.svc[c.svcIndex(l.Service)%8]
 	var sb strings.Builder
 	if withTS {
@@ -661,16 +679,41 @@ func (c *cockpit) logLine(r rend, l logbuf.Line, width, nameW int, withTS bool) 
 		name = name[:nameW-1] + t.ch("…", "~")
 	}
 	sb.WriteString(r.bold(col, padRight(name, nameW)) + r.txt(col, " "+t.ch("│", "|")+" "))
+	return sb.String()
+}
+
+// logRowsOf is the row(s) of one line: with wrap on, a long line continues on
+// the rows below, indented under its text, so that nothing is cut.
+func (c *cockpit) logRowsOf(r rend, l logbuf.Line, width, nameW int, withTS bool) []string {
+	if !c.wrap || l.Note {
+		return []string{c.logLine(r, l, width, nameW, withTS)}
+	}
+	t := r.t
+	pf := c.logPrefix(r, l, nameW, withTS)
 	lvl, rest := level(l.Text)
+	head := ""
 	if lvl != "" {
-		sb.WriteString(r.level(lvl) + r.sp(1))
+		head = lvl + " "
 	}
-	if l.Stderr && lvl == "" {
-		sb.WriteString(r.txt(t.warn, rest))
-	} else {
-		sb.WriteString(r.txt(t.fg, rest))
+	room := max(width-w(pf), 10)
+	text := ansi.Wrap(head+rest, room, "")
+	var rows []string
+	for i, part := range strings.Split(text, "\n") {
+		lead := pf
+		if i > 0 {
+			lead = r.sp(w(pf)-2) + r.txt(t.muted, t.ch("↳", ">")) + r.sp(1)
+		}
+		col := t.fg
+		if l.Stderr && lvl == "" {
+			col = t.warn
+		}
+		body := r.txt(col, part)
+		if i == 0 && lvl != "" && strings.HasPrefix(part, lvl) {
+			body = r.level(lvl) + r.txt(col, strings.TrimPrefix(part, lvl))
+		}
+		rows = append(rows, r.pad(lead+body, width))
 	}
-	return r.pad(sb.String(), width)
+	return rows
 }
 
 func (r rend) level(l string) string {
@@ -689,7 +732,10 @@ func (c *cockpit) logRows(r rend, width, height int, timeOK bool) []string {
 	nameW := c.nameWidth()
 	rows := make([]string, 0, height)
 	for _, l := range lines {
-		rows = append(rows, c.logLine(r, l, width, nameW, c.showTime && timeOK))
+		rows = append(rows, c.logRowsOf(r, l, width, nameW, c.showTime && timeOK)...)
+	}
+	if len(rows) > height { // wrapped lines take several rows: the newest stay
+		rows = rows[len(rows)-height:]
 	}
 	return rows
 }
@@ -775,7 +821,7 @@ func (c *cockpit) launchpadLines(r rend, height int) []string {
 	t := r.t
 	lines := []string{"", r.sp(1) + r.bold(t.fg, c.ref.Name) + r.txt(t.sub, " is not running. Nothing was created yet.")}
 	lines = append(lines, "")
-	notes := c.buf.Recent("", 6)
+	notes := c.buf.Recent("", max(min(height-11, 16), 6))
 	reserve := 5
 	if len(notes) > 0 {
 		reserve += len(notes) + 1
@@ -904,6 +950,8 @@ func (c *cockpit) hints() []keyHint {
 		{"u", "up…", 5, 2},
 		{"D", "down", 2, 2},
 		{"/", "search", 5, 3},
+		{"w", "wrap", 6, 3},
+		{"ctrl+p", "palette", 3, 4},
 		{"P", "projects", 3, 3},
 		{"?", "help", 0, 4},
 		{"q", "quit", 0, 4},
@@ -944,6 +992,9 @@ func (c *cockpit) statusLine(m Model, r rend, width int) string {
 	}
 	ops := m.runningOps()
 	left := follow + r.sp(1) + r.pill("SCOPE", scope, t.keyBg, t.fg) + r.sp(1) + r.pill("FOCUS", focus, t.focusBg, t.accent) + r.sp(1) + watch
+	if c.wrap {
+		left += r.sp(1) + r.pill("WRAP", "on", t.accent, t.onAcc)
+	}
 	if ops > 0 {
 		left += r.sp(1) + r.pill("OPS", itoa(ops), t.warnBg, t.warn)
 	}

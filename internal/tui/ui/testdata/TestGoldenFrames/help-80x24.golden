@@ -18,7 +18,7 @@ db │   p               pause · unpause                                      �
 api│   e               shell in the service                                 │   
 que│   o               open the first published port in the browser         │   
 ─ a│   R               force-recreate (asks)                                │s ─
- No│                                                                        │   
-   │   esc  close   1–18 of 39 · ↑↓ scroll                                  │   
+14:│                                                                        │   
+14:│   esc  close   1–18 of 42 · ↑↓ scroll                                  │   
   r╰────────────────────────────────────────────────────────────────────────╯it 
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

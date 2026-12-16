@@ -22,9 +22,13 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"strconv"
 	"strings"
+	"syscall"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
@@ -69,11 +73,16 @@ func Run(ctx context.Context, opts Options) error {
 
 	th := ui.NewTheme(true)
 	th.NoColor = opts.NoColor
-	th.ASCII = !utf8Locale()
+	caps := capabilities(os.Getenv)
+	th.ASCII = caps.ascii || !utf8Locale()
+	th.NoColor = th.NoColor || caps.noColor
 	home, _ := os.UserHomeDir()
 	wd, _ := os.Getwd()
 	model := ui.New(ui.Options{Context: ctx, Client: opts.Client, Theme: th, ReadOnly: opts.ReadOnly, Home: home, StartDir: wd})
 
+	// closing the terminal window ends the program like q does (the terminal is restored)
+	ctx, stop := signal.NotifyContext(ctx, hangup)
+	defer stop()
 	progOpts := []tea.ProgramOption{tea.WithContext(ctx)}
 	if opts.In != nil {
 		progOpts = append(progOpts, tea.WithInput(opts.In))
@@ -81,7 +90,7 @@ func Run(ctx context.Context, opts Options) error {
 	if opts.Out != nil {
 		progOpts = append(progOpts, tea.WithOutput(opts.Out))
 	}
-	if opts.NoColor {
+	if opts.NoColor || caps.noColor {
 		progOpts = append(progOpts, tea.WithColorProfile(colorprofile.Ascii))
 	}
 	final, err := tea.NewProgram(model, progOpts...).Run()
@@ -89,6 +98,9 @@ func Run(ctx context.Context, opts Options) error {
 		m.Shutdown()
 	}
 	model.Shutdown()
+	if errors.Is(err, tea.ErrProgramPanic) {
+		return fmt.Errorf("the TUI crashed (the terminal was restored): %w", err)
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, tea.ErrProgramKilled) || errors.Is(err, tea.ErrInterrupted) {
 		return nil
 	}
@@ -105,4 +117,33 @@ func utf8Locale() bool {
 		}
 	}
 	return true
+}
+
+// hangup is the signal sent when the terminal goes away.
+var hangup = syscall.SIGHUP
+
+// termCaps are what the terminal can show, from its environment.
+type termCaps struct {
+	ascii   bool // no box-drawing, braille or symbols: plain ASCII
+	noColor bool
+}
+
+// capabilities reads TERM and the opt-outs: TERM=dumb has no colour and no
+// cursor addressing worth the name, the Linux console has no symbol glyphs,
+// COMPOSE_TUI_ASCII forces ASCII, NO_COLOR any non-empty value forces no colour.
+func capabilities(getenv func(string) string) termCaps {
+	var c termCaps
+	switch getenv("TERM") {
+	case "dumb":
+		c.ascii, c.noColor = true, true
+	case "linux", "vt100":
+		c.ascii = true
+	}
+	if v, err := strconv.ParseBool(getenv("COMPOSE_TUI_ASCII")); err == nil && v {
+		c.ascii = true
+	}
+	if getenv("NO_COLOR") != "" {
+		c.noColor = true
+	}
+	return c
 }

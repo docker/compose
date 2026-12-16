@@ -1,0 +1,80 @@
+# `docker compose tui` — user guide
+
+```
+docker compose tui [--read-only]
+```
+
+It always opens on the **project list**; the project of the current directory is
+preselected. `enter` opens a project, `o` browses folders for a compose file, `ctrl+p`
+opens the command palette, `?` lists every key, `q` quits. It needs a terminal
+(otherwise it exits 1 and points to `ps`, `logs` and `events`).
+
+## The cockpit
+
+* **Service strip** — one tile per service: state (✔ healthy, ✗ unhealthy, ◔ starting,
+  building n/m while this TUI builds it), CPU and memory when the tile is wide enough.
+  `1`–`9` solo a service's logs, `0` shows all, `@` picks several, `←` `→` `tab` move the focus.
+* **Problem banner** — what is wrong and the next key (`!` diagnose). The diagnosis says
+  which dependency blocks, shows the health probe log and the recent errors.
+* **Logs** — merged, newest at the bottom. `/` searches, `f` follows, `t` timestamps,
+  `w` wraps long lines (continuation rows start with `↳`).
+* **Focus card** (wide terminals) and **details** (`enter`) — tabs: Diagnosis · Logs · Health ·
+  Stats · Config · Inspect; `]` / `[` switch.
+* **Activity** — the operations of this session with the exact `docker compose` command each one
+  ran, and what the engine did in the last 30 minutes.
+
+## Acting
+
+| Key | Does |
+|---|---|
+| `r` `s` `S` `p` `e` `o` | restart · stop · start · pause · shell · open the first port; a picker asks which service (`enter` = the focused one, a digit = that one, `*` = all) |
+| `R` `x` `ctrl+k` | force-recreate · remove stopped containers · kill — always ask first |
+| `U` | `docker compose up -d`, at once |
+| `u` / `b` | **up… / build…** dialog: space marks services, `a` marks all, `n` none, `b` cycles build (missing only → always → never), `p` cycles pull (policy → always → missing → never); the exact command is shown before `enter` runs it |
+| `W` | watch on / off (starts the stack first when needed) |
+| `D` | `down`; `v` adds volumes, `i` images (red); armed one second after it opens |
+| `ctrl+p` | palette: type part of an action and a service (“rst api”, “logs db”, “down”); the command is shown |
+
+A failed pull (`pull access denied`, unknown manifest, unreachable registry) leaves three
+lines under the error: build it instead (`b`), `docker login`, or pull policy `never`.
+`--read-only` disables every key that changes the project, and the ones that run a command in a container (`e`, `exec`, `run`, `attach`).
+
+## Every command of `docker compose`
+
+`ctrl+p`, then the name of the command (`ps`, `top`, `config`, `stop`, `cp`, `exec`, `publish`, `bridge convert`…):
+
+* a **read-only** command runs at once for the whole project, its output opens in the **viewer**
+  (`↑↓ pgup g G` scroll, `/` search, `n N` next, `w` wrap, `y` copy the command, `c` copy the output, `r` run again,
+  `esc` close — which also stops a command that streams, like `logs` or `events`);
+* `tab` opens the **form** of the command: one field per flag (space toggles, ←→ chooses, type for text),
+  the **exact command** below, validation (`--build` with `--no-build`, a number that is not one…);
+  `enter` runs it;
+* a command that changes things leaves a row in the activity; a dangerous one (`down -v`, `rm -v`,
+  `publish --with-env`, `push`, `kill`) asks first, armed after one second;
+* `exec`, `run`, `attach` and a foreground `up` (untick `--detach`) give you the terminal and bring the TUI
+  back when they end;
+* `,` **settings**: `--profile` (the declared profiles are listed), `--env-file`, `--dry-run` (every command, key or form,
+  then runs with `--dry-run` and changes nothing), `--compatibility`, `--all-resources`, `--parallel`, `--progress`.
+  A pill in the header says when something is not the default.
+
+`docs/tui/COVERAGE.md` lists every command and flag with where it is reached.
+
+## Terminals
+
+| Situation | What happens |
+|---|---|
+| smaller than 80×24 | "terminal too small" until it is enlarged |
+| `NO_COLOR`, `--ansi never`, `TERM=dumb` | no colour; selection in reverse video, keys as `[key]` |
+| non-UTF-8 locale, `TERM=linux`, `TERM=vt100`, `COMPOSE_TUI_ASCII=1` (or `true`) | ASCII borders and glyphs |
+| engine stops | banner, last known state, actions disabled; logs and events resume by themselves when it is back |
+| terminal closed (SIGHUP) | the TUI ends like `q`; containers keep running |
+
+CPU and memory: Engine stats, one sample per container every 2 s, for the containers around
+the focus (at most 12). The first sample shows `—` for CPU (a rate needs two). Windows
+containers show `—`. On Docker Desktop CPU% is relative to the VM's CPUs.
+
+## Limits (see GAPS.md)
+
+Services are alphabetical (Compose exposes no file order), watch events are parsed from text,
+declared `jobs:` are run through `docker compose run`, a build started from another shell is not
+shown on the tiles.

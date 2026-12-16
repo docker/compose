@@ -18,7 +18,7 @@ db │  └─ queue   ◔ starting    service_healthy                   ◀ blo
 api│                                                                        │   
 que│ Recent errors                               heuristic · last 200 lines │   
 ─ a│  ERROR  amqp: dial tcp queue:5672: connect: connection refused (ret…×4 │s ─
- No│                                                                        │   
-   │  l api logs  r restart  b rebuild  e shell  ! next problem  esc close  │   
+14:│                                                                        │   
+14:│  l api logs  r restart  b rebuild  e shell  ! next problem  esc close  │   
   r╰────────────────────────────────────────────────────────────────────────╯it 
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

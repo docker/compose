@@ -36,15 +36,15 @@
 │                                                                                                                           │ │          rebuild go.mod                                                │
 │                                                                                                                           │ │                                                                        │
 │                                                                                                                           │ │ Latest logs                                                        api │
-│                                                                                                                           │ │  14:06:06 ERROR amqp: dial tcp queue:5672: connect: connection refuse… │
-│                                                                                                                           │ │  14:06:12 WARN http: GET /health 503 5002ms — dependency amqp not rea… │
 │                                                                                                                           │ │  14:06:14 ERROR amqp: dial tcp queue:5672: connect: connection refuse… │
 │                                                                                                                           │ │  14:06:21 WARN http: GET /health 503 5001ms — dependency amqp not rea… │
 │                                                                                                                           │ │                                                                        │
+│                                                                                                                           │ │  ! diagnose  l solo logs  r restart  e shell  ] next tab               │
 ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰────────────────────────────────────────────────────────────────────────╯
 ╭─ activity ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ops and engine events · newest first ─╮
-│  No operation yet — U up · u up… · W watch · r restart · b build. Each one shows its docker compose command here.                                                                                    │
-│                                                                                                                                                                                                      │
+│ 14:05:41  ✔ start   queue        started 1 container                                                                                                                                                 │
+│ 14:04:08  ✗ health  api          api unhealthy                                                                                                                                                       │
+│ 13:56:22  ✔ start   cache, db, … started 8 containers                                                                                                                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- [r] restart  [b] build  [s] stop  [e] shell  [o] open  │  [!] why  [enter] details  [1-9] solo  [@] scope  │  [W] watch  [U] up  [u] up…  [D] down  │  [/] search  [P] projects  │  [?] help  [q] quit 
+ [r] restart  [b] build  [s] stop  │  [!] why  [enter] details  [1-9] solo  │  [W] watch  [U] up  [u] up…  [D] down  │  [/] search  │  [ctrl+p] palette  │  [P] projects  │  [?] help  [q] quit         
  [FOLLOW ●] [SCOPE all] [FOCUS api] [WATCH off]                                                                                                            8 services · 9 containers · 1 with a problem 

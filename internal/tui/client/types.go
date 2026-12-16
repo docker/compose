@@ -23,6 +23,8 @@ package client
 import (
 	"context"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -37,6 +39,8 @@ type Ref struct {
 	// Problem is why the compose file of this project cannot be loaded
 	// (invalid or unparsable): the project is then known by name only.
 	Problem string
+	// Settings are the global flags applied to this project (the `,` overlay).
+	Settings Settings
 }
 
 // HasModel reports whether the compose file(s) of the project are known.
@@ -261,9 +265,12 @@ func (s Service) Ports() []Port {
 // Snapshot is the state of a project at one instant.
 type Snapshot struct {
 	Ref      Ref
-	Services []Service // alphabetical (G14: the model has no order), orphans included
+	Services []Service // in the order of the compose files (alphabetical for what they do not name), orphans included
 	Loaded   bool      // the model was loaded (false = label-only)
 	LoadErr  string    // why the model could not be loaded, when it could not
+	// Volumes and Networks are what a down removes (declared by the project, not external).
+	Volumes  []string
+	Networks []string
 	// OneOffs counts the `docker compose run` containers (left out of Services).
 	OneOffs int
 	// ConfigModTime is the latest modification time of the compose files (zero when unknown).
@@ -349,6 +356,13 @@ type Action struct {
 	// Up options (OpUp, OpBuild, OpRecreate).
 	Build BuildMode // "" = the images that are missing are built
 	Pull  PullMode  // "" = each service's own pull_policy
+	// Generic command (the palette, the flag forms): Command is the path
+	// ("stop", "alpha generate"), Flags the flags set, Services and Args the
+	// positional arguments. Kind is then only a hint (OpRun, OpDown…) for the
+	// activity row.
+	Command string
+	Flags   []FlagValue
+	Args    []string
 }
 
 // BuildMode is the build policy of an up: --build, --no-build or neither.
@@ -455,6 +469,11 @@ type Client interface {
 	RunJob(ctx context.Context, ref Ref, name string, sink func(LogLine)) (int, error)
 	// Shell returns the command that opens a shell in the service, for tea.ExecProcess.
 	Shell(ref Ref, service string) (*exec.Cmd, error)
+	// Output runs the classic command of act in the project's directory and
+	// streams its output line by line; it returns the exit code.
+	Output(ctx context.Context, ref Ref, act Action, sink func(LogLine)) (int, error)
+	// Command returns the classic command of act, for tea.ExecProcess (interactive hand-off).
+	Command(ref Ref, act Action) (*exec.Cmd, error)
 	// Stats samples the resource usage of containers (gap G1: one-shot
 	// Engine stats). The answer has one entry per id, in order; OK is false
 	// for a container that could not be sampled, HasCPU is false on its
@@ -472,52 +491,181 @@ type Usage struct {
 	HasCPU   bool    // CPU is valid
 }
 
-// CLI returns the `docker compose …` command line equivalent to act.
-func (a Action) CLI(ref Ref) string {
-	base := "docker compose"
-	if ref.Name != "" && !ref.HasModel() {
-		base += " -p " + ref.Name
+// FlagValue is a flag of a generic command, in the order it is shown.
+// A boolean flag has no value; a list flag has one value per occurrence.
+type FlagValue struct {
+	Name   string
+	Values []string
+}
+
+// Settings are the global flags of `docker compose` the TUI applies to every
+// command it runs and to the model it loads (the `,` overlay).
+type Settings struct {
+	Profiles      []string
+	EnvFiles      []string
+	DryRun        bool
+	Compatibility bool
+	AllResources  bool
+	Parallel      int // 0 = the CLI default (unlimited)
+	Progress      string
+}
+
+// IsZero reports whether no global flag is set.
+func (s Settings) IsZero() bool {
+	return len(s.Profiles) == 0 && len(s.EnvFiles) == 0 && !s.DryRun && !s.Compatibility && !s.AllResources && s.Parallel == 0 && s.Progress == ""
+}
+
+// Args renders the settings as the flags that follow `docker compose`.
+func (s Settings) Args() []string {
+	var out []string
+	for _, p := range s.Profiles {
+		out = append(out, "--profile", p)
 	}
-	svc := ""
-	if len(a.Services) > 0 {
-		svc = " " + strings.Join(a.Services, " ")
+	for _, f := range s.EnvFiles {
+		out = append(out, "--env-file", f)
 	}
+	if s.DryRun {
+		out = append(out, "--dry-run")
+	}
+	if s.Compatibility {
+		out = append(out, "--compatibility")
+	}
+	if s.AllResources {
+		out = append(out, "--all-resources")
+	}
+	if s.Parallel != 0 {
+		out = append(out, "--parallel", strconv.Itoa(s.Parallel))
+	}
+	if s.Progress != "" {
+		out = append(out, "--progress", s.Progress)
+	}
+	return out
+}
+
+var defaultFileNames = map[string]bool{
+	"compose.yaml": true, "compose.yml": true, "docker-compose.yaml": true, "docker-compose.yml": true,
+	"compose.override.yaml": true, "compose.override.yml": true, "docker-compose.override.yaml": true, "docker-compose.override.yml": true,
+}
+
+// displayPrefix is what comes after `docker compose` in the command shown to
+// the user: the project when it is known by name only, the files when they are
+// not the ones compose finds by itself, then the global settings.
+func (r Ref) displayPrefix() []string {
+	var out []string
+	if r.Name != "" && !r.HasModel() {
+		out = append(out, "-p", r.Name)
+	}
+	for _, f := range r.ConfigFiles {
+		if !defaultFileNames[filepath.Base(f)] {
+			for _, g := range r.ConfigFiles {
+				out = append(out, "-f", g)
+			}
+			break
+		}
+	}
+	return append(out, r.Settings.Args()...)
+}
+
+// ExecPrefix is the prefix of the command the TUI really runs: always the
+// files and the project name, so that the command acts on this project
+// whatever the directory it is run from.
+func (r Ref) ExecPrefix() []string {
+	var out []string
+	for _, f := range r.ConfigFiles {
+		out = append(out, "-f", f)
+	}
+	if r.Name != "" {
+		out = append(out, "-p", r.Name)
+	}
+	return append(out, r.Settings.Args()...)
+}
+
+// Argv returns the arguments of the action after `docker compose` and its prefix.
+func (a Action) Argv() []string {
+	if a.Command != "" {
+		out := strings.Fields(a.Command)
+		for _, f := range a.Flags {
+			if len(f.Values) == 0 {
+				out = append(out, flagWord(a.Command, f.Name))
+			}
+			for _, v := range f.Values {
+				out = append(out, "--"+f.Name, v)
+			}
+		}
+		out = append(out, a.Services...)
+		return append(out, a.Args...)
+	}
+	svc := a.Services
 	switch a.Kind {
 	case OpUp, OpBuild, OpRecreate:
-		cmd := base + " up -d"
+		out := []string{"up", "-d"}
 		switch {
 		case a.BuildsAlways():
-			cmd += " --build"
+			out = append(out, "--build")
 		case a.Build == BuildNever:
-			cmd += " --no-build"
+			out = append(out, "--no-build")
 		}
 		if a.Pull != PullDefault {
-			cmd += " --pull " + string(a.Pull)
+			out = append(out, "--pull", string(a.Pull))
 		}
 		if a.Kind == OpRecreate {
-			cmd += " --force-recreate"
+			out = append(out, "--force-recreate")
 		}
-		return cmd + svc
+		return append(out, svc...)
 	case OpDown:
-		cmd := base + " down"
+		out := []string{"down"}
 		if a.Orphans {
-			cmd += " --remove-orphans"
+			out = append(out, "--remove-orphans")
 		}
 		if a.Volumes {
-			cmd += " --volumes"
+			out = append(out, "--volumes")
 		}
 		if a.Images {
-			cmd += " --rmi all"
+			out = append(out, "--rmi", "all")
 		}
-		return cmd
+		return out
 	case OpRemove:
-		return base + " rm -f" + svc
+		return append([]string{"rm", "-f"}, svc...)
 	case OpWatch:
-		return base + " watch" + svc
+		return append([]string{"watch"}, svc...)
 	case OpRun:
-		return base + " run --rm" + svc
-	case OpKill, OpPause, OpUnpause, OpRestart, OpStop, OpStart, OpPull:
-		return base + " " + string(a.Kind) + svc
+		return append([]string{"run", "--rm"}, svc...)
 	}
-	return base + " " + string(a.Kind) + svc
+	return append([]string{string(a.Kind)}, svc...)
+}
+
+// flagWord is a boolean flag as it is usually typed: -d, not --detach.
+func flagWord(path, name string) string {
+	if info, ok := Command(path); ok {
+		for _, f := range info.Flags {
+			if f.Name == name && f.Short != "" && f.Type == "bool" {
+				return "-" + f.Short
+			}
+		}
+	}
+	return "--" + name
+}
+
+// CLI returns the `docker compose …` command line equivalent to act.
+func (a Action) CLI(ref Ref) string {
+	return ShellJoin(append(append([]string{"docker", "compose"}, ref.displayPrefix()...), a.Argv()...))
+}
+
+// ShellJoin quotes the words that need it and joins them with spaces.
+func ShellJoin(words []string) string {
+	out := make([]string, len(words))
+	for i, w := range words {
+		out[i] = shellQuote(w)
+	}
+	return strings.Join(out, " ")
+}
+
+func shellQuote(w string) string {
+	safe := func(r rune) bool {
+		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./:=@%+,", r)
+	}
+	if w != "" && strings.IndexFunc(w, func(r rune) bool { return !safe(r) }) < 0 {
+		return w
+	}
+	return "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
 }

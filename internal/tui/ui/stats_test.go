@@ -1,3 +1,19 @@
+/*
+   Copyright 2026 Docker Compose CLI authors
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
 package ui
 
 import (
@@ -91,14 +107,17 @@ func TestBuildStepShownOnTheTile(t *testing.T) {
 	h := newHarness(t, harnessOpts{w: 200, h: 50, dark: true})
 	h.key("enter")
 	c := h.m.ck.clone()
-	c.noteBuildStep(true, "#9 [web build 6/9] RUN npm run build")
+	c.noteBuildStep(true, "#9 [web build 6/9] RUN npm run build", "")
 	h.m.ck = c
 	h.mustContain("building 6/9")
 	c = h.m.ck.clone()
-	c.noteBuildStep(true, "#11 [api 2/5] COPY . .")
+	c.noteBuildStep(true, "#11 [api 2/5] COPY . .", "")
 	assert.DeepEqual(t, c.building, map[string][2]int{"web": {6, 9}, "api": {2, 5}})
-	c.noteBuildStep(false, "#1 [x 1/2]") // only builder output counts
-	c.noteBuildStep(true, "#1 [internal] load build definition")
+	c.noteBuildStep(false, "#1 [x 1/2]", "") // only builder output counts
+	c.noteBuildStep(true, "#1 [internal] load build definition", "")
+	c.noteBuildStep(true, "#10 [ 5/13] RUN sleep 1", "worker") // a single-stage build has no name: the operation's service
+	assert.Equal(t, c.building["worker"], [2]int{5, 13})
+	delete(c.building, "worker")
 	assert.Equal(t, len(c.building), 2)
 }
 

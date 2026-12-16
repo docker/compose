@@ -1,0 +1,24 @@
+ ◆ compose  shop  ○ watch off · ✔ 3 ● 3 ◔ 1 ✗ 1                  ● engine 14:06 
+  1✗╭─ Command palette ─────────────────────────────────────────── ctrl+p ─╮    
+▌ ✗ │                                                                      │why 
+─ lo│  › ▏type: an action or a service — “rst api”, “logs db”, “down”      │es ─
+api │                                                                      │    
+prox│ ▸ up — start the stack                          docker compose up -d │    
+api │   up… — choose services, build, pull                               u │ 3/…
+queu│   build… — choose services to rebuild                              b │    
+work│   down — stop and remove the pr…docker compose down --remove-orphans │    
+db  │   watch on / off                                docker compose watch │    
+api │   diagnose the focused problem                                     ! │    
+queu│   details of the focused service                               enter │    
+api │   next tab of the focus card                                       ] │ 4/…
+mail│   logs: follow on / off                                            f │.2 …
+work│   logs: wrap long lines on / off                                   w │    
+prox│   logs: timestamps on / off                                        t │    
+db  │   logs: search                                                     / │' W…
+api │   logs: pick the services shown                                    @ │    
+queu│   logs: all services                                               0 │    
+─ ac│                                                                      │ts ─
+14:0│  enter run  tab flags  ↑↓ move  ctrl+u clear  esc close  144 matches │    
+14:0╰──────────────────────────────────────────────────────────────────────╯    
+  r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
+  FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

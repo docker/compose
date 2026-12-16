@@ -54,7 +54,12 @@ type Fake struct {
 	calls   []string
 	actions []client.Action
 
-	stats      map[string]client.Usage // container id → base sample
+	outputs    map[string]fakeOutput
+	outputCall []string
+	cmdCalls   []string
+	blockOut   bool
+	history    map[string][]client.Event // project → events of the past, replayed by Events when since reaches back
+	stats      map[string]client.Usage   // container id → base sample
 	statsCalls [][]string
 	statsErr   error
 	statsTick  int
@@ -251,7 +256,7 @@ func (f *Fake) subscribeLogs() (int, chan client.LogLine) {
 }
 
 // Events implements client.Client.
-func (f *Fake) Events(ctx context.Context, _ client.Ref, _ time.Time, sink func(client.Event)) error {
+func (f *Fake) Events(ctx context.Context, ref client.Ref, since time.Time, sink func(client.Event)) error {
 	f.mu.Lock()
 	f.nextSub++
 	id := f.nextSub
@@ -263,6 +268,14 @@ func (f *Fake) Events(ctx context.Context, _ client.Ref, _ time.Time, sink func(
 		delete(f.eventSubs, id)
 		f.mu.Unlock()
 	}()
+	f.mu.Lock()
+	past := slices.Clone(f.history[ref.Name])
+	f.mu.Unlock()
+	for _, e := range past {
+		if e.Time.After(since) {
+			sink(e)
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -491,4 +504,79 @@ func (f *Fake) Stats(_ context.Context, ids []string) ([]client.Usage, error) {
 		}
 	}
 	return out, nil
+}
+
+// SetHistory scripts the events the engine remembers for a project.
+func (f *Fake) SetHistory(project string, evs ...client.Event) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.history == nil {
+		f.history = map[string][]client.Event{}
+	}
+	f.history[project] = evs
+}
+
+type fakeOutput struct {
+	exit  int
+	lines []string
+}
+
+// SetOutput scripts what the classic command (its exact CLI) prints and its exit code.
+func (f *Fake) SetOutput(cli string, exit int, lines ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.outputs == nil {
+		f.outputs = map[string]fakeOutput{}
+	}
+	f.outputs[cli] = fakeOutput{exit: exit, lines: lines}
+}
+
+// BlockOutput makes Output wait for its context, like a command that streams.
+func (f *Fake) BlockOutput() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blockOut = true
+}
+
+// OutputCalls returns the exact CLI of every Output call.
+func (f *Fake) OutputCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.outputCall...)
+}
+
+// CommandCalls returns the exact CLI of every hand-off command built.
+func (f *Fake) CommandCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.cmdCalls...)
+}
+
+// Output implements client.Client.
+func (f *Fake) Output(ctx context.Context, ref client.Ref, act client.Action, sink func(client.LogLine)) (int, error) {
+	cli := act.CLI(ref)
+	f.mu.Lock()
+	f.outputCall = append(f.outputCall, cli)
+	out, ok := f.outputs[cli]
+	block := f.blockOut
+	f.mu.Unlock()
+	if !ok {
+		out = fakeOutput{lines: []string{"(fake) " + cli}}
+	}
+	for _, l := range out.lines {
+		sink(client.LogLine{Time: Clock, Text: l})
+	}
+	if block {
+		<-ctx.Done()
+		return -1, ctx.Err()
+	}
+	return out.exit, nil
+}
+
+// Command implements client.Client.
+func (f *Fake) Command(ref client.Ref, act client.Action) (*exec.Cmd, error) {
+	f.mu.Lock()
+	f.cmdCalls = append(f.cmdCalls, act.CLI(ref))
+	f.mu.Unlock()
+	return exec.Command("true"), nil
 }

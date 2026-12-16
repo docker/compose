@@ -1,0 +1,50 @@
+ ◆ compose  shop  │  ○ watch off  │  8 services  ✔ 3 ● 3 ◔ 1 ✗ 1  │  compose.yaml + compose.override.yaml  ~/src/shop                            context desktop-linux  │  ● engine 29.1.2  │  14:06:22 
+                                                                                                                                                                                                        
+╭───────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮
+│ 1 api                 │ │ 2 cache              │ │ 3 db                 │ │ 4 mail               │ │ 5 proxy              │ │ 6 queue              │ │ 7 web                │ │ 8 worker ×2          │
+│ ✗ unhealthy           │ │ ✔ healthy            │ │ ✔ healthy            │ │ ● running            │ │ ● running :80        │ │ ◔ starting           │ │ ✔ healthy            │ │ ● running 2/2        │
+╰───────────────────────╯ ╰──────────────────────╯ ╰──────────────────────╯ ╰──────────────────────╯ ╰──────────────────────╯ ╰──────────────────────╯ ╰──────────────────────╯ ╰──────────────────────╯
+                                                                                                                                                                                                        
+▌ ✗ api is unhealthy  ·  waits on queue ◔ starting                                                                                               problem 1 of 1   ! diagnose   l solo logs   r restart  
+                                                                                                                                                                                                        
+╭─ logs · all services ──────────────────────────────────────────────────────────────────────────── ● following · 23 lines ─╮ ╭─ ✗ api · focus ────────────────────────────────────────────── enter ⤢ ─╮
+│ 14:06:00.120 api    │ INFO starting shop-api v0.14.2 (go1.26.11) env=dev                                                  │ │   Diagnosis │ Logs │ Health │ Stats │ Config │ Inspect                 │
+│ 14:06:00.124 api    │ INFO db: connected postgres://db:5432/shop pool=20                                                  │ │  ✗ UNHEALTHY   ·  restarts 0                                           │
+│ 14:06:00.131 api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 1/∞ in 2s)                      │ │                                                                        │
+│ 14:06:00.902 queue  │ info Starting RabbitMQ 4.1.2 on Erlang 27.3 — booting 14 plugins                                    │ │ Probable cause                                                inferred │
+│ 14:06:01.230 worker │ info worker[1] polling jobs queue=default concurrency=8                                             │ │  api needs queue (depends_on: service_healthy)                         │
+│ 14:06:02.133 api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 2/∞ in 4s)                      │ │  queue is still ◔ starting                                             │
+│ 14:06:02.510 db     │ LOG duration: 1.551 ms  statement: SELECT count(*) FROM jobs WHERE state = 'ready'                  │ │                                                                        │
+│ 14:06:03.004 worker │ warn worker[2] job 8812 retrying: upstream api returned 503                                         │ │ Healthcheck                         every 10s · timeout 5s · retries 3 │
+│ 14:06:04.411 api    │ WARN http: GET /health 5╭─ Settings · global flags ────────────────────────────────────────────────────────────────────────────╮lhost:8080/health                              │
+│ 14:06:05.016 proxy  │ INF GET /api/products 20│ ▸ --profile                 ▏                                                                        │e Unavailable                               5s │
+│ 14:06:06.137 api    │ ERROR amqp: dial tcp que│   --env-file                                                                                         │e Unavailable                               5s │
+│ 14:06:07.840 queue  │ info Ready to start clie│   --dry-run                 [ ]                                                                      │ter 5s                                      5s │
+│ 14:06:09.913 worker │ info worker[1] job 8810 │   --compatibility           [ ]                                                                      │                                          12ms │
+│ 14:06:10.221 db     │ LOG checkpoint starting:│   --all-resources           [ ]                                                                      │                                               │
+│ 14:06:12.004 api    │ WARN http: GET /health 5│   --parallel                                                                                         │                                     condition │
+│ 14:06:13.388 queue  │ warn Waiting for Mnesia │   --progress                ‹ unset ›                                                                │  service_healthy                              │
+│ 14:06:14.137 api    │ ERROR amqp: dial tcp que│  --profile: enable the services of a profile (space marks; none declared: type names)                │  service_started                              │
+│ 14:06:15.770 mail   │ INF [smtp] message 1f3a │  $ docker compose <command>                                                                          │  service_healthy                   ◀ blocking │
+│ 14:06:17.250 worker │ warn worker[2] job 8813 │  enter applies: the compose file and the containers are read again                                   │                                               │
+│ 14:06:18.940 proxy  │ INF GET /api/cart 503 50│                                                                                                      │                    heuristic · last 200 lines │
+│ 14:06:20.006 db     │ LOG duration: 0.912 ms  │  ↑↓ field  space toggle  ←→ choose  enter apply  esc cancel                                          │ueue:5672: connect: connection refused (ret…×4 │
+│ 14:06:21.412 api    │ WARN http: GET /health 5╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯                                               │
+│ 14:06:22.030 queue  │ info Server startup complete; 14 plugins started.                                                   │ │  ports   8080→8080                                                     │
+│                                                                                                                           │ │  image   shop-api:dev                                                  │
+│                                                                                                                           │ │  watch   sync ./api                                                    │
+│                                                                                                                           │ │          rebuild go.mod                                                │
+│                                                                                                                           │ │                                                                        │
+│                                                                                                                           │ │ Latest logs                                                        api │
+│                                                                                                                           │ │  14:06:14 ERROR amqp: dial tcp queue:5672: connect: connection refuse… │
+│                                                                                                                           │ │  14:06:21 WARN http: GET /health 503 5001ms — dependency amqp not rea… │
+│                                                                                                                           │ │                                                                        │
+│                                                                                                                           │ │  ! diagnose  l solo logs  r restart  e shell  ] next tab               │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰────────────────────────────────────────────────────────────────────────╯
+╭─ activity ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ops and engine events · newest first ─╮
+│ 14:05:41  ✔ start   queue        started 1 container                                                                                                                                                 │
+│ 14:04:08  ✗ health  api          api unhealthy                                                                                                                                                       │
+│ 13:56:22  ✔ start   cache, db, … started 8 containers                                                                                                                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  r  restart   b  build   s  stop  │   !  why   enter  details   1-9  solo  │   W  watch   U  up   u  up…   D  down  │   /  search  │   ctrl+p  palette  │   P  projects  │   ?  help   q  quit         
+  FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                                                                                             8 services · 9 containers · 1 with a problem 

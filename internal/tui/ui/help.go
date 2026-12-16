@@ -51,6 +51,12 @@ func helpSections(screen screenID) []helpSection {
 				{"/", "filter by name or folder"},
 				{"r", "refresh the list"},
 			}},
+			{"Any command (ctrl+p, then its name)", []helpRow{
+				{"enter", "read-only commands (ps, top, config, images, logs…) run at once; the output opens in a viewer"},
+				{"tab", "the form of the command: one field per flag, the exact command shown below it"},
+				{"viewer", "↑↓ pgup g G scroll · / search · n N next · w wrap · y copy command · c copy output · r again · esc closes and stops it"},
+				{"hand-off", "exec, run, attach and a foreground up give you the terminal back when they end"},
+			}},
 			{"Anywhere", []helpRow{{"?", "this help"}, {"q  ctrl+c", "quit"}}},
 		}
 	case scrBrowser:
@@ -101,8 +107,21 @@ func helpSections(screen screenID) []helpSection {
 			{"W", "watch on / off (starts the stack first if needed)"},
 			{"D", "down — asks; v adds volumes, i images"},
 		}},
-		{"Logs", []helpRow{{"/", "search (enter keeps it, esc clears)"}, {"↑ ↓  pgup pgdn", "scroll: pauses following"}, {"G  end", "resume following"}, {"f", "follow on / off"}, {"t", "timestamps"}}},
-		{"Anywhere", []helpRow{{"P", "back to the project list"}, {"?", "this help"}, {"q  ctrl+c", "quit (asks when operations run)"}}},
+		{"Logs", []helpRow{
+			{"/", "search (enter keeps it, esc clears)"},
+			{"↑ ↓  pgup pgdn", "scroll: pauses following"},
+			{"G  end", "resume following"},
+			{"f", "follow on / off"},
+			{"w", "wrap long lines on / off (continuation rows start with ↳)"},
+			{"t", "timestamps"},
+		}},
+		{"Anywhere", []helpRow{
+			{"ctrl+p", "palette: every action and every docker compose command by name; enter runs, tab opens its flags"},
+			{",", "settings: profiles, env files, dry-run, parallel, progress — applied to everything"},
+			{"P", "back to the project list"},
+			{"?", "this help"},
+			{"q  ctrl+c", "quit (asks when operations run)"},
+		}},
 	}
 }
 

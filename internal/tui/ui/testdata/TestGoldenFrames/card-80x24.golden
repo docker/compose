@@ -18,7 +18,7 @@ db │  14:06:20 LOG duration: 0.912 ms  statement: UPDATE jobs SET state = … 
 api│                                                                        │   
 que│  ] next tab  r restart  b build  e shell  l solo logs  esc close       │   
 ─ a╰────────────────────────────────────────────────────────────────────────╯s ─
- No operation yet — U up · u up… · W watch · r restart · b build                
-                                                                                
+14:05  ✔ start   queue   started 1 container                                    
+14:04  ✗ health  api     api unhealthy                                          
   r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
   FOLLOW ●   SCOPE all   FOCUS db   WATCH off                                   

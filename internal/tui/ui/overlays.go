@@ -18,6 +18,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +35,9 @@ const (
 	ovHelp
 	ovPicker
 	ovUp
+	ovPalette
+	ovViewer
+	ovForm
 	ovConfirm
 	ovDiag
 	ovCard
@@ -73,12 +77,22 @@ type confirm struct {
 	canVols bool
 	canOrph bool
 	canImg  bool
+	// generic: a command of the form or the palette; it runs as the classic
+	// command in the viewer, or in the terminal (handoff)
+	vols     []string // the volumes a down --volumes deletes
+	generic  bool
+	handoff  bool
+	mutating bool
+	danger   bool
 }
 
 type overlay struct {
 	kind    overlayKind
 	pk      picker
 	up      upDialog
+	pal     palette
+	vw      viewerState
+	fm      formState
 	cf      confirm
 	helpTop int
 	service string // diag/card target
@@ -333,6 +347,10 @@ func (m Model) openConfirm(act client.Action) (Model, tea.Cmd) {
 	case client.OpDown:
 		cf.title = fmt.Sprintf("Stop and remove the %s project?", c.ref.Name)
 		cf.lines = []string{fmt.Sprintf("%d containers (%d services) and the networks are removed.", containerCount(c.snap), len(c.snap.Services))}
+		if len(c.snap.Networks) > 0 {
+			cf.lines = append(cf.lines, "networks: "+strings.Join(c.snap.Networks, ", "))
+		}
+		cf.vols = c.snap.Volumes
 		cf.canVols, cf.canOrph, cf.canImg = true, true, true
 	case client.OpKill:
 		cf.title = "Kill " + target + "?"
@@ -366,9 +384,25 @@ func (m Model) keysConfirm(k tea.KeyPressMsg) (Model, tea.Cmd) {
 		if cf.canImg {
 			cf.act.Images = !cf.act.Images
 		}
+	case "f":
+		if !cf.generic && cf.act.Kind == client.OpDown {
+			act := cf.act
+			return m.openFormWith("down", func(f *formState) {
+				f.setBool("remove-orphans", act.Orphans)
+				f.setBool("volumes", act.Volumes)
+				if act.Images {
+					if fl := f.field("rmi"); fl != nil {
+						fl.choice = slices.Index(fl.choices, "all")
+					}
+				}
+			})
+		}
 	case "y", "enter":
 		if !cf.armed {
 			return m, nil // typed ahead: ignored until armed
+		}
+		if cf.generic {
+			return m.executeGeneric(cf.act, cf.handoff, cf.mutating)
 		}
 		m.ov = overlay{}
 		return m.runAction(cf.act)
@@ -387,6 +421,13 @@ func (m Model) viewOverlay(r rend) string {
 		return m.viewPicker(r)
 	case ovUp:
 		return m.viewUp(r)
+	case ovPalette:
+		return m.viewPalette(r)
+	case ovViewer:
+		return m.viewViewer(r)
+	case ovForm:
+		return m.viewForm(r)
+
 	case ovConfirm:
 		return m.viewConfirm(r)
 	case ovDiag:
@@ -470,7 +511,7 @@ func (m Model) viewConfirm(r rend) string {
 	p := r.with(t.panel)
 	cf := m.ov.cf
 	width := min(m.width-8, 70)
-	danger := cf.act.Volumes || cf.act.Images
+	danger := cf.act.Volumes || cf.act.Images || cf.danger
 	bc := t.warn
 	if danger {
 		bc = t.err
@@ -495,12 +536,19 @@ func (m Model) viewConfirm(r rend) string {
 		body = append(body, check(cf.act.Orphans, "o", "remove orphans", "services removed from the file", false))
 	}
 	if cf.canVols {
-		body = append(body, check(cf.act.Volumes, "v", "delete volumes", "named and anonymous: data is lost", true))
+		detail := "named and anonymous: data is lost"
+		if len(cf.vols) > 0 {
+			detail = strings.Join(cf.vols, ", ") + " (and anonymous ones)"
+		}
+		body = append(body, check(cf.act.Volumes, "v", "delete volumes", detail, true))
 	}
 	if cf.canImg {
 		body = append(body, check(cf.act.Images, "i", "delete images", "images of the services", true))
 	}
-	body = append(body, "", p.sp(1)+p.txt(t.muted, "equivalent command"), p.sp(1)+p.txt(t.faint, "$ ")+p.txt(t.fg, cf.act.CLI(m.ck.ref)), "")
+	if cf.canImg {
+		body = append(body, p.sp(1)+p.keycap("f")+p.txt(t.sub, " more flags: timeout, rmi local…"))
+	}
+	body = append(body, "", p.sp(1)+p.txt(t.muted, "equivalent command"), p.sp(1)+p.txt(t.faint, "$ ")+p.txt(t.fg, cf.act.CLI(m.refNow())), "")
 	if danger {
 		body = append(body, p.sp(1)+p.bold(t.err, t.ch("▲", "!")+" data will be permanently deleted"), "")
 	}
@@ -532,6 +580,8 @@ func (m Model) viewConfirm(r rend) string {
 
 func verbLabel(a client.Action) string {
 	switch {
+	case a.Command != "":
+		return "Run " + firstWord(a.Command)
 	case a.Kind == client.OpDown && (a.Volumes || a.Images):
 		return "Down and delete data"
 	case a.Kind == client.OpDown:
@@ -556,4 +606,17 @@ func (m Model) viewQuit(r rend) string {
 		"",
 	}
 	return p.box(p.bold(t.fg, "quit?"), "", body, min(m.width-8, 64), len(body)+2, t.warn)
+}
+
+// openGenericConfirm asks before a command of the form or the palette runs.
+func (m Model) openGenericConfirm(act client.Action, f formState, danger []string) (Model, tea.Cmd) {
+	id := m.ov.cf.id + 1
+	cf := confirm{id: id, act: act, generic: true, handoff: f.foreground(), mutating: f.mutating(), danger: len(danger) > 0}
+	cf.title = "Run " + f.path + "?"
+	cf.lines = []string{f.info.Short}
+	if len(danger) > 0 {
+		cf.lines = append(cf.lines, "Dangerous flags: "+strings.Join(danger, " ")+" (data is deleted or leaves this machine).")
+	}
+	m.ov = overlay{kind: ovConfirm, cf: cf}
+	return m, tea.Tick(time.Second, func(time.Time) tea.Msg { return armMsg{id: id} })
 }

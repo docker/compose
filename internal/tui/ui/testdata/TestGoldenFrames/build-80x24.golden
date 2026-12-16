@@ -17,8 +17,8 @@ prox│                                                                      │
 db  │  target 2 of 8 marked                                                │' W…
 api │  $ docker compose up -d --build api cache                            │    
 queu│                                                                      │    
-─ ac│  enter run  space mark  a all  n none  / find  esc cancel            │ts ─
- No ╰──────────────────────────────────────────────────────────────────────╯    
-                                                                                
+─ ac│  enter run  space mark  a all  n none  / find  f more flags  esc ca… │ts ─
+14:0╰──────────────────────────────────────────────────────────────────────╯    
+14:04  ✗ health  api     api unhealthy                                          
   r  restart  │   !  why  │   W  watch   U  up   D  down  │   ?  help   q  quit 
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  
