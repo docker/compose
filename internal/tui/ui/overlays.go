@@ -291,10 +291,11 @@ func (m Model) applyVerb(kind client.OpKind, names []string) (Model, tea.Cmd) {
 		return m.openPort(names)
 	}
 	for _, n := range names {
-		if svc, ok := m.ck.snap.Service(n); ok && svc.Job && kind != client.OpRestart && kind != client.OpBuild && kind != client.OpStart {
+		svc, ok := m.ck.snap.Service(n)
+		if ok && svc.Job && kind != client.OpRestart && kind != client.OpBuild && kind != client.OpStart {
 			return m.toast(n+" is a job: r runs it, there is nothing to "+string(kind), true)
 		}
-		if svc, ok := m.ck.snap.Service(n); ok && svc.Disabled {
+		if ok && svc.Disabled {
 			if len(svc.Profiles) == 0 {
 				return m.toast(n+" is not part of the project right now (disabled by a profile)", true)
 			}
@@ -305,9 +306,6 @@ func (m Model) applyVerb(kind client.OpKind, names []string) (Model, tea.Cmd) {
 		// a job is not restarted, it is run again
 		if jobs, rest := m.splitJobs(names); len(jobs) > 0 {
 			mm, cmd := m.runJobs(jobs)
-			if len(rest) == 0 && len(names) > 0 {
-				return mm, cmd
-			}
 			if len(rest) > 0 {
 				m2, cmd2 := mm.applyVerb(kind, rest)
 				return m2, tea.Batch(cmd, cmd2)
@@ -338,19 +336,29 @@ func (m Model) openConfirm(act client.Action) (Model, tea.Cmd) {
 	if why, ok := m.mutable(); !ok {
 		return m.toast(why, true)
 	}
-	m.ov.kind = ovConfirm
 	id := m.ov.cf.id + 1
 	cf := confirm{id: id, act: act}
 	c := m.ck
 	target := opTarget(act)
+	name := m.refNow().Name
 	switch act.Kind {
+	case client.OpUp:
+		cf.title = fmt.Sprintf("Start the %s project?", name)
+		cf.lines = []string{"Its services are created and started, in the background."}
+	case client.OpStop:
+		cf.title = fmt.Sprintf("Stop the %s project?", name)
+		cf.lines = []string{"The containers are stopped, not removed."}
 	case client.OpDown:
-		cf.title = fmt.Sprintf("Stop and remove the %s project?", c.ref.Name)
-		cf.lines = []string{fmt.Sprintf("%d containers (%d services) and the networks are removed.", containerCount(c.snap), len(c.snap.Services))}
-		if len(c.snap.Networks) > 0 {
-			cf.lines = append(cf.lines, "networks: "+strings.Join(c.snap.Networks, ", "))
+		cf.title = fmt.Sprintf("Stop and remove the %s project?", name)
+		if c == nil { // on the project list, nothing has been read yet
+			cf.lines = []string{"The containers and the networks are removed."}
+		} else {
+			cf.lines = []string{fmt.Sprintf("%d containers (%d services) and the networks are removed.", containerCount(c.snap), len(c.snap.Services))}
+			if len(c.snap.Networks) > 0 {
+				cf.lines = append(cf.lines, "networks: "+strings.Join(c.snap.Networks, ", "))
+			}
+			cf.vols = c.snap.Volumes
 		}
-		cf.vols = c.snap.Volumes
 		cf.canVols, cf.canOrph, cf.canImg = true, true, true
 	case client.OpKill:
 		cf.title = "Kill " + target + "?"
@@ -500,12 +508,10 @@ func (m Model) viewPicker(r rend) string {
 	body = append(body, p.sp(1)+filter, p.sp(1)+p.txt(t.muted, hints))
 	if pk.purpose == pickVerb {
 		act := client.Action{Kind: pk.verb}
-		cli := act.CLI(m.ck.ref)
 		if pk.cursor < len(vis) {
 			act.Services = []string{vis[pk.cursor].name}
-			cli = act.CLI(m.ck.ref)
 		}
-		body = append(body, p.sp(1)+p.txt(t.faint, "$ ")+p.txt(t.fg, cli))
+		body = append(body, p.sp(1)+p.txt(t.faint, "$ ")+p.txt(t.fg, act.CLI(m.ck.ref)))
 	}
 	return p.box(p.bold(t.fg, pk.title), p.txt(t.muted, pk.key), body, width, len(body)+2, t.accent)
 }
@@ -548,8 +554,6 @@ func (m Model) viewConfirm(r rend) string {
 	}
 	if cf.canImg {
 		body = append(body, check(cf.act.Images, "i", "delete images", "images of the services", true))
-	}
-	if cf.canImg {
 		body = append(body, p.sp(1)+p.keycap("f")+p.txt(t.sub, " more flags: timeout, rmi local…"))
 	}
 	body = append(body, "", p.sp(1)+p.txt(t.muted, "equivalent command"), p.sp(1)+p.txt(t.faint, "$ ")+p.txt(t.fg, cf.act.CLI(m.refNow())), "")
@@ -562,15 +566,11 @@ func (m Model) viewConfirm(r rend) string {
 	} else {
 		yes += " "
 	}
-	ybg := t.warn
-	if danger {
-		ybg = t.err
-	}
 	var yesBtn, noBtn string
 	if t.NoColor {
 		yesBtn, noBtn = "[ "+strings.TrimSpace(yes)+" ]", "[ esc  Cancel ]"
 	} else {
-		yesStyle := lipgloss.NewStyle().Background(ybg).Foreground(t.onAcc).Bold(true)
+		yesStyle := lipgloss.NewStyle().Background(bc).Foreground(t.onAcc).Bold(true)
 		if !cf.armed {
 			yesStyle = yesStyle.Faint(true)
 		}
@@ -590,6 +590,10 @@ func verbLabel(a client.Action) string {
 		return "Down and delete data"
 	case a.Kind == client.OpDown:
 		return "Down"
+	case a.Kind == client.OpUp:
+		return "Up"
+	case a.Kind == client.OpStop:
+		return "Stop"
 	case a.Kind == client.OpKill:
 		return "Kill"
 	case a.Kind == client.OpRemove:

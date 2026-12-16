@@ -140,6 +140,10 @@ func TestClosingTheViewerCancelsTheCommand(t *testing.T) {
 	h.waitContain("running")
 	h.key("esc") // goleak (TestMain) fails the package if the command's goroutines survive
 	assert.Assert(t, h.m.ov.kind == ovNone)
+	h.key("/")
+	h.send(tea.PasteMsg{Content: "nee\ndle"}) // a paste types into the search, minus its control runes
+	assert.Equal(t, h.m.ck.query.val, "needle")
+	h.key("esc")
 }
 
 func TestViewerSearchScrollAndWrap(t *testing.T) {
@@ -215,6 +219,10 @@ func TestSettingsPrefixEveryCommandAndDryRunRoutesToTheViewer(t *testing.T) {
 	h.keysSeq("enter", ",")
 	h.mustContain("Settings")
 	h.mustContain("$ docker compose <command>")
+	// a path with a space survives opening the settings
+	m := h.m
+	m.settings.EnvFiles = []string{"my env.file", "b.env"}
+	assert.DeepEqual(t, m.openSettings().ov.fm.settingsOf().EnvFiles, []string{"my env.file", "b.env"})
 	for i, fl := range h.m.ov.fm.fields {
 		if fl.name == "dry-run" {
 			h.m.ov.fm.fields[i].on = true
@@ -395,6 +403,11 @@ func TestACommandThatChangesTheProjectIsARunningOperationInTheViewer(t *testing.
 	assert.Equal(t, h.m.runningOps(), 1)
 	h.key("ctrl+c") // asks before quitting
 	assert.Assert(t, h.m.ov.kind == ovQuit)
+	h.send(tea.PasteMsg{Content: "y"}) // a paste never answers the box
+	assert.Assert(t, h.m.ov.kind == ovQuit)
+	h.key("esc") // back to the viewer, whose run is still counted and still cancellable
+	assert.Assert(t, h.m.ov.kind == ovViewer)
+	assert.Equal(t, h.m.runningOps(), 1)
 	h.key("esc")
 }
 

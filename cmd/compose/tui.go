@@ -30,6 +30,7 @@ import (
 
 	"github.com/docker/compose/v5/internal"
 	"github.com/docker/compose/v5/internal/tui"
+	clientapi "github.com/docker/compose/v5/internal/tui/client"
 	"github.com/docker/compose/v5/internal/tui/client/sdk"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/compose/v5/pkg/compose"
@@ -51,9 +52,10 @@ func tuiCommand(p *ProjectOptions, dockerCli command.Cli, backendOptions *Backen
 			"browser and ? for the keys.",
 		Args:              cobra.NoArgs,
 		ValidArgsFunction: cobra.NoFileCompletions,
-		RunE: AdaptCmd(func(ctx context.Context, cmd *cobra.Command, _ []string) error {
-			return runTUI(ctx, cmd, dockerCli, backendOptions, opts)
-		}),
+		// not AdaptCmd: the TUI owns signal handling (bubbletea ignores SIGINT/SIGTERM while a child process has the terminal)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runTUI(cmd.Context(), cmd, dockerCli, backendOptions, opts)
+		},
 	}
 	cmd.Flags().BoolVar(&opts.readOnly, "read-only", false, "Disable every action that changes the project")
 	return cmd
@@ -83,20 +85,26 @@ func runTUI(ctx context.Context, cmd *cobra.Command, dockerCli command.Cli, back
 	if err != nil {
 		return err
 	}
+	dryRun, _ := cmd.Flags().GetBool("dry-run") // the spawned `docker compose` commands only get it through the Settings
 	return tui.Run(ctx, tui.Options{
 		Client:      client,
 		Interactive: interactive,
 		NoColor:     tuiNoColor(cmd),
 		ReadOnly:    opts.readOnly,
+		Settings: clientapi.Settings{
+			Profiles:      opts.Profiles,
+			EnvFiles:      opts.EnvFiles,
+			Compatibility: opts.Compatibility,
+			AllResources:  opts.All,
+			DryRun:        dryRun,
+		},
 	})
 }
 
 // tuiNoColor reads the root --ansi flag the way PersistentPreRunE resolves it
-// (there is no getter): NO_COLOR, COMPOSE_ANSI and --ansi never / --no-ansi.
+// (there is no getter): COMPOSE_ANSI and --ansi never / --no-ansi. NO_COLOR is
+// honoured by tui.Run.
 func tuiNoColor(cmd *cobra.Command) bool {
-	if v := os.Getenv("NO_COLOR"); v != "" {
-		return true
-	}
 	composeCmd, err := findComposeCommand(cmd)
 	if err != nil {
 		return false

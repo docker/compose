@@ -283,18 +283,6 @@ func (m Model) keysPalette(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// keyFor builds the key press a palette item stands for.
-func keyFor(s string) tea.KeyPressMsg {
-	switch s {
-	case "enter":
-		return tea.KeyPressMsg{Code: tea.KeyEnter}
-	case "esc":
-		return tea.KeyPressMsg{Code: tea.KeyEscape}
-	}
-	r := []rune(s)
-	return tea.KeyPressMsg{Code: r[0], Text: s}
-}
-
 func (m Model) runPalette(it palItem) (tea.Model, tea.Cmd) {
 	switch it.mode {
 	case palVerb:
@@ -322,14 +310,14 @@ func (m Model) runPalette(it palItem) (tea.Model, tea.Cmd) {
 		if it.key == "," {
 			return m.openSettings(), nil
 		}
-		if m.screen == scrProjects {
-			return m.keysProjects(keyFor(it.key))
-		}
 		if it.key == "?" {
 			m.ov = overlay{kind: ovHelp}
 			return m, nil
 		}
-		return m.keysCockpit(keyFor(it.key))
+		if m.screen == scrProjects {
+			return m.keysProjects(parseKey(it.key))
+		}
+		return m.keysCockpit(parseKey(it.key))
 	}
 	return m, nil
 }

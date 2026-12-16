@@ -196,7 +196,7 @@ func TestDeclaredJobsAreRunWithRAndReportTheirExit(t *testing.T) {
 	h := newHarness(t, harnessOpts{w: 200, h: 50, dark: true, fake: withJobs()})
 	h.key("enter")
 	h.mustContain("job · manual") // never run
-	h.keysSeq("tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab")
+	h.keysSeq("right", "right", "right", "right", "right", "right", "right", "right")
 	h.mustContain("run job") // the footer says what r does on a job
 	h.keysSeq("r", "9")      // migrate
 	h.waitFor("the job to end", func() bool { return !h.m.ck.opRunning() })

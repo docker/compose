@@ -22,6 +22,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -79,6 +80,17 @@ type opRun struct {
 	pump   *pump[opItem]
 }
 
+// paneID is the section of the project screen the keys act on: the service
+// strip, the logs, and the details, which only exist beside the logs when the
+// terminal is wide enough to show them (otherwise enter opens them in a popup).
+type paneID int
+
+const (
+	paneServices paneID = iota
+	paneLogs
+	paneDetails
+)
+
 type watchRun struct {
 	cancel context.CancelFunc
 	ctx    context.Context
@@ -99,6 +111,7 @@ type cockpit struct {
 	started  time.Time // when the cockpit opened: older events are history
 	focus    int
 	tab      int // active tab of the focus card
+	pane     paneID
 	scope    map[string]bool
 	buf      *logbuf.Buffer
 	follow   bool
@@ -120,7 +133,6 @@ type cockpit struct {
 	refreshDue  bool
 	lastRefresh time.Time
 	insp        map[string]inspEntry
-	ticks       int
 	seen        map[string]stateAt
 
 	inspAsked map[string]time.Time // when the engine was last asked about a service
@@ -350,7 +362,6 @@ func (m Model) onSnapshot(msg snapshotMsg) (Model, tea.Cmd) {
 		c.snapErr = firstLine(msg.err.Error())
 		m.ck = c
 		m.engineOK = false
-		m.engineEr = c.snapErr
 		return m, nil
 	}
 	if c.stale {
@@ -484,12 +495,7 @@ func (c *cockpit) reading(m Model, r rend, name, what string) string {
 	return r.sp(1) + r.txt(t.muted, what+" "+t.glyph(client.StateBuilding, m.spin))
 }
 
-func (c *cockpit) matches(l logbuf.Line) bool {
-	if len(c.scope) > 0 && !c.scope[l.Service] {
-		return false
-	}
-	return c.query.val == "" || l.Note || strings.Contains(strings.ToLower(l.Text), strings.ToLower(c.query.val))
-}
+func (c *cockpit) matches(l logbuf.Line) bool { return c.filter().Matches(l) }
 
 // maxLine bounds the memory of one stored log line.
 const maxLine = 8192
@@ -644,7 +650,6 @@ func (c *cockpit) pushEventActivity(e client.Event, kind string, st client.State
 
 func (c *cockpit) onTick(m *Model) []tea.Cmd {
 	var cmds []tea.Cmd
-	c.ticks++
 	due := c.refreshDue && m.now.Sub(c.lastRefresh) >= 300*time.Millisecond
 	if c.stale {
 		due = m.now.Sub(c.lastRefresh) >= 3*time.Second
@@ -694,10 +699,11 @@ func (m Model) runAction(act client.Action) (Model, tea.Cmd) {
 		mm, cmd := m.toast(why, true)
 		return mm, cmd
 	}
-	if m.settings.DryRun && act.Kind != client.OpWatch && act.Kind != client.OpRun {
-		// the SDK would print its dry-run report on the terminal (G7/G28): run the classic command
+	dry := m.settings.DryRun && act.Kind != client.OpWatch && act.Kind != client.OpRun
+	if m.ck == nil || dry {
+		// no cockpit (the project list), or the SDK would print its dry-run report on the terminal (G7/G28): run the classic command
 		argv := act.Argv()
-		return m.openViewer(client.Action{Command: argv[0], Args: argv[1:]}, false)
+		return m.openViewer(client.Action{Command: argv[0], Args: argv[1:]}, !dry)
 	}
 	if needsModel(act.Kind) && m.ck.loadProblem() != "" && !m.ck.snap.Loaded {
 		return m.toast("the compose file is invalid: "+firstLine(m.ck.loadProblem()), true)
@@ -805,10 +811,7 @@ func (m Model) onOp(msg opMsg) (Model, tea.Cmd) {
 // progress folds an operation update in: the percentage is the share of
 // resources reported done among those seen so far.
 func (a *activity) progress(u client.OpUpdate) {
-	a.seen = maps.Clone(a.seen)
-	if a.seen == nil {
-		a.seen = map[string]bool{}
-	}
+	a.seen = cloneSet(a.seen)
 	if strings.HasPrefix(u.Resource, "Container ") && u.Status == "done" {
 		a.outcome = maps.Clone(a.outcome)
 		if a.outcome == nil {
@@ -829,8 +832,7 @@ func (a *activity) progress(u client.OpUpdate) {
 		a.text = strings.TrimSpace(u.Resource + " " + u.Text)
 	}
 	if mm := buildLine.FindStringSubmatch(u.Text); u.Resource == "build" && mm != nil {
-		var i, n int
-		_, _ = fmt.Sscanf(mm[1]+" "+mm[2], "%d %d", &i, &n)
+		i, n := parseStep(mm[1], mm[2])
 		if n > 0 {
 			a.pct = i * 100 / n
 		}
@@ -851,8 +853,7 @@ func (c *cockpit) noteBuildStep(isBuild bool, text, owner string) {
 	if mm == nil {
 		return
 	}
-	var i, n int
-	_, _ = fmt.Sscanf(mm[2]+" "+mm[3], "%d %d", &i, &n)
+	i, n := parseStep(mm[2], mm[3])
 	if n == 0 {
 		return
 	}
@@ -892,17 +893,15 @@ func (c *cockpit) buildOwner(target string) string {
 // read and scrolled; the activity line only has room for its first line.
 func (c *cockpit) noteFailure(now time.Time, err error, pulls bool) {
 	var lines []string
-	for _, l := range strings.Split(strings.TrimSpace(err.Error()), "\n") {
-		lines = append(lines, wrapText(strings.TrimSpace(l), 88)...)
+	for _, l := range strings.Split(err.Error(), "\n") {
+		lines = append(lines, wrapText(l, 88)...)
 	}
 	for i, l := range lines {
 		if i >= 12 {
 			c.addNote(now, "", fmt.Sprintf("… %d more lines", len(lines)-i))
 			break
 		}
-		if l = strings.TrimSpace(l); l != "" {
-			c.addNote(now, "", "✗ "+l)
-		}
+		c.addNote(now, "", "✗ "+l)
 	}
 	if !pulls {
 		return
@@ -999,7 +998,7 @@ func doneText(a activity, now time.Time) string {
 
 func (m Model) runningOps() int {
 	n := 0
-	if m.ov.kind == ovViewer && m.ov.vw.running && m.ov.vw.mutating {
+	if m.ov.vw.running && m.ov.vw.mutating {
 		n++ // a command that changes the project, still running in the viewer
 	}
 	if m.ck == nil {
@@ -1084,6 +1083,13 @@ func (m Model) toggleWatch() (Model, tea.Cmd) {
 	}
 }
 
+// parseStep reads the "i/n" digits captured by buildLine and buildStep.
+func parseStep(a, b string) (i, n int) {
+	i, _ = strconv.Atoi(a)
+	n, _ = strconv.Atoi(b)
+	return i, n
+}
+
 // buildLine matches the step counter of the builder's plain output: "#7 [web 4/9] RUN npm ci".
 var buildLine = regexp.MustCompile(`\[[^\]]*?(\d+)/(\d+)\]`)
 
@@ -1112,7 +1118,7 @@ func (m Model) onWatch(msg watchMsg) (Model, tea.Cmd) {
 		case "disabled":
 			c.watchOn = false
 			c.endWatch(now)
-			c.addNote(now, "", "watch disabled")
+			c.addNote(now, "", text)
 		case "sync":
 			c.addNote(now, ev.service, "watch: synced "+ev.service)
 			c.addActivity(activity{at: now, end: now, kind: "watch", target: ev.service, state: client.StateHealthy, text: "synced after a change", pct: -1})
@@ -1126,8 +1132,7 @@ func (m Model) onWatch(msg watchMsg) (Model, tea.Cmd) {
 			c.addNote(now, ev.service, text)
 		default:
 			if mm := buildStep.FindStringSubmatch(text); mm != nil {
-				var i, n int
-				_, _ = fmt.Sscanf(mm[2]+" "+mm[3], "%d %d", &i, &n)
+				i, n := parseStep(mm[2], mm[3])
 				c.progressRebuild(text, i, n)
 			}
 		}

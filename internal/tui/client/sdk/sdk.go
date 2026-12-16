@@ -36,8 +36,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/compose-spec/compose-go/v2/errdefs"
+	"github.com/compose-spec/compose-go/v2/loader"
 	"github.com/compose-spec/compose-go/v2/types"
-	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	mobyclient "github.com/moby/moby/client"
 
@@ -204,11 +205,11 @@ func (c *Client) Resolve(ctx context.Context) (*client.Ref, error) {
 	}
 	project, name, err := c.cfg.ResolveProject(ctx)
 	if err != nil {
-		if errdefs.IsNotFound(err) || c.cfg.Cwd == "" {
+		if errdefs.IsNotFoundError(err) || c.cfg.Cwd == "" {
 			return nil, nil // no compose file here: the list is all there is to show
 		}
 		// a compose file is there but cannot be loaded: keep the project, with the reason
-		return &client.Ref{Name: projectNameOf(c.cfg.Cwd), WorkingDir: c.cfg.Cwd, Problem: err.Error()}, nil
+		return &client.Ref{Name: loader.NormalizeProjectName(filepath.Base(c.cfg.Cwd)), WorkingDir: c.cfg.Cwd, Problem: err.Error()}, nil
 	}
 	if project != nil {
 		c.remember(project)
@@ -230,17 +231,6 @@ func latestModTime(files []string) time.Time {
 		}
 	}
 	return latest
-}
-
-// projectNameOf is the name Compose gives a project from its directory.
-func projectNameOf(dir string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(filepath.Base(dir)) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }
 
 func (c *Client) remember(p *types.Project, settings ...client.Settings) {
@@ -318,7 +308,9 @@ func (c *Client) Snapshot(ctx context.Context, ref client.Ref) (client.Snapshot,
 		// the file was broken when the project was opened: it may have been fixed since
 		if project, _, err := c.cfg.ResolveProject(ctx); err == nil && project != nil {
 			c.remember(project)
+			settings := ref.Settings
 			ref = refOf(project)
+			ref.Settings = settings
 		}
 	}
 	snap := client.Snapshot{Ref: ref, Taken: time.Now(), ConfigModTime: latestModTime(ref.ConfigFiles)}
@@ -353,13 +345,16 @@ func (c *Client) Snapshot(ctx context.Context, ref client.Ref) (client.Snapshot,
 	sortServices(names, fileOrder(ref.ConfigFiles))
 	for _, name := range names {
 		svc := client.Service{Name: name, Containers: byService[name]}
-		if model != nil && !slices.Contains(model.ServiceNames(), name) {
-			svc.Orphan = true // containers of a service that is no longer in the file
-		}
 		sort.Slice(svc.Containers, func(i, j int) bool { return svc.Containers[i].Number < svc.Containers[j].Number })
 		if model != nil {
 			if cfg, ok := model.Services[name]; ok {
 				fillFromModel(&svc, cfg)
+			} else if cfg, ok := model.DisabledServices[name]; ok {
+				// a profile keeps it out of the model: not an orphan, and its containers keep their state
+				fillFromModel(&svc, cfg)
+				svc.Profiles = slices.Clone(cfg.Profiles)
+			} else {
+				svc.Orphan = true // containers of a service that is no longer in the file
 			}
 		}
 		snap.Services = append(snap.Services, svc)
@@ -367,7 +362,7 @@ func (c *Client) Snapshot(ctx context.Context, ref client.Ref) (client.Snapshot,
 	markOneShots(snap.Services)
 	if model != nil {
 		snap.Volumes, snap.Networks = ownedResources(model)
-		snap.Services = append(snap.Services, disabledServices(model)...)
+		snap.Services = append(snap.Services, disabledServices(model, byService)...)
 		snap.Services = append(snap.Services, c.jobServices(ref.Name, model)...)
 	}
 	return snap, nil
@@ -386,8 +381,8 @@ func ownedResources(model *types.Project) (volumes, networks []string) {
 			networks = append(networks, orName(n.Name, key))
 		}
 	}
-	sort.Strings(volumes)
-	sort.Strings(networks)
+	slices.Sort(volumes)
+	slices.Sort(networks)
 	return volumes, networks
 }
 
@@ -400,14 +395,13 @@ func orName(name, key string) string {
 
 // disabledServices lists the services a profile keeps out of the model, so that
 // the TUI can show them (dim) instead of pretending they do not exist.
-func disabledServices(model *types.Project) []client.Service {
-	var names []string
-	for name := range model.DisabledServices {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+func disabledServices(model *types.Project, listed map[string][]client.Container) []client.Service {
+	names := model.DisabledServiceNames()
 	out := make([]client.Service, 0, len(names))
 	for _, name := range names {
+		if _, ok := listed[name]; ok {
+			continue // it has containers: Snapshot lists it with them
+		}
 		cfg := model.DisabledServices[name]
 		out = append(out, client.Service{Name: name, Image: cfg.Image, Built: cfg.Build != nil, Disabled: true, Profiles: slices.Clone(cfg.Profiles)})
 	}
@@ -418,11 +412,7 @@ func disabledServices(model *types.Project) []client.Service {
 // their runs, the last run is the one started from this TUI).
 func (c *Client) jobServices(project string, model *types.Project) []client.Service {
 	jobs := model.AllJobs()
-	names := make([]string, 0, len(jobs))
-	for name := range jobs {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(jobs))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := make([]client.Service, 0, len(names))
@@ -448,7 +438,6 @@ func scheduleOf(j types.JobConfig) string {
 	return strings.Join(crons, ", ")
 }
 
-// composeArgs are the `docker compose` flags that select the project.
 // RunJob implements client.Client with `docker compose run --rm -T <job>`:
 // the same entry point as the CLI (G21: materializing a job as a service is
 // not available to SDK callers).
@@ -474,7 +463,7 @@ func markOneShots(svcs []client.Service) {
 	waited := map[string]bool{}
 	for _, s := range svcs {
 		for _, d := range s.DependsOn {
-			if d.Condition == "service_completed_successfully" {
+			if d.Condition == types.ServiceConditionCompletedSuccessfully {
 				waited[d.Service] = true
 			}
 		}
@@ -734,7 +723,11 @@ func (c *Client) Run(ctx context.Context, ref client.Ref, act client.Action, sin
 			return errors.New("compose file not found — label-only mode: open the project's compose file to " + string(act.Kind))
 		}
 		if len(act.Services) > 0 {
-			if project, err = project.WithSelectedServices(act.Services); err != nil {
+			var selectOpts []types.DependencyOption
+			if act.Kind == client.OpPull {
+				selectOpts = append(selectOpts, types.IgnoreDependencies) // like `compose pull svc`
+			}
+			if project, err = project.WithSelectedServices(act.Services, selectOpts...); err != nil {
 				return err
 			}
 		}
@@ -813,7 +806,7 @@ func dispatch(ctx context.Context, svc api.Compose, ref client.Ref, project *typ
 	case client.OpStop:
 		return svc.Stop(ctx, ref.Name, api.StopOptions{Services: act.Services})
 	case client.OpStart:
-		return svc.Start(ctx, ref.Name, api.StartOptions{Services: act.Services})
+		return svc.Start(ctx, ref.Name, api.StartOptions{Services: act.Services, AttachTo: act.Services})
 	case client.OpPause:
 		return svc.Pause(ctx, ref.Name, api.PauseOptions{Services: act.Services})
 	case client.OpUnpause:
@@ -821,7 +814,12 @@ func dispatch(ctx context.Context, svc api.Compose, ref client.Ref, project *typ
 	case client.OpKill:
 		return svc.Kill(ctx, ref.Name, api.KillOptions{Services: act.Services})
 	case client.OpRemove:
-		return svc.Remove(ctx, ref.Name, api.RemoveOptions{Services: act.Services, Force: true, Stop: true})
+		// like `docker compose rm -f`: stopped containers only, and none to remove is not a failure
+		err := svc.Remove(ctx, ref.Name, api.RemoveOptions{Services: act.Services, Force: true})
+		if errors.Is(err, api.ErrNoResources) {
+			return nil
+		}
+		return err
 	case client.OpPull:
 		return svc.Pull(ctx, project, api.PullOptions{})
 	}

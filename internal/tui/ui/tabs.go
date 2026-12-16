@@ -142,10 +142,7 @@ func (c *cockpit) statsTab(m Model, r rend, name string, width int) []string {
 			r.sp(1)+r.txt(t.muted, "and only while they run."))
 	}
 	sw := min(max(width-30, 8), statsKeep)
-	cpu := "—"
-	if s.last.HasCPU {
-		cpu = fmtCPU(s.last.CPU)
-	}
+	cpu := s.cpuText()
 	b = append(b, r.section("CPU", "percent of one core · replicas summed", width),
 		r.sp(1)+r.bold(t.accent, t.sparkline(s.cpuHistory(), sw, 0))+r.sp(2)+r.bold(t.fg, cpu), "")
 	mem := fmtBytes(s.last.Mem)
@@ -261,10 +258,7 @@ func (c *cockpit) usageLines(m Model, r rend, name string, width int) []string {
 		return nil
 	}
 	sw := min(max((width-34)/2, 4), 14)
-	cpu := "—"
-	if s.last.HasCPU {
-		cpu = fmtCPU(s.last.CPU)
-	}
+	cpu := s.cpuText()
 	mem := fmtBytes(s.last.Mem)
 	if s.last.MemLimit > 0 {
 		mem += "/" + fmtBytes(s.last.MemLimit)

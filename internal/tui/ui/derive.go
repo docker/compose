@@ -61,7 +61,7 @@ func problemsOf(snap client.Snapshot) []problem {
 type counts struct{ total, ok, running, bad, starting, down int }
 
 func countsOf(snap client.Snapshot) counts {
-	c := counts{}
+	var c counts
 	for _, s := range snap.Services {
 		if s.Disabled {
 			continue // kept out by a profile: neither up nor down

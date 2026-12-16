@@ -47,16 +47,6 @@ func TestTheComposeVersionIsInTheHeaders(t *testing.T) {
 	}
 }
 
-func TestTheVersionIsDroppedBeforeTheEngineOrTheClockWhenTheHeaderIsFull(t *testing.T) {
-	f := stoppedShop()
-	f.EnvInfo.ComposeVersion = "dev 0123456789ab+ with a very long suffix that does not fit anywhere"
-	h := newHarness(t, harnessOpts{w: 80, h: 24, dark: true, fake: f})
-	h.key("enter")
-	line := header(h)
-	assert.Assert(t, ansi.StringWidth(line) <= 80, line)
-	assert.Assert(t, strings.Contains(line, "engine") && strings.Contains(line, ":"), line)
-}
-
 // A long version (a vendor build, a pre-release) takes room from nothing but itself.
 func TestALongVersionNeverCostsTheLogoTheEngineOrTheClock(t *testing.T) {
 	for _, v := range []string{"v2.40.3-desktop.1+build.1234", "dev 0123456789ab+ with a very long suffix that does not fit anywhere at all", strings.Repeat("v", 80)} {

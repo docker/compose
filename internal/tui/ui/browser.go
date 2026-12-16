@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -136,21 +137,12 @@ func composeFilesIn(names []string) []string {
 	}
 	var rest []string
 	for _, n := range names {
-		if composeLike.MatchString(n) && !contains(out, n) {
+		if composeLike.MatchString(n) && !slices.Contains(out, n) {
 			rest = append(rest, n)
 		}
 	}
 	sort.Strings(rest)
 	return append(out, rest...)
-}
-
-func contains(l []string, s string) bool {
-	for _, x := range l {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 func scanCmd(path string, hidden bool) tea.Cmd {
@@ -455,7 +447,7 @@ func (m Model) composeLine(r rend) string {
 		here := r.txt(t.ok, t.ch("◆", "*")+" compose project here: ") + r.bold(t.fg, strings.Join(m.br.composes, " + "))
 		return here + r.txt(t.sub, "   press ") + r.hitKey("o", r.keycap("o")) + r.txt(t.sub, " to open it")
 	}
-	return r.txt(t.muted, "no compose file in this folder — go into a folder, or "+"open a .yaml with enter")
+	return r.txt(t.muted, "no compose file in this folder — go into a folder, or open a .yaml with enter")
 }
 
 func (m Model) placesPanel(r rend, width, height int) string {

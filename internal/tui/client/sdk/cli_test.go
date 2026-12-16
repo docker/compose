@@ -35,10 +35,13 @@ func TestCommandRunsThisBinaryInTheProjectWithItsSettingsAndContext(t *testing.T
 	t.Setenv("DOCKER_HOST", "")
 	t.Setenv("DOCKER_CONTEXT", "")
 	c := &Client{cfg: Config{Self: []string{"/opt/dc"}, ContextName: "desktop-linux"}}
-	ref := client.Ref{Name: "shop", WorkingDir: "/srv/shop", ConfigFiles: []string{"/srv/shop/compose.yaml"}, Settings: client.Settings{Profiles: []string{"debug"}, DryRun: true}}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "compose.yaml")
+	assert.NilError(t, os.WriteFile(file, []byte("services: {}\n"), 0o600))
+	ref := client.Ref{Name: "shop", WorkingDir: dir, ConfigFiles: []string{file}, Settings: client.Settings{Profiles: []string{"debug"}, DryRun: true}}
 	cmd := c.command(t.Context(), ref, client.Action{Command: "stop", Flags: []client.FlagValue{{Name: "timeout", Values: []string{"5"}}}, Services: []string{"api"}})
-	assert.DeepEqual(t, cmd.Args, []string{"/opt/dc", "-f", "/srv/shop/compose.yaml", "-p", "shop", "--profile", "debug", "--dry-run", "stop", "--timeout", "5", "api"})
-	assert.Equal(t, cmd.Dir, "/srv/shop")
+	assert.DeepEqual(t, cmd.Args, []string{"/opt/dc", "-f", file, "-p", "shop", "--profile", "debug", "--dry-run", "stop", "--timeout", "5", "api"})
+	assert.Equal(t, cmd.Dir, dir)
 	assert.Assert(t, slices.Contains(cmd.Env, "DOCKER_CONTEXT=desktop-linux"))
 	// the default context is not forced; the host the TUI talks to is passed on (docker -H … compose tui)
 	c.cfg.ContextName, c.cfg.Host = "default", "tcp://engine:2376"
@@ -51,6 +54,23 @@ func TestCommandRunsThisBinaryInTheProjectWithItsSettingsAndContext(t *testing.T
 	t.Setenv("DOCKER_HOST", "")
 	// plugin mode: docker compose
 	assert.DeepEqual(t, (&Client{}).self(), []string{"docker", "compose"})
+}
+
+// stop and down need the containers only: when the files of the project are
+// gone (a folder deleted), they find it by its name instead of failing on -f.
+func TestStopAndDownFindAProjectWhoseFilesAreGoneByItsName(t *testing.T) {
+	c := &Client{cfg: Config{Self: []string{"/opt/dc"}}}
+	ref := client.Ref{Name: "shop", WorkingDir: "/gone/shop", ConfigFiles: []string{"/gone/shop/compose.yaml"}, Settings: client.Settings{Profiles: []string{"debug"}, EnvFiles: []string{".env.prod"}}}
+	for _, act := range []client.Action{{Kind: client.OpStop}, {Command: "down"}} {
+		cmd := c.command(t.Context(), ref, act)
+		// the env files are relative to the project folder, which is not the working directory any more
+		assert.DeepEqual(t, cmd.Args[:5], []string{"/opt/dc", "-p", "shop", "--profile", "debug"})
+		assert.Assert(t, !slices.Contains(cmd.Args, "--env-file"))
+		assert.Equal(t, cmd.Dir, "")
+	}
+	// up reads the compose file: it keeps asking for it, so that the error names it
+	cmd := c.command(t.Context(), ref, client.Action{Kind: client.OpUp})
+	assert.DeepEqual(t, cmd.Args[1:3], []string{"-f", "/gone/shop/compose.yaml"})
 }
 
 func TestOutputStreamsAndCancelInterrupts(t *testing.T) {

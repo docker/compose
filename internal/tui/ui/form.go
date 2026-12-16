@@ -75,19 +75,22 @@ type formState struct {
 	services []string
 }
 
-// serviceNames are the services the open project (or the selected one) has.
-func (m Model) serviceNames() []string {
-	var snap *client.Snapshot
-	switch {
-	case m.screen == scrCockpit && m.ck != nil:
-		snap = &m.ck.snap
-	default:
-		if row, ok := m.proj.selected(); ok {
-			if p, ok := m.previews[row.sum.Ref.Name]; ok {
-				snap = &p.snap
-			}
+// viewSnap is the snapshot of the cockpit, else of the selected project's preview.
+func (m Model) viewSnap() *client.Snapshot {
+	if m.screen == scrCockpit && m.ck != nil {
+		return &m.ck.snap
+	}
+	if row, ok := m.proj.selected(); ok {
+		if p, ok := m.previews[row.sum.Ref.Name]; ok {
+			return &p.snap
 		}
 	}
+	return nil
+}
+
+// serviceNames are the services the open project (or the selected one) has.
+func (m Model) serviceNames() []string {
+	snap := m.viewSnap()
 	if snap == nil {
 		return nil
 	}
@@ -420,18 +423,13 @@ func (f *formState) setBool(name string, on bool) {
 
 func (m Model) submitForm() (Model, tea.Cmd) {
 	f := m.ov.fm
-	if f.settings {
-		if msg := f.validate(); msg != "" {
-			f.err = msg
-			m.ov.fm = f
-			return m, nil
-		}
-		return m.applySettings(f.settingsOf())
-	}
 	if msg := f.validate(); msg != "" {
 		f.err = msg
 		m.ov.fm = f
 		return m, nil
+	}
+	if f.settings {
+		return m.applySettings(f.settingsOf())
 	}
 	act := f.action()
 	if f.mutating() {
@@ -617,6 +615,19 @@ func (f formState) servicesCell(r rend, idx int, fl formField, sel bool, room in
 	start := max(fl.sub-2, 0)
 	if !sel {
 		start = 0
+	}
+	for sel && start < fl.sub {
+		need := 0
+		if start > 0 {
+			need = 2 // the "… " prefix
+		}
+		for _, s := range f.services[start : fl.sub+1] {
+			need += w(s) + 4 // mark + space + name, plus the 2-cell separator
+		}
+		if need <= room {
+			break
+		}
+		start++
 	}
 	used := 0
 	if start > 0 {

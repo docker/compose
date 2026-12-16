@@ -108,6 +108,11 @@ func TestClickingATileFocusesItAndDoubleClickOpensIt(t *testing.T) {
 		h.click("cache")
 		assert.Equal(t, h.m.ck.snap.Services[h.m.ck.focus].Name, "cache", "%dx%d", sz[0], sz[1])
 		h.doubleClick("db")
+		if h.m.detailsInline() { // the details are already on screen: nothing to open
+			assert.Assert(t, h.m.ov.kind == ovNone, "%dx%d", sz[0], sz[1])
+			assert.Equal(t, h.m.ck.snap.Services[h.m.ck.focus].Name, "db")
+			continue
+		}
 		assert.Assert(t, h.m.ov.kind == ovCard, "%dx%d: a double click opens the details", sz[0], sz[1])
 		assert.Equal(t, h.m.ov.service, "db")
 	}

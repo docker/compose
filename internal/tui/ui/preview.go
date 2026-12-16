@@ -71,16 +71,13 @@ func (m Model) maybePreview() (Model, tea.Cmd) {
 	if m.previewBusy[name] {
 		return m, nil
 	}
-	m.previewBusy = maps.Clone(m.previewBusy)
-	if m.previewBusy == nil {
-		m.previewBusy = map[string]bool{}
-	}
+	m.previewBusy = cloneSet(m.previewBusy)
 	m.previewBusy[name] = true
 	return m, previewCmd(m.opts.Context, m.opts.Client, row.sum.Ref, m.now)
 }
 
 func (m Model) onPreview(msg previewMsg) Model {
-	m.previewBusy = maps.Clone(m.previewBusy)
+	m.previewBusy = cloneSet(m.previewBusy)
 	delete(m.previewBusy, msg.name)
 	p := preview{snap: msg.snap, at: msg.at}
 	if msg.err != nil {

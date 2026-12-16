@@ -185,9 +185,6 @@ func (r rend) footer(hints []keyHint, width int) string {
 			}
 			keep[worst] = false
 		}
-		if !caps {
-			break
-		}
 	}
 	// Only the must-keep hints remain; they always fit in 80 columns.
 	keep := make([]bool, len(hints))

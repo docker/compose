@@ -15,7 +15,8 @@ The top line says where you are: the project, the services, and on the right the
 
 * **Service strip** — one tile per service: state (✔ healthy, ✗ unhealthy, ◔ starting,
   building n/m while this TUI builds it), CPU and memory when the tile is wide enough.
-  `1`–`9` solo a service's logs, `0` shows all, `@` picks several, `←` `→` `tab` move the focus.
+  `1`–`9` solo a service's logs, `0` shows all, `@` picks several, `←` `→` change the service.
+  `tab` / `shift+tab` walk the sections: services, logs and, when the terminal is wide enough to show the details beside the logs, the details (`←` `→` then change its tab). Below that width `enter` opens the details in a popup.
 * **Problem banner** — what is wrong and the next key (`!` diagnose). The diagnosis says
   which dependency blocks, shows the health probe log and the recent errors.
 * **Logs** — merged, newest at the bottom. `/` searches, `f` follows, `t` timestamps,
@@ -46,7 +47,7 @@ The mouse is on by default and does only what a key already does; the keyboard s
 
 | Where | Click | Double click · other |
 |---|---|---|
-| service tile (cockpit) | focus it | open its details |
+| service tile (cockpit) | focus it | open its details (popup, narrow terminals only) |
 | tab of the focus card | switch to it | |
 | a keycap or its label (footer, banner, dialogs, buttons) | press that key | |
 | project list row | select it | open it |

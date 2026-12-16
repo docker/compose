@@ -24,9 +24,13 @@ import (
 	"context"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/compose-spec/compose-go/v2/cli"
+	"github.com/compose-spec/compose-go/v2/loader"
 )
 
 // Ref identifies a project. Name is the engine-side project name (the
@@ -203,7 +207,6 @@ func (s Service) State() State {
 	if s.OneShot && s.completed() {
 		return StateDone
 	}
-	worst := StateNotCreated
 	rank := func(st State) int {
 		switch st {
 		case StateUnhealthy, StateFailed:
@@ -216,26 +219,16 @@ func (s Service) State() State {
 			return 3
 		case StateExited:
 			return 2
-		case StateRunning:
-			return 1
-		case StateHealthy:
+		case StateRunning, StateHealthy:
 			return 1
 		}
 		return 0
 	}
-	seen := false
-	allHealthy := true
-	for _, c := range s.Containers {
-		if !seen || rank(c.State) > rank(worst) {
+	worst := s.Containers[0].State
+	for _, c := range s.Containers[1:] {
+		if rank(c.State) > rank(worst) {
 			worst = c.State
 		}
-		seen = true
-		if c.State != StateHealthy {
-			allHealthy = false
-		}
-	}
-	if allHealthy {
-		return StateHealthy
 	}
 	return worst
 }
@@ -434,12 +427,6 @@ type ProbeResult struct {
 	Output   string
 }
 
-// DirEntry is a file or directory entry of the browser.
-type DirEntry struct {
-	Name string
-	Dir  bool
-}
-
 // Client is everything the TUI needs from Compose and the engine. Methods that
 // block (Events, Logs, Run, Watch) return when ctx is cancelled or the work
 // ends; they report through their sink, which may be called from any goroutine.
@@ -545,24 +532,19 @@ func (s Settings) Args() []string {
 	return out
 }
 
-var defaultFileNames = map[string]bool{
-	"compose.yaml": true, "compose.yml": true, "docker-compose.yaml": true, "docker-compose.yml": true,
-	"compose.override.yaml": true, "compose.override.yml": true, "docker-compose.override.yaml": true, "docker-compose.override.yml": true,
-}
-
 // displayPrefix is what comes after `docker compose` in the command shown to
 // the user: the project when it is known by name only, the files when they are
 // not the ones compose finds by itself, then the global settings.
 func (r Ref) displayPrefix() []string {
 	var out []string
-	if r.Name != "" && (!r.HasModel() || r.Name != defaultProjectName(r.WorkingDir)) {
+	if r.Name != "" && (!r.HasModel() || r.Name != loader.NormalizeProjectName(filepath.Base(r.WorkingDir))) {
 		out = append(out, "-p", r.Name)
 	}
 	if r.projectDirDiffers() {
 		out = append(out, "--project-directory", r.WorkingDir)
 	}
 	for _, f := range r.ConfigFiles {
-		if !defaultFileNames[filepath.Base(f)] {
+		if base := filepath.Base(f); !slices.Contains(cli.DefaultFileNames, base) && !slices.Contains(cli.DefaultOverrideFileNames, base) {
 			for _, g := range r.ConfigFiles {
 				out = append(out, "-f", g)
 			}
@@ -576,17 +558,6 @@ func (r Ref) displayPrefix() []string {
 // unless told otherwise, and the model must be the one the TUI shows.
 func (r Ref) projectDirDiffers() bool {
 	return r.WorkingDir != "" && len(r.ConfigFiles) > 0 && filepath.Clean(filepath.Dir(r.ConfigFiles[0])) != filepath.Clean(r.WorkingDir)
-}
-
-// defaultProjectName is the name compose derives from a directory.
-func defaultProjectName(dir string) string {
-	var b strings.Builder
-	for _, c := range strings.ToLower(filepath.Base(dir)) {
-		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-' {
-			b.WriteRune(c)
-		}
-	}
-	return b.String()
 }
 
 // ExecPrefix is the prefix of the command the TUI really runs: always the

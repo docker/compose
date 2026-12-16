@@ -38,20 +38,14 @@ type Line struct {
 type ring struct {
 	lines []Line
 	start int
-	n     int
 }
 
 func (r *ring) push(l Line, capacity int) {
 	if len(r.lines) < capacity {
 		r.lines = append(r.lines, l)
-		r.n = len(r.lines)
 		return
 	}
-	r.lines[(r.start+r.n)%len(r.lines)] = l
-	if r.n < len(r.lines) {
-		r.n++
-		return
-	}
+	r.lines[r.start] = l
 	r.start = (r.start + 1) % len(r.lines)
 }
 
@@ -89,13 +83,10 @@ func (b *Buffer) Add(lines ...Line) {
 func (b *Buffer) Len() int {
 	n := 0
 	for _, r := range b.rings {
-		n += r.n
+		n += len(r.lines)
 	}
 	return n
 }
-
-// Total is the number of lines ever added.
-func (b *Buffer) Total() uint64 { return b.seq }
 
 // Filter selects lines.
 type Filter struct {
@@ -104,6 +95,9 @@ type Filter struct {
 	// Query keeps the lines containing it, case-insensitively.
 	Query string
 }
+
+// Matches reports whether the line passes the filter.
+func (f Filter) Matches(l Line) bool { return f.match(l, strings.ToLower(f.Query)) }
 
 func (f Filter) match(l Line, q string) bool {
 	if len(f.Services) > 0 && !f.Services[l.Service] {
@@ -124,9 +118,9 @@ func (b *Buffer) Window(f Filter, height, skip int) (lines []Line, newer int) {
 	rs := make([]*ring, len(b.order))
 	for i, name := range b.order {
 		rs[i] = b.rings[name]
-		idx[i] = rs[i].n - 1
+		idx[i] = len(rs[i].lines) - 1
 	}
-	var out []Line
+	out := make([]Line, 0, height)
 	seen := 0
 	for len(out) < height {
 		best := -1
@@ -175,9 +169,9 @@ func (b *Buffer) Recent(service string, n int) []Line {
 	if r == nil {
 		return nil
 	}
-	n = min(n, r.n)
+	n = min(n, len(r.lines))
 	out := make([]Line, 0, n)
-	for i := r.n - n; i < r.n; i++ {
+	for i := len(r.lines) - n; i < len(r.lines); i++ {
 		out = append(out, r.at(i))
 	}
 	return out
@@ -185,10 +179,13 @@ func (b *Buffer) Recent(service string, n int) []Line {
 
 // Count returns how many lines match the filter.
 func (b *Buffer) Count(f Filter) int {
+	if len(f.Services) == 0 && f.Query == "" {
+		return b.Len()
+	}
 	q := strings.ToLower(f.Query)
 	n := 0
 	for _, r := range b.rings {
-		for i := 0; i < r.n; i++ {
+		for i := range r.lines {
 			if f.match(r.at(i), q) {
 				n++
 			}

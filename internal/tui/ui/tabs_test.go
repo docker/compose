@@ -41,7 +41,7 @@ func TestTabsCycleAndPersistAcrossFocus(t *testing.T) {
 	h.mustContain("percent of one core")
 	h.mustContain("Memory")
 	h.mustContain("212M of 512M (41%)")
-	h.key("tab") // another service: the tab stays
+	h.key("right") // another service: the tab stays
 	assert.Equal(t, h.m.ck.tab, 3)
 	h.key("]")
 	h.mustContain("image")

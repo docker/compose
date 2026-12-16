@@ -20,7 +20,6 @@
 package ui
 
 import (
-	"fmt"
 	"image/color"
 	"strings"
 
@@ -99,7 +98,7 @@ func blend(a, b color.Color, k float64) color.Color {
 	ar, ag, ab, _ := a.RGBA()
 	br, bg, bb, _ := b.RGBA()
 	f := func(x, y uint32) uint8 { return uint8((float64(x>>8)*(1-k) + float64(y>>8)*k) + 0.5) }
-	return lipgloss.Color(fmt.Sprintf("#%02X%02X%02X", f(ar, br), f(ag, bg), f(ab, bb)))
+	return color.RGBA{R: f(ar, br), G: f(ag, bg), B: f(ab, bb), A: 0xFF}
 }
 
 func (t Theme) stateColor(s client.State) color.Color {
@@ -115,6 +114,10 @@ func (t Theme) stateColor(s client.State) color.Color {
 	}
 	return t.muted
 }
+
+// spinnerFrames are the glyphs of a state that is being built; a frame that
+// shows none of them has nothing to animate.
+const spinnerFrames = "⣾⣽⣻⢿⡿⣟⣯⣷"
 
 // glyph returns the status glyph; colour is never the only signal.
 func (t Theme) glyph(s client.State, spin int) string {
@@ -141,7 +144,7 @@ func (t Theme) glyph(s client.State, spin int) string {
 	case client.StatePaused:
 		return "‖"
 	case client.StateBuilding:
-		return string([]rune("⣾⣽⣻⢿⡿⣟⣯⣷")[spin%8])
+		return string([]rune(spinnerFrames)[spin%8])
 	}
 	return "·"
 }

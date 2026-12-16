@@ -18,7 +18,6 @@ package ui
 
 import (
 	"fmt"
-	"strings"
 
 	"charm.land/lipgloss/v2"
 )
@@ -49,6 +48,7 @@ func helpSections(screen screenID) []helpSection {
 				{"enter", "open the project in the cockpit"},
 				{"o", "browse folders and open a compose file"},
 				{"/", "filter by name or folder"},
+				{"U  S  D", "up, stop or down the selected project, after a confirmation; the output opens in a viewer"},
 				{"r", "refresh the list"},
 			}},
 			{"Any command (ctrl+p, then its name)", []helpRow{
@@ -81,12 +81,13 @@ func helpSections(screen screenID) []helpSection {
 	}
 	return []helpSection{
 		{"Look around", []helpRow{
-			{"← →  tab", "move the focus along the service strip"},
+			{"tab  shift+tab", "move between the services, the logs and, on a wide terminal, the details"},
+			{"← →", "another service (services), another tab (details)"},
 			{"1-9", "show only that service's logs (more digits add or remove)"},
 			{"0  esc", "all services"},
 			{"@", "pick the services whose logs are shown"},
 			{"l", "solo the focused service's logs"},
-			{"enter", "details of the focused service"},
+			{"enter", "details of the focused service in a popup (a wide terminal shows them beside the logs)"},
 			{"]  [", "next / previous tab of the focus card (Diagnosis, Logs, Health, Stats, Config, Inspect)"},
 			{"!", "why is it failing? (probe log, errors, dependencies); again = next problem"},
 		}},
@@ -128,13 +129,14 @@ func helpSections(screen screenID) []helpSection {
 
 func (m Model) helpLines(r rend) []string {
 	t := r.t
-	out := []string{r.sp(1) + r.bold(t.fg, "About") + r.txt(t.muted, "  compose ") + r.txt(t.sub, orDefault(m.env.ComposeVersion, "unknown version"))}
+	about := r.sp(1) + r.bold(t.fg, "About") + r.txt(t.muted, "  compose ") + r.txt(t.sub, orDefault(m.env.ComposeVersion, "unknown version"))
 	if v := m.env.ServerVersion; v != "" {
-		out[0] += r.txt(t.muted, "  ·  engine ") + r.txt(t.sub, v)
+		about += r.txt(t.muted, "  ·  engine ") + r.txt(t.sub, v)
 	}
 	if ctx := m.env.Context; ctx != "" {
-		out[0] += r.txt(t.muted, "  ·  context ") + r.txt(t.sub, ctx)
+		about += r.txt(t.muted, "  ·  context ") + r.txt(t.sub, ctx)
 	}
+	out := []string{about}
 	for _, sec := range helpSections(m.screen) {
 		out = append(out, "", r.sp(1)+r.bold(t.fg, sec.title))
 		for _, row := range sec.rows {
@@ -168,8 +170,3 @@ func (m Model) viewHelp(r rend) string {
 	title := p.bold(t.fg, "Keys") + p.txt(t.muted, " · "+map[screenID]string{scrProjects: "project list", scrBrowser: "folder browser", scrCockpit: "cockpit"}[m.screen])
 	return p.box(title, "", body, width, min(height, len(body)+2), t.accent)
 }
-
-var (
-	_ = strings.Repeat
-	_ = lipgloss.Width
-)

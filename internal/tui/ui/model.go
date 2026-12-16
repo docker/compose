@@ -59,6 +59,8 @@ type Options struct {
 	Exec func(*exec.Cmd, tea.ExecCallback) tea.Cmd
 	// NoMouse leaves the mouse to the terminal (text selection, scrollback).
 	NoMouse bool
+	// Settings are the global flags given on the command line (--profile, --env-file...): the `,` overlay starts from them.
+	Settings client.Settings
 }
 
 type screenID int
@@ -78,9 +80,13 @@ type Model struct {
 	now    time.Time
 	spin   int
 
+	// tickGen numbers the chain of ticks; tickSlow says that the one in flight
+	// is an idle one.
+	tickGen  int
+	tickSlow bool
+
 	env      client.Env
 	engineOK bool
-	engineEr string
 
 	screen screenID
 	prev   screenID // where esc from the browser goes
@@ -121,8 +127,8 @@ func New(opts Options) Model {
 	if opts.LogCap == 0 {
 		opts.LogCap = logCap
 	}
-	m := Model{opts: opts, hits: &hitBox{}, th: opts.Theme, now: opts.Clock(), env: opts.Client.Env(), engineOK: true, screen: scrProjects}
-	m.proj.loading = true
+	m := Model{opts: opts, hits: &hitBox{}, th: opts.Theme, now: opts.Clock(), env: opts.Client.Env(), engineOK: true, screen: scrProjects, settings: opts.Settings}
+	m.proj.loading, m.proj.inflight = true, true
 	return m
 }
 
@@ -135,14 +141,14 @@ func (m Model) Init() tea.Cmd {
 		pingCmd(m.opts.Context, m.opts.Client),
 	}
 	if !m.opts.NoTick {
-		cmds = append(cmds, tickCmd())
+		cmds = append(cmds, tickCmd(m.tickGen, tickBusy))
 	}
 	return tea.Batch(cmds...)
 }
 
 // Shutdown cancels every running effect. It is safe to call twice.
 func (m Model) Shutdown() {
-	if m.ov.kind == ovViewer && m.ov.vw.run != nil {
+	if m.ov.vw.run != nil {
 		m.ov.vw.run.cancel()
 	}
 	if m.ck != nil {
@@ -152,13 +158,14 @@ func (m Model) Shutdown() {
 
 // ───────────────────────────── messages ─────────────────────────────
 
-type tickMsg struct{}
+type tickMsg struct{ gen int }
 
 type (
 	resolvedMsg struct{ ref *client.Ref }
 	projectsMsg struct {
 		list []client.ProjectSummary
 		err  error
+		took time.Duration
 	}
 	openedMsg struct {
 		ref client.Ref
@@ -178,8 +185,23 @@ type (
 	shellMsg struct{ err error }
 )
 
-func tickCmd() tea.Cmd {
-	return tea.Tick(250*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
+// The tick redraws the screen: fast while something spins, otherwise once a
+// second, which is all the clock and the durations need.
+const (
+	tickBusy = 250 * time.Millisecond
+	tickIdle = time.Second
+)
+
+func tickCmd(gen int, d time.Duration) tea.Cmd {
+	return tea.Tick(d, func(time.Time) tea.Msg { return tickMsg{gen: gen} })
+}
+
+// tickDelay is the wait before the next tick, from what the last frame showed.
+func (m Model) tickDelay() time.Duration {
+	if m.hits.spinning() {
+		return tickBusy
+	}
+	return tickIdle
 }
 
 func resolveCmd(ctx context.Context, c client.Client) tea.Cmd {
@@ -191,8 +213,9 @@ func resolveCmd(ctx context.Context, c client.Client) tea.Cmd {
 
 func projectsCmd(ctx context.Context, c client.Client) tea.Cmd {
 	return func() tea.Msg {
+		start := time.Now()
 		list, err := c.Projects(ctx)
-		return projectsMsg{list: list, err: err}
+		return projectsMsg{list: list, err: err, took: time.Since(start)}
 	}
 }
 
@@ -209,8 +232,32 @@ func pingCmd(ctx context.Context, c client.Client) tea.Cmd {
 
 // ───────────────────────────── update ─────────────────────────────
 
-// Update is pure: it returns the next model and the effects to run.
+// Update is pure: it returns the next model and the effects to run. Whatever
+// the message, the time it sees is the time it arrived. An input that lands
+// while the next tick is an idle one restarts the chain fast, so that the
+// spinner of the action it starts turns at once; the idle tick of the old chain
+// is dropped on arrival.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	m.now = m.opts.Clock()
+	restart := m.tickSlow && isInput(msg) // only a tick sets tickSlow, and an input is not one
+	next, cmd := m.update(msg)
+	if nm, ok := next.(Model); ok && restart {
+		nm.tickGen++
+		nm.tickSlow = false
+		return nm, tea.Batch(cmd, tickCmd(nm.tickGen, tickBusy))
+	}
+	return next, cmd
+}
+
+func isInput(msg tea.Msg) bool {
+	switch msg.(type) {
+	case tea.KeyMsg, tea.MouseMsg, tea.PasteMsg:
+		return true
+	}
+	return false
+}
+
+func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -218,12 +265,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.BackgroundColorMsg:
 		if !m.th.NoColor {
-			ascii, noColor := m.th.ASCII, m.th.NoColor
+			ascii := m.th.ASCII
 			m.th = NewTheme(msg.IsDark())
-			m.th.ASCII, m.th.NoColor = ascii, noColor
+			m.th.ASCII = ascii
 		}
 		return m, nil
 	case tickMsg:
+		if msg.gen != m.tickGen {
+			return m, nil
+		}
 		return m.onTick()
 	case viewerStart:
 		return m.onViewerStart(msg)
@@ -239,9 +289,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case pingMsg:
 		m.env = m.opts.Client.Env() // the engine's version is known after the first answer
 		m.engineOK = msg.err == nil
-		if msg.err != nil {
-			m.engineEr = msg.err.Error()
-		}
 		return m, nil
 	case resolvedMsg:
 		return m.onResolved(msg)
@@ -268,6 +315,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onHandoff(msg)
 	case tea.KeyPressMsg:
 		return m.onKey(msg)
+	case tea.PasteMsg:
+		return m.onPaste(msg)
 	case tea.MouseMsg:
 		return m.onMouse(msg)
 	}
@@ -295,15 +344,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) onTick() (tea.Model, tea.Cmd) {
-	m.now = m.opts.Clock()
 	m.spin++
-	cmds := []tea.Cmd{tickCmd()}
+	d := m.tickDelay()
+	m.tickSlow = d == tickIdle
+	cmds := []tea.Cmd{tickCmd(m.tickGen, d)}
 	if m.ck != nil {
 		cmds = append(cmds, m.ck.onTick(&m)...)
 	}
 	if m.screen == scrProjects {
 		var cmd tea.Cmd
 		m, cmd = m.maybePreview()
+		cmds = append(cmds, cmd)
+		m, cmd = m.maybeRefreshProjects()
 		cmds = append(cmds, cmd)
 	}
 	if m.screen == scrCockpit {
@@ -324,23 +376,38 @@ func (m Model) toast(text string, bad bool) (Model, tea.Cmd) {
 func (m Model) onResolved(msg resolvedMsg) (tea.Model, tea.Cmd) {
 	m.proj.here = msg.ref
 	m.proj.resolved = true
+	if m.ov.kind != ovNone {
+		m.proj.nextAt = m.now // the rows wait for the overlay to close, then the next read places the cursor
+		return m, nil
+	}
 	m.proj = m.proj.rebuild(true)
 	return m, nil
 }
 
 func (m Model) onProjects(msg projectsMsg) (tea.Model, tea.Cmd) {
+	m.proj.inflight = false
+	if m.ov.kind != ovNone {
+		// a confirmation names a row: the rows wait for the overlay to close
+		m.proj.nextAt = m.now
+		return m, nil
+	}
 	m.proj.loading = false
+	m.proj.nextAt = m.now.Add(projectsEvery(msg.took))
 	if msg.err != nil {
 		m.proj.err = msg.err.Error()
 		m.engineOK = false
-		m.engineEr = msg.err.Error()
 		m.proj = m.proj.rebuild(false)
 		return m, nil
 	}
-	m.engineOK, m.engineEr, m.proj.err = true, "", ""
+	m.engineOK, m.proj.err = true, ""
 	m.proj.list = msg.list
 	m.proj.fetched = true
-	m.proj = m.proj.rebuild(!m.proj.placed)
+	sel, had := m.proj.selected()
+	place := !m.proj.placed
+	m.proj = m.proj.rebuild(place)
+	if had && !place {
+		m.proj = m.proj.keep(sel.sum.Ref.Name)
+	}
 	return m, nil
 }
 
@@ -384,7 +451,7 @@ func (m Model) leaveCockpit() (tea.Model, tea.Cmd) {
 	}
 	m.screen = scrProjects
 	m.ov = overlay{}
-	m.proj.loading = !m.proj.fetched
+	m.proj.loading, m.proj.inflight = !m.proj.fetched, true
 	return m, tea.Batch(cmd, projectsCmd(m.opts.Context, m.opts.Client))
 }
 
@@ -410,7 +477,9 @@ func (m Model) render() string {
 	frame := m.renderMarked(reg)
 	frame, rects := extractHits(frame, reg)
 	m.hits.set(rects)
-	return sanitizeFrame(frame)
+	frame = sanitizeFrame(frame)
+	m.hits.setFrame(frame)
+	return frame
 }
 
 func (m Model) renderMarked(reg *hitReg) string {

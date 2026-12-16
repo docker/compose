@@ -211,14 +211,19 @@ func fmtBytes(b uint64) string {
 	return fmt.Sprintf("%dB", b)
 }
 
+// cpuText is the CPU figure: "—" until the second sample gives one.
+func (s series) cpuText() string {
+	if s.last.HasCPU {
+		return fmtCPU(s.last.CPU)
+	}
+	return "—"
+}
+
 // metrics is the tile's "38% 212M": CPU needs two samples, so it shows "—"
 // until the second one. It degrades to the CPU alone, then to nothing, as the
 // tile narrows.
 func metrics(s series, avail int) string {
-	cpu := "—"
-	if s.last.HasCPU {
-		cpu = fmtCPU(s.last.CPU)
-	}
+	cpu := s.cpuText()
 	full := cpu + " " + fmtBytes(s.last.Mem)
 	switch {
 	case w(full) <= avail:

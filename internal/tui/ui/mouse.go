@@ -17,6 +17,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -166,10 +167,7 @@ func (m Model) clickRow(a hitAct, dbl bool) (tea.Model, tea.Cmd) {
 			if n < 0 {
 				key, n = "up", -n
 			}
-			keys := make([]string, n)
-			for i := range keys {
-				keys[i] = key
-			}
+			keys := slices.Repeat([]string{key}, n)
 			if dbl {
 				keys = append(keys, "enter")
 			}
@@ -203,10 +201,7 @@ func (m Model) onWheel(mo tea.Mouse) (tea.Model, tea.Cmd) {
 	case ovConfirm, ovQuit, ovDiag, ovCard:
 		return m, nil
 	}
-	keys := make([]string, n)
-	for i := range keys {
-		keys[i] = key
-	}
+	keys := slices.Repeat([]string{key}, n)
 	return m.press(keys...)
 }
 

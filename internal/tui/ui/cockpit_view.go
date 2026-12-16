@@ -18,7 +18,9 @@ package ui
 
 import (
 	"fmt"
+	"image/color"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,7 +76,7 @@ func (c *cockpit) view(m Model, r rend) string {
 	if cb := c.changedBanner(r, width); cb != "" && (!compact || len(notices) == 0) {
 		notices = append(notices, cb)
 	}
-	if n := c.stoppedNotice(r, compact); n != "" && (!compact || len(notices) == 0) {
+	if n := c.stoppedNotice(r); n != "" && (!compact || len(notices) == 0) {
 		notices = append(notices, r.pad(n, width))
 	}
 	if n := c.orphanNotice(r); n != "" && !compact {
@@ -93,7 +95,7 @@ func (c *cockpit) view(m Model, r rend) string {
 	for _, s := range top {
 		topH += lipgloss.Height(s)
 	}
-	foot := []string{r.footer(c.hints(), width), c.statusLine(m, r, width)}
+	foot := []string{r.footer(c.hints(m.detailsInline()), width), c.statusLine(m, r, width)}
 	if lay == layCompact {
 		actH := 3
 		logH := max(height-topH-actH-2-1, 3)
@@ -164,28 +166,22 @@ func (c *cockpit) header(m Model, r rend, width int, compact bool) string {
 		return r.lr(left, right, width)
 	}
 	sep := r.txt(t.faint, "  "+t.ch("│", "|")+"  ")
-	mkRight := func(withVersion bool) string {
-		right := ""
-		if ctx := m.env.Context; ctx != "" {
-			right = r.txt(t.muted, "context ") + r.txt(t.sub, ctx) + sep
-		}
-		if withVersion {
-			right += m.composeTag(r, true)
-		}
-		if m.engineOK {
-			right += r.txt(t.ok, t.ch("●", "*")) + r.txt(t.muted, " engine ")
-			if m.env.ServerVersion != "" {
-				right += r.txt(t.sub, m.env.ServerVersion)
-			}
-		} else {
-			right += r.bold(t.err, t.ch("✗", "x")+" engine unreachable")
-		}
-		return right + sep + r.txt(t.sub, m.now.Format("15:04:05")+" ")
+	ctxPart := ""
+	if ctx := m.env.Context; ctx != "" {
+		ctxPart = r.txt(t.muted, "context ") + r.txt(t.sub, ctx) + sep
 	}
+	eng := r.bold(t.err, t.ch("✗", "x")+" engine unreachable")
+	if m.engineOK {
+		eng = r.txt(t.ok, t.ch("●", "*")) + r.txt(t.muted, " engine ")
+		if m.env.ServerVersion != "" {
+			eng += r.txt(t.sub, m.env.ServerVersion)
+		}
+	}
+	clock := sep + r.txt(t.sub, m.now.Format("15:04:05")+" ")
 	// the version goes first when the line is full: never the logo, the engine or the clock
-	right := mkRight(true)
+	right := ctxPart + m.composeTag(r, true) + eng + clock
 	if w(left)+w(right)+2 > width {
-		right = mkRight(false)
+		right = ctxPart + eng + clock
 	}
 	// optional parts, in order of importance, while they fit
 	optional := []string{sep + watch}
@@ -290,14 +286,10 @@ func (c *cockpit) chip(m Model, r rend, i, width int) string {
 	svc := c.snap.Services[i]
 	st := svc.State()
 	bc := t.border
-	cr := r
+	cr := r.rowRend(i == c.focus)
 	switch {
 	case i == c.focus:
 		bc = t.accent
-		cr = r.with(t.focusBg)
-		if t.NoColor {
-			cr = r
-		}
 	case st.Faulty():
 		bc = t.err
 	case st == client.StateStarting:
@@ -378,13 +370,7 @@ func (c *cockpit) compactStrip(m Model, r rend, width int) string {
 	items := make([]string, len(c.snap.Services))
 	widths := make([]int, len(items))
 	for i, svc := range c.snap.Services {
-		cr := r
-		if i == c.focus {
-			cr = r.with(t.focusBg)
-			if t.NoColor {
-				cr = r
-			}
-		}
+		cr := r.rowRend(i == c.focus)
 		it := cr.txt(t.muted, itoaIf(i)) + cr.txt(t.stateColor(svc.State()), t.glyph(svc.State(), m.spin)) + cr.bold(t.svc[i%8], svc.Name)
 		if len(svc.Containers) > 1 {
 			it += cr.txt(t.muted, fmt.Sprintf("×%d", len(svc.Containers)))
@@ -479,7 +465,7 @@ func (c *cockpit) anyRunning() bool {
 }
 
 // stoppedNotice tells, with the next keys, that part or all of the project is stopped.
-func (c *cockpit) stoppedNotice(r rend, compact bool) string {
+func (c *cockpit) stoppedNotice(r rend) string {
 	t := r.t
 	stopped := c.stoppedNames()
 	if !c.have || len(stopped) == 0 || c.stale {
@@ -496,9 +482,6 @@ func (c *cockpit) stoppedNotice(r rend, compact bool) string {
 			names = fmt.Sprintf("%s and %d more", strings.Join(stopped[:3], ", "), len(stopped)-3)
 		}
 		msg = r.bold(t.sub, names+" stopped") + r.txt(t.muted, "  ·  ") + r.bold(t.accent, "S") + r.txt(t.sub, " start them")
-	}
-	if compact {
-		return r.sp(1) + icon + r.sp(1) + msg
 	}
 	return r.sp(1) + icon + r.sp(1) + msg
 }
@@ -772,6 +755,17 @@ func (c *cockpit) logStatus(r rend) string {
 	return s
 }
 
+// paneBorder is the border of a pane: the accent colour marks the pane the keys act on.
+func (c *cockpit) paneBorder(t Theme, p paneID) color.Color {
+	switch {
+	case c.pane != p:
+		return t.border
+	case t.NoColor:
+		return t.fg
+	}
+	return t.accent
+}
+
 func (c *cockpit) logPanel(m Model, r rend, width, height int) string {
 	t := r.t
 	if c.have && len(c.snap.Services) > 0 && !c.snap.HasContainers() {
@@ -790,7 +784,7 @@ func (c *cockpit) logPanel(m Model, r rend, width, height int) string {
 		}
 	}
 	title := r.bold(t.fg, "logs") + r.txt(t.muted, " · ") + r.txt(t.sub, c.scopeLabel())
-	return r.box(title, c.logStatus(r), body, width, height, t.border)
+	return r.box(title, c.logStatus(r), body, width, height, c.paneBorder(t, paneLogs))
 }
 
 // emptyProject explains a project with neither containers nor a usable file.
@@ -945,7 +939,7 @@ func (c *cockpit) activityPanel(m Model, r rend, width, height int) string {
 
 // ───────────────────────────── footer and status ─────────────────────────────
 
-func (c *cockpit) hints() []keyHint {
+func (c *cockpit) hints(detailsInline bool) []keyHint {
 	restart := "restart"
 	if c.have && c.focus < len(c.snap.Services) && c.snap.Services[c.focus].Job {
 		restart = "run job"
@@ -957,7 +951,6 @@ func (c *cockpit) hints() []keyHint {
 		{"e", "shell", 5, 0},
 		{"o", "open", 6, 0},
 		{"!", "why", 1, 1},
-		{"enter", "details", 4, 1},
 		{"1-9", "solo", 2, 1},
 		{"@", "scope", 6, 1},
 		{"W", "watch", 2, 2},
@@ -969,6 +962,10 @@ func (c *cockpit) hints() []keyHint {
 		{"P", "projects", 3, 3},
 		{"?", "help", 0, 4},
 		{"q", "quit", 0, 4},
+	}
+	if !detailsInline { // the details are already on screen: enter would show them twice
+		i := slices.IndexFunc(h, func(k keyHint) bool { return k.key == "!" })
+		h = slices.Insert(h, i+1, keyHint{"enter", "details", 4, 1})
 	}
 	if !c.follow {
 		h = append(h, keyHint{"G", "resume", 1, 3})
@@ -1029,5 +1026,3 @@ func (c *cockpit) statusLine(m Model, r rend, width int) string {
 	}
 	return r.lr(r.sp(1)+left, right, width)
 }
-
-var _ = time.Second

@@ -56,7 +56,6 @@ func TestEachServiceIsCappedIndependently(t *testing.T) {
 	assert.Equal(t, b.Len(), 4) // 3 chatty + the quiet one survived
 	got, _ := b.Window(Filter{}, 10, 0)
 	assert.DeepEqual(t, texts(got), []string{"c97", "c98", "c99", "q"})
-	assert.Equal(t, b.Total(), uint64(101))
 }
 
 func TestFilterAndScroll(t *testing.T) {

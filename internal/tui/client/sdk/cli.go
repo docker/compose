@@ -23,6 +23,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"time"
 
 	"github.com/docker/compose/v5/internal/tui/client"
@@ -43,9 +44,7 @@ func (c *Client) self() []string {
 
 // argv is the full command line of act: the binary, the project, the settings, the command.
 func (c *Client) argv(ref client.Ref, act client.Action) []string {
-	out := append([]string{}, c.self()...)
-	out = append(out, ref.ExecPrefix()...)
-	return append(out, act.Argv()...)
+	return slices.Concat(c.self(), ref.ExecPrefix(), act.Argv())
 }
 
 func (c *Client) env() []string {
@@ -62,7 +61,24 @@ func (c *Client) env() []string {
 	return env
 }
 
+// byName is the project as the containers alone describe it, for the commands
+// that need nothing else (stop, down) when its compose files are gone: a folder
+// that was deleted still leaves containers to stop or remove.
+func byName(ref client.Ref, act client.Action) client.Ref {
+	if cmd := act.Argv()[0]; cmd != "stop" && cmd != "down" {
+		return ref
+	}
+	for _, f := range ref.ConfigFiles {
+		if _, err := os.Stat(f); errors.Is(err, os.ErrNotExist) {
+			ref.ConfigFiles, ref.WorkingDir, ref.Settings.EnvFiles = nil, "", nil // the env files are relative to the folder
+			break
+		}
+	}
+	return ref
+}
+
 func (c *Client) command(ctx context.Context, ref client.Ref, act client.Action) *exec.Cmd {
+	ref = byName(ref, act)
 	argv := c.argv(ref, act)
 	var cmd *exec.Cmd
 	if ctx != nil {

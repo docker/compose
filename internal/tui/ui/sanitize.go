@@ -53,12 +53,22 @@ func cleanLine(s string) string {
 
 // safeSGR: colours and styles only; not conceal (8) nor blink (5, 6), which could hide part of the screen.
 // Parameters are numbers whatever their padding ("08" is 8); an empty one is 0; an extended colour
-// (38, 48, 58) is followed by 5;n or 2;r;g;b, and anything else after it is not a colour.
+// (38, 48, 58) is followed by 5;n or 2;r;g;b, and anything else after it is not a colour. The renderer
+// parses the frame its own way, so: no sub-parameters, at most 32 parameters, numbers of at most 3 digits,
+// and an extended colour must be complete.
 func safeSGR(params string) bool {
-	if strings.Trim(params, "0123456789;:") != "" {
+	if strings.Trim(params, "0123456789;") != "" { // no ':' either: the renderer reads sub-parameters its own way
 		return false
 	}
-	ps := strings.Split(strings.NewReplacer(":", ";").Replace(params), ";") // empty parameters kept: "38;;8" is not "38;8"
+	ps := strings.Split(params, ";") // empty parameters kept: "38;;8" is not "38;8"
+	if len(ps) > 32 {                // the renderer keeps 32 parameters: a colour cut there is read as attributes
+		return false
+	}
+	for _, p := range ps {
+		if len(strings.TrimLeft(p, "0")) > 3 { // the renderer wraps big numbers: 4294967304 is 8
+			return false
+		}
+	}
 	num := func(i int) int {
 		if i >= len(ps) {
 			return 0
@@ -74,8 +84,14 @@ func safeSGR(params string) bool {
 		case 38, 48, 58:
 			switch num(i + 1) {
 			case 5:
+				if i+2 >= len(ps) {
+					return false
+				}
 				i += 2
 			case 2:
+				if i+4 >= len(ps) {
+					return false
+				}
 				i += 4
 			default:
 				return false

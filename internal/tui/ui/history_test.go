@@ -17,6 +17,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -108,6 +109,7 @@ func TestPreviewStaleMarkerOnlyWhenTheEngineIsDown(t *testing.T) {
 	h.advance(30 * time.Second) // an old entry, the engine fine: it is refreshed, never flagged
 	assert.Assert(t, !h.contains("not answering"))
 	h.m.engineOK = false
+	h.fake.SetPingErr(errors.New("daemon down")) // the refresh of the list finds it down too
 	h.advance(30 * time.Second)
 	h.mustContain("not answering")
 }

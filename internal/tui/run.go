@@ -49,9 +49,11 @@ type Options struct {
 	Client client.Client
 	// Interactive is whether stdin and stdout are both terminals.
 	Interactive bool
-	// NoColor drops every colour (--ansi never, NO_COLOR).
+	// NoColor drops every colour (--ansi never); NO_COLOR is read from the environment.
 	NoColor  bool
 	ReadOnly bool
+	// Settings are the global flags given to `docker compose` (--profile, --env-file...).
+	Settings client.Settings
 	// In and Out override the terminal streams; used by tests.
 	In  io.Reader
 	Out io.Writer
@@ -62,8 +64,6 @@ func Run(ctx context.Context, opts Options) error {
 	if !opts.Interactive {
 		return ErrNotInteractive
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 
 	// The Compose library logs to stderr from many places; on an alternate
 	// screen that would tear the display (gap G7).
@@ -71,18 +71,19 @@ func Run(ctx context.Context, opts Options) error {
 	logrus.SetOutput(io.Discard)
 	defer logrus.SetOutput(prev)
 
-	th := ui.NewTheme(true)
-	th.NoColor = opts.NoColor
+	// closing the terminal window ends the program like q does (the terminal is restored)
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGHUP)
+	defer stop()
+
 	caps := capabilities(os.Getenv)
+	noColor := opts.NoColor || caps.noColor
+	th := ui.NewTheme(true)
+	th.NoColor = noColor
 	th.ASCII = caps.ascii || !utf8Locale()
-	th.NoColor = th.NoColor || caps.noColor
 	home, _ := os.UserHomeDir()
 	wd, _ := os.Getwd()
-	model := ui.New(ui.Options{Context: ctx, Client: opts.Client, Theme: th, NoMouse: caps.noMouse, ReadOnly: opts.ReadOnly, Home: home, StartDir: wd})
+	model := ui.New(ui.Options{Context: ctx, Client: opts.Client, Theme: th, NoMouse: caps.noMouse, ReadOnly: opts.ReadOnly, Home: home, StartDir: wd, Settings: opts.Settings})
 
-	// closing the terminal window ends the program like q does (the terminal is restored)
-	ctx, stop := signal.NotifyContext(ctx, hangup)
-	defer stop()
 	progOpts := []tea.ProgramOption{tea.WithContext(ctx)}
 	if opts.In != nil {
 		progOpts = append(progOpts, tea.WithInput(opts.In))
@@ -90,7 +91,7 @@ func Run(ctx context.Context, opts Options) error {
 	if opts.Out != nil {
 		progOpts = append(progOpts, tea.WithOutput(opts.Out))
 	}
-	if opts.NoColor || caps.noColor {
+	if noColor {
 		progOpts = append(progOpts, tea.WithColorProfile(colorprofile.Ascii))
 	}
 	final, err := tea.NewProgram(model, progOpts...).Run()
@@ -119,9 +120,6 @@ func utf8Locale() bool {
 	return true
 }
 
-// hangup is the signal sent when the terminal goes away.
-var hangup = syscall.SIGHUP
-
 // termCaps are what the terminal can show, from its environment.
 type termCaps struct {
 	ascii   bool // no box-drawing, braille or symbols: plain ASCII
@@ -134,7 +132,8 @@ type termCaps struct {
 // COMPOSE_TUI_ASCII forces ASCII, NO_COLOR any non-empty value forces no colour.
 func capabilities(getenv func(string) string) termCaps {
 	var c termCaps
-	switch getenv("TERM") {
+	term := getenv("TERM")
+	switch term {
 	case "dumb":
 		c.ascii, c.noColor = true, true
 	case "linux", "vt100":
@@ -143,7 +142,7 @@ func capabilities(getenv func(string) string) termCaps {
 	if v, err := strconv.ParseBool(getenv("COMPOSE_TUI_ASCII")); err == nil && v {
 		c.ascii = true
 	}
-	if v, err := strconv.ParseBool(getenv("COMPOSE_TUI_NO_MOUSE")); err == nil && v || getenv("TERM") == "dumb" {
+	if v, err := strconv.ParseBool(getenv("COMPOSE_TUI_NO_MOUSE")); err == nil && v || term == "dumb" {
 		c.noMouse = true
 	}
 	if getenv("NO_COLOR") != "" {

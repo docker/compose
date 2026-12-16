@@ -7,7 +7,7 @@
                                                                                                                                                                                                         
 ▌ ✗ api is unhealthy  ·  waits on queue ◔ starting                                                                                               problem 1 of 1   ! diagnose   l solo logs   r restart  
                                                                                                                                                                                                         
-╭─ logs · all services ──────────────────────────────────────────────────────────────────────────── ● following · 23 lines ─╮ ╭─ ✗ api · focus ────────────────────────────────────────────── enter ⤢ ─╮
+╭─ logs · all services ──────────────────────────────────────────────────────────────────────────── ● following · 23 lines ─╮ ╭─ ✗ api · focus ────────────────────────────────────────────────────────╮
 │ 14:06:00.120 api    │ INFO starting shop-api v0.14.2 (go1.26.11) env=dev                                                  │ │   Diagnosis │ Logs │ Health │ Stats │ Config │ Inspect                 │
 │ 14:06:00.124 api    │ INFO db: connected postgres://db:5432/shop pool=20                                                  │ │  ✗ UNHEALTHY   ·  restarts 0                                           │
 │ 14:06:00.131 api    │ ERROR amqp: dial tcp queue:5672: connect: connection refused (retry 1/∞ in 2s)                      │ │                                                                        │
@@ -46,5 +46,5 @@
 │ 14:04:08  ✗ health  api          api unhealthy                                                                                                                                                       │
 │ 13:56:22  ✔ start   cache, db, … started 8 containers                                                                                                                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  r  restart   b  build   s  stop   e  shell  │   !  why   enter  details   1-9  solo  │   W  watch   U  up…   D  down  │   /  search  │   ctrl+p  palette  │   P  projects  │   ?  help   q  quit      
+  r  restart   b  build   s  stop   e  shell  │   !  why   1-9  solo   @  scope  │   W  watch   U  up…   D  down  │   /  search   w  wrap  │   ctrl+p  palette  │   P  projects  │   ?  help   q  quit  
   FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                                                                                             8 services · 9 containers · 1 with a problem 

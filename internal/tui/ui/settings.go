@@ -35,15 +35,7 @@ import (
 // declaredProfiles lists the profiles the open project's services mention.
 func (m Model) declaredProfiles() []string {
 	seen := map[string]bool{}
-	var snap *client.Snapshot
-	if m.screen == scrCockpit && m.ck != nil {
-		snap = &m.ck.snap
-	} else if row, ok := m.proj.selected(); ok {
-		if p, ok := m.previews[row.sum.Ref.Name]; ok {
-			snap = &p.snap
-		}
-	}
-	if snap != nil {
+	if snap := m.viewSnap(); snap != nil {
 		for _, s := range snap.Services {
 			for _, p := range s.Profiles {
 				seen[p] = true
@@ -76,7 +68,7 @@ func (m Model) openSettings() Model {
 	}
 	f.fields = []formField{
 		prof,
-		{kind: fkList, name: "env-file", positive: true, usage: "--env-file: alternate environment files, relative to the project directory", text: strings.Join(s.EnvFiles, " ")},
+		{kind: fkList, name: "env-file", positive: true, usage: "--env-file: alternate environment files, relative to the project directory", text: client.ShellJoin(s.EnvFiles)},
 		{kind: fkBool, name: "dry-run", positive: true, usage: "--dry-run: every command runs as the classic command in the viewer, changing nothing", on: s.DryRun},
 		{kind: fkBool, name: "compatibility", positive: true, usage: "--compatibility: backward compatibility mode", on: s.Compatibility},
 		{kind: fkBool, name: "all-resources", positive: true, usage: "--all-resources: include networks and volumes no service uses", on: s.AllResources},

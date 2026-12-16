@@ -37,8 +37,6 @@ type Fake struct {
 	EnvInfo client.Env
 	// PingErr makes Ping and Snapshot fail, to script an unreachable engine.
 	PingErr error
-	// OpDelay is how long Run takes, so that progress is observable.
-	OpDelay time.Duration
 
 	here     *client.Ref
 	projects []client.ProjectSummary
@@ -154,18 +152,6 @@ func (f *Fake) Calls() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.calls)
-}
-
-// PushLog delivers a log line to every Logs stream.
-func (f *Fake) PushLog(l client.LogLine) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, ch := range f.logSubs {
-		select {
-		case ch <- l:
-		default:
-		}
-	}
 }
 
 // Emit delivers an event to every Events stream.
@@ -316,7 +302,6 @@ func (f *Fake) Run(ctx context.Context, ref client.Ref, act client.Action, sink 
 	f.mu.Lock()
 	f.calls = append(f.calls, act.CLI(ref))
 	f.actions = append(f.actions, act)
-	delay := f.OpDelay
 	failure, updates := f.runErr[act.Kind], f.runLog[act.Kind]
 	f.mu.Unlock()
 	for _, u := range updates {
@@ -331,13 +316,6 @@ func (f *Fake) Run(ctx context.Context, ref client.Ref, act client.Action, sink 
 	}
 	for _, t := range targets {
 		sink(client.OpUpdate{Resource: "Service " + t, Text: string(act.Kind), Status: "working"})
-	}
-	if delay > 0 {
-		select {
-		case <-time.After(delay):
-		case <-ctx.Done():
-			return ctx.Err()
-		}
 	}
 	f.apply(ref, act)
 	for _, t := range targets {
@@ -433,17 +411,10 @@ func (f *Fake) RunJob(ctx context.Context, ref client.Ref, name string, sink fun
 	f.mu.Lock()
 	f.calls = append(f.calls, client.Action{Kind: client.OpRun, Services: []string{name}}.CLI(ref))
 	f.jobRuns[ref.Name+"/"+name] = &client.JobRun{Running: true, Started: Clock}
-	out, exit, delay := f.jobOutput[name], f.jobExit[name], f.OpDelay
+	out, exit := f.jobOutput[name], f.jobExit[name]
 	f.mu.Unlock()
 	for _, l := range out {
 		sink(client.LogLine{Time: Clock, Service: name, Replica: name, Text: l})
-	}
-	if delay > 0 {
-		select {
-		case <-time.After(delay):
-		case <-ctx.Done():
-			return 130, nil
-		}
 	}
 	f.mu.Lock()
 	f.jobRuns[ref.Name+"/"+name] = &client.JobRun{ExitCode: exit, Started: Clock, Ended: Clock.Add(3 * time.Second)}

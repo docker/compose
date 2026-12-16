@@ -177,6 +177,8 @@ func TestTheSanitiserNeverCrossesALineOrKeepsAConcealingStyle(t *testing.T) {
 	assert.Equal(t, sanitizeFrame("x\x1b[8mhidden\x1b[5mblink\x1b[38;5;5mok\x1b[38;2;8;5;6mrgb\x1b[1;7mrev"), "xhiddenblink\x1b[38;5;5mok\x1b[38;2;8;5;6mrgb\x1b[1;7mrev")
 	// padded numbers are numbers, an unknown extended-colour mode is not a colour argument
 	assert.Equal(t, sanitizeFrame("a\x1b[08mb\x1b[005mc\x1b[38;5;1;08md\x1b[38;1;8me\x1b[38;;8mf\x1b[mg\x1b[;mh"), "abcdef\x1b[mg\x1b[;mh")
+	// what the renderer reads differently is dropped: a wrapped number, a truncated or sub-parameter colour, more than 32 parameters
+	assert.Equal(t, sanitizeFrame("a\x1b[4294967304mb\x1b[38;5mc\x1b[38;2;8md\x1b[38:5;31me\x1b["+strings.Repeat("0;", 32)+"1mf\x1b[38;5;5mg\x1b[38;2;1;2;3mh"), "abcdef\x1b[38;5;5mg\x1b[38;2;1;2;3mh")
 	// an extended colour of an unknown mode is not a colour either
 	assert.Equal(t, sanitizeFrame("a\x1b[38mb\x1b[38;3;100mc\x1b[1md"), "abc\x1b[1md")
 	// printable Latin-1 is not a C1 control

@@ -46,7 +46,7 @@ var frameCases = []frameCase{
 	{"picker", []string{"enter", "r"}},
 	{"confirm", []string{"enter", "D", "v"}},
 	{"help", []string{"enter", "?"}},
-	{"card", []string{"enter", "right", "right", "enter"}},
+	{"card", []string{"enter", "right", "right", "enter", "tab", "tab", "right"}},
 	{"scope", []string{"enter", "1", "3", "8"}},
 	{"build", []string{"enter", "b", "space", "down", "space"}},
 	{"palette", []string{"enter", "ctrl+p"}},

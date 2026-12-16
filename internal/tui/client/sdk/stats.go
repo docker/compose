@@ -72,13 +72,9 @@ func (c *Client) Stats(ctx context.Context, ids []string) ([]client.Usage, error
 			out[i] = out[j]
 		}
 	}
-	keep := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		keep[id] = true
-	}
 	c.mu.Lock()
 	for id := range c.cpu {
-		if !keep[id] {
+		if _, ok := first[id]; !ok {
 			delete(c.cpu, id)
 		}
 	}

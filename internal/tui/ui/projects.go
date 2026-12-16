@@ -19,8 +19,10 @@ package ui
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -60,6 +62,8 @@ type projRow struct {
 
 type projectsState struct {
 	loading  bool
+	inflight bool      // a refresh is on its way
+	nextAt   time.Time // when the next refresh is due
 	fetched  bool
 	resolved bool
 	placed   bool
@@ -108,6 +112,32 @@ func (p projectsState) rebuild(place bool) projectsState {
 		p.cursor = max(len(vis)-1, 0)
 	}
 	return p
+}
+
+// keep puts the cursor back on the row of a project, wherever the rebuild
+// moved it.
+func (p projectsState) keep(name string) projectsState {
+	if i := slices.IndexFunc(p.visible(), func(r projRow) bool { return r.sum.Ref.Name == name }); i >= 0 {
+		p.cursor = i
+	}
+	return p
+}
+
+// projectsEvery is the pace of the refresh of the list: every 2 s, up to every
+// 5 s when the engine is slow to answer.
+func projectsEvery(took time.Duration) time.Duration {
+	return min(max(10*took, 2*time.Second), 5*time.Second)
+}
+
+// maybeRefreshProjects reads the list again when it is due, so that a stack
+// started elsewhere shows up without a key press. It waits while an overlay is
+// open: the rows stay where the overlay's target was picked.
+func (m Model) maybeRefreshProjects() (Model, tea.Cmd) {
+	if m.proj.inflight || m.ov.kind != ovNone || m.now.Before(m.proj.nextAt) {
+		return m, nil
+	}
+	m.proj.inflight = true
+	return m, projectsCmd(m.opts.Context, m.opts.Client)
 }
 
 func (p projectsState) visible() []projRow {
@@ -163,6 +193,8 @@ func (m Model) keysProjects(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.toast("no project selected — press o to browse for a compose file", false)
 	case "o":
 		return m.enterBrowser()
+	case "U", "S", "D":
+		return m.projectAction(k.String())
 	case "/":
 		m.proj.filter.on = true
 	case "esc":
@@ -171,20 +203,38 @@ func (m Model) keysProjects(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.proj = m.proj.rebuild(false)
 		}
 	case "r":
-		m.proj.loading = true
+		m.proj.loading, m.proj.inflight = true, true
 		return m, tea.Batch(projectsCmd(m.opts.Context, m.opts.Client), pingCmd(m.opts.Context, m.opts.Client))
 	}
 	return m, nil
 }
 
+// projectAction asks before up, stop or down runs on the selected project; the
+// command then runs in the viewer, so the list is never left.
+func (m Model) projectAction(key string) (Model, tea.Cmd) {
+	row, ok := m.proj.selected()
+	if !ok {
+		return m.toast("no project selected", false)
+	}
+	var act client.Action
+	switch key {
+	case "U":
+		if !row.sum.Ref.HasModel() {
+			return m.toast("up needs its compose file: open the project with enter, or browse for it with o", true)
+		}
+		act = client.Action{Kind: client.OpUp}
+	case "S":
+		act = client.Action{Kind: client.OpStop}
+	case "D":
+		act = client.Action{Kind: client.OpDown, Orphans: true}
+	}
+	return m.openConfirm(act)
+}
+
 // openRow opens a project: by its compose file when known (so that up and
 // watch work), by its name otherwise (label-only mode).
 func (m Model) openRow(row projRow) (tea.Model, tea.Cmd) {
-	ref := row.sum.Ref
-	if len(ref.ConfigFiles) > 0 && m.opts.Client != nil {
-		return m.openProject(ref)
-	}
-	return m.openProject(ref)
+	return m.openProject(row.sum.Ref)
 }
 
 // ───────────────────────────── view ─────────────────────────────
@@ -217,20 +267,21 @@ func (m Model) header(r rend, where string, width int) string {
 	if ctx == "" {
 		ctx = m.env.Host
 	}
-	eng := r.txt(t.ok, t.ch("●", "*")) + r.txt(t.sub, " engine")
-	if m.env.ServerVersion != "" && width >= 100 {
-		eng += r.txt(t.sub, " "+m.env.ServerVersion)
-	}
-	if !m.engineOK {
-		eng = r.bold(t.err, t.ch("✗", "x")+" engine unreachable")
+	wide := width >= 100
+	eng := r.bold(t.err, t.ch("✗", "x")+" engine unreachable")
+	if m.engineOK {
+		eng = r.txt(t.ok, t.ch("●", "*")) + r.txt(t.sub, " engine")
+		if m.env.ServerVersion != "" && wide {
+			eng += r.txt(t.sub, " "+m.env.ServerVersion)
+		}
 	}
 	clock := r.txt(t.faint, "  ") + r.txt(t.sub, m.now.Format("15:04:05")+" ")
 	context := ""
-	if width >= 100 && ctx != "" {
+	if wide && ctx != "" {
 		context = r.txt(t.muted, "context ") + r.txt(t.sub, ctx) + sep
 	}
 	// the version goes first when the line is full: never the logo, the engine or the clock
-	right := context + m.composeTag(r, width >= 100) + eng + clock
+	right := context + m.composeTag(r, wide) + eng + clock
 	if w(left)+w(right)+2 > width {
 		right = context + eng + clock
 	}
@@ -309,10 +360,13 @@ func (m Model) projectHints() []keyHint {
 		{"enter", "open", 0, 0},
 		{"o", "browse folders", 1, 0},
 		{"/", "filter", 3, 0},
-		{"r", "refresh", 4, 1},
-		{"↑↓", "move", 2, 1},
-		{"?", "help", 0, 2},
-		{"q", "quit", 0, 2},
+		{"U", "up", 5, 1},
+		{"S", "stop", 5, 1},
+		{"D", "down", 5, 1},
+		{"r", "refresh", 4, 2},
+		{"↑↓", "move", 2, 2},
+		{"?", "help", 0, 3},
+		{"q", "quit", 0, 3},
 	}
 }
 
@@ -391,14 +445,11 @@ func stateCell(r rend, row projRow) string {
 func (m Model) projectRow(r rend, row projRow, sel bool, nameW, width int) string {
 	t := r.t
 	rr := r.rowRend(sel)
-	cur := rr.sp(1) + rr.sp(1)
+	cur := rr.sp(2)
 	if sel {
 		cur = rr.bold(t.accent, t.ch("▸", ">")) + rr.sp(1)
 	}
-	name := rr.bold(t.fg, padRight(row.sum.Ref.Name, nameW))
-	if w(row.sum.Ref.Name) > nameW {
-		name = rr.bold(t.fg, row.sum.Ref.Name[:nameW-1]+t.ch("…", "~"))
-	}
+	name := rr.pad(rr.bold(t.fg, row.sum.Ref.Name), nameW)
 	dir := shortPath(row.sum.Ref.WorkingDir, m.opts.Home)
 	loc := rr.txt(t.sub, dir)
 	if dir == "" {
@@ -408,7 +459,7 @@ func (m Model) projectRow(r rend, row projRow, sel bool, nameW, width int) strin
 	if row.here {
 		line = rr.pad(line, width-7) + rr.txt(t.accent, t.ch("◆", "*")+" here ")
 	}
-	return rr.pad(r.finishRow(line, width, sel), width)
+	return r.finishRow(line, width, sel)
 }
 
 func padRightRend(r rend, s string, width int) string {
@@ -479,10 +530,10 @@ func (m Model) keysCard(r rend, width int) string {
 		"",
 		row("enter", "open the cockpit") + row("o", "browse folders") + row("/", "filter"),
 		row("↑↓", "move") + row("r", "refresh") + row("?", "all keys"),
+		row("U", "up") + row("S", "stop") + row("D", "down"),
 		"",
-		r.sp(1) + r.txt(t.muted, "Inside a project: ") + r.bold(t.accent, "U") + r.txt(t.sub, " up  ") + r.bold(t.accent, "W") + r.txt(t.sub, " watch  ") +
-			r.bold(t.accent, "r") + r.txt(t.sub, " restart  ") +
-			r.bold(t.accent, "!") + r.txt(t.sub, " why  ") + r.bold(t.accent, "D") + r.txt(t.sub, " down"),
+		r.sp(1) + r.txt(t.muted, "Inside a project: ") + r.bold(t.accent, "W") + r.txt(t.sub, " watch  ") +
+			r.bold(t.accent, "r") + r.txt(t.sub, " restart  ") + r.bold(t.accent, "!") + r.txt(t.sub, " why"),
 	}
 	return r.box(r.bold(t.fg, "Keys"), r.txt(t.muted, "? opens the full list"), body, width, len(body)+2, t.border)
 }

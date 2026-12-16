@@ -110,6 +110,19 @@ type hitRect struct {
 type hitBox struct {
 	mu    sync.Mutex
 	rects []hitRect
+	frame string // the last frame, to tell whether it shows a spinner
+}
+
+func (b *hitBox) setFrame(f string) {
+	b.mu.Lock()
+	b.frame = f
+	b.mu.Unlock()
+}
+
+func (b *hitBox) spinning() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.ContainsAny(b.frame, spinnerFrames)
 }
 
 func (b *hitBox) set(r []hitRect) {

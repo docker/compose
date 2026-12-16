@@ -118,7 +118,7 @@ func (r *viewerRun) wait(id int) tea.Cmd {
 }
 
 func (m Model) onViewerStart(msg viewerStart) (Model, tea.Cmd) {
-	if m.ov.kind != ovViewer || m.ov.vw.id != msg.id {
+	if m.ov.vw.id != msg.id {
 		msg.run.cancel()
 		return m, nil
 	}
@@ -127,7 +127,7 @@ func (m Model) onViewerStart(msg viewerStart) (Model, tea.Cmd) {
 }
 
 func (m Model) onViewerMsg(msg viewerMsg) (Model, tea.Cmd) {
-	if m.ov.kind != ovViewer || m.ov.vw.id != msg.id {
+	if m.ov.vw.id != msg.id {
 		return m, nil
 	}
 	v := m.ov.vw
@@ -276,6 +276,9 @@ func (m Model) keysViewer(k tea.KeyPressMsg) (Model, tea.Cmd) {
 		if v.running {
 			return m, nil
 		}
+		if why, ok := m.mutable(); v.mutating && !ok {
+			return m.toast(why, true)
+		}
 		return m.openViewer(v.act, v.mutating)
 	}
 	m.ov.vw = v
@@ -283,16 +286,16 @@ func (m Model) keysViewer(k tea.KeyPressMsg) (Model, tea.Cmd) {
 }
 
 func (m Model) viewerHeight() int {
-	return min(min(m.height-2, 60), max(len(m.ov.vw.lines), 6)+5)
+	return min(m.height-2, 60, max(len(m.ov.vw.lines), 6)+5)
 }
 
 func (m Model) viewerRows() int { return max(m.viewerHeight()-5, 3) }
 
 // bodyRows are the visible rows of the output from line top, wrapped or cut.
-func (v viewerState) bodyRows(p rend, top, h, inner int, ch func(a, b string) string) []string {
+func (v viewerState) bodyRows(p rend, ms []int, top, h, inner int, ch func(a, b string) string) []string {
 	t := p.t
 	matches := map[int]bool{}
-	for _, i := range v.matches() {
+	for _, i := range ms {
 		matches[i] = true
 	}
 	var body []string
@@ -343,7 +346,8 @@ func (m Model) viewViewer(r rend) string {
 			}
 		}
 	}
-	body := v.bodyRows(p, top, h, inner, t.ch)
+	ms := v.matches()
+	body := v.bodyRows(p, ms, top, h, inner, t.ch)
 	if len(v.lines) == 0 {
 		msg := "no output yet…"
 		if !v.running {
@@ -369,7 +373,7 @@ func (m Model) viewViewer(r rend) string {
 	if v.dropped > 0 {
 		pos += fmt.Sprintf(" (+%d dropped)", v.dropped)
 	}
-	if ms := v.matches(); v.query.val != "" {
+	if v.query.val != "" {
 		pos += fmt.Sprintf(" · match %d/%d", min(v.matchAt+1, len(ms)), len(ms))
 	}
 	find := ""

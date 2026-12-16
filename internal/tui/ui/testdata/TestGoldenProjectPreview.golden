@@ -17,10 +17,10 @@
 │                                                                                                                                     │ │  ◔ queue  starting                                           │
 │   enter  open the cockpit  o  browse folders    /  filter                                                                           │ │  ✔ web    healthy :8080                                      │
 │   ↑↓  move              r  refresh           ?  all keys                                                                            │ │  ● worker running ×2                                         │
-│                                                                                                                                     │ │                                                              │
-│  Inside a project: U up  W watch  r restart  ! why  D down                                                                          │ │  opens the cockpit: service strip, merged logs, activity     │
-╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │                                                              │
-                                                                                                                                        │   enter  open   o  browse                                    │
+│   U  up                S  stop              D  down                                                                                 │ │                                                              │
+│                                                                                                                                     │ │  opens the cockpit: service strip, merged logs, activity     │
+│  Inside a project: W watch  r restart  ! why                                                                                        │ │                                                              │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │   enter  open   o  browse                                    │
                                                                                                                                         ╰──────────────────────────────────────────────────────────────╯
 
 
@@ -46,5 +46,5 @@
 
 
 
-  enter  open   o  browse folders   /  filter  │   r  refresh   ↑↓  move  │   ?  help   q  quit                                                                                                         
+  enter  open   o  browse folders   /  filter  │   U  up   S  stop   D  down  │   r  refresh   ↑↓  move  │   ?  help   q  quit                                                                          
  Compose cockpit · opens on the projects of this engine · docker compose tui                                                                                                                            

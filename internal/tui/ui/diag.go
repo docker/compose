@@ -94,7 +94,7 @@ func (c *cockpit) jobLines(m Model, r rend, svc client.Service, width int) []str
 func (c *cockpit) stateLine(m Model, r rend, svc client.Service, ie inspEntry, haveInsp bool) string {
 	t := r.t
 	st := svc.State()
-	label := " " + t.glyph(st, m.spin) + " " + upper(st.String()) + " "
+	label := " " + t.glyph(st, m.spin) + " " + strings.ToUpper(st.String()) + " "
 	badge := lipgloss.NewStyle().Foreground(t.stateColor(st)).Bold(true).Render(label)
 	if !t.NoColor {
 		bg := t.okBg
@@ -254,16 +254,6 @@ func infoLines(r rend, svc client.Service) []string {
 	return b
 }
 
-func upper(s string) string {
-	b := []byte(s)
-	for i, ch := range b {
-		if ch >= 'a' && ch <= 'z' {
-			b[i] = ch - 32
-		}
-	}
-	return string(b)
-}
-
 func (c *cockpit) svcColor(t Theme, name string) color.Color {
 	return t.svc[c.svcIndex(name)%8]
 }
@@ -277,17 +267,13 @@ func (c *cockpit) focusCard(m Model, r rend, width, height int) string {
 	st := svc.State()
 	title := r.txt(t.stateColor(st), t.glyph(st, m.spin)) + r.sp(1) + r.bold(c.svcColor(t, svc.Name), svc.Name) + r.txt(t.muted, " · focus")
 	body := c.serviceTab(m, r, svc.Name, width-4, height-2, [][2]string{{"!", "diagnose"}, {"l", "solo logs"}, {"r", "restart"}, {"e", "shell"}, {"]", "next tab"}})
-	bc := t.accent
-	if t.NoColor {
-		bc = t.fg
-	}
-	return r.box(title, r.txt(t.muted, "enter ⤢"), body, width, height, bc)
+	return r.box(title, "", body, width, height, c.paneBorder(t, paneDetails))
 }
 
 func (r rend) footerKeys(items [][2]string) string {
 	parts := make([]string, 0, len(items))
 	for _, it := range items {
-		parts = append(parts, r.hitKey(it[0], r.bold(r.t.accent, it[0])+r.txt(r.t.sub, " "+it[1])))
+		parts = append(parts, r.hint(keyHint{key: it[0], label: it[1]}, false))
 	}
 	return r.sp(1) + strings.Join(parts, r.sp(2))
 }

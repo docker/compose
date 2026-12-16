@@ -276,7 +276,7 @@ func (h *harness) advance(d time.Duration) {
 	h.mu.Lock()
 	h.clock = h.clock.Add(d)
 	h.mu.Unlock()
-	h.send(tickMsg{})
+	h.send(tickMsg{gen: h.m.tickGen})
 	h.settle()
 }
 
