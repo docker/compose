@@ -369,6 +369,92 @@ services:
 	}
 }
 
+func Test_checkForSensitiveData_comments(t *testing.T) {
+	const token = "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{
+			name: "head and line comments",
+			files: map[string]string{
+				"compose.yaml": `name: test
+services:
+  app:
+    # token: ` + token + `
+    image: alpine # old token was ` + token + `
+`,
+			},
+			want: []string{
+				"token (comment in compose.yaml, line 4)",
+				"comment in compose.yaml, line 5",
+			},
+		},
+		{
+			name: "foot comment",
+			files: map[string]string{
+				"compose.yaml": `name: test
+services:
+  app:
+    image: alpine
+
+# token: ` + token + `
+`,
+			},
+			want: []string{"token (comment in compose.yaml, line 6)"},
+		},
+		{
+			name: "extends parent",
+			files: map[string]string{
+				"compose.yaml": `name: test
+services:
+  app:
+    extends:
+      file: base.yaml
+      service: base
+`,
+				"base.yaml": `services:
+  base:
+    # token: ` + token + `
+    image: alpine
+`,
+			},
+			want: []string{"token (comment in base.yaml, line 3)"},
+		},
+		{
+			name: "harmless comments",
+			files: map[string]string{
+				"compose.yaml": `# a compose file
+name: test
+services:
+  app:
+    image: alpine # pinned: see the release notes
+`,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			project := loadProjectForTest(t, tt.files)
+
+			svc := &Service{}
+			findings, err := svc.checkForSensitiveData(t.Context(), project)
+			assert.NilError(t, err)
+
+			keys := make([]string, 0, len(findings))
+			for _, f := range findings {
+				assert.Check(t, f.Value == token, "value: %s", f.Value)
+				keys = append(keys, f.Key)
+			}
+			slices.Sort(keys)
+			want := slices.Sorted(slices.Values(tt.want))
+			assert.Check(t, slices.Equal(keys, want), "findings: %v, want: %v", keys, want)
+		})
+	}
+}
+
 // --- collectEnvCheckFindings: pure detection logic ---
 
 func loadProjectForTest(t *testing.T, files map[string]string) *types.Project {

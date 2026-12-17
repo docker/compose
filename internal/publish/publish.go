@@ -28,6 +28,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -926,6 +927,14 @@ func (s *Service) checkForSensitiveData(ctx context.Context, project *types.Proj
 			return fmt.Errorf("failed to scan compose file %s: %w", file, err)
 		}
 		allFindings = append(allFindings, findings...)
+
+		// The model above has no comments, but publish pushes the file as
+		// written, comments included
+		findings, err = scanComposeFileComments(scan, file, displayPath(project.WorkingDir, file))
+		if err != nil {
+			return err
+		}
+		allFindings = append(allFindings, findings...)
 		return nil
 	})
 	if err != nil {
@@ -1011,6 +1020,87 @@ func scanFiles(scan secrets.Scanner, kind string, paths []string) ([]secrets.Det
 		allFindings = append(allFindings, findings...)
 	}
 	return allFindings, nil
+}
+
+// scanComposeFileComments scans the YAML comments of a compose file, which the
+// scanner never sees as it parses YAML content into a key/value map first.
+// Findings are keyed with the file and the line of the comment.
+func scanComposeFileComments(scan secrets.Scanner, file, name string) ([]secrets.DetectedSecret, error) {
+	content, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	var root yaml.Node
+	if err := yaml.Unmarshal(content, &root); err != nil {
+		return nil, fmt.Errorf("failed to parse compose file %s: %w", file, err)
+	}
+	lines := strings.Split(string(content), "\n")
+	var allFindings []secrets.DetectedSecret
+	var walk func(node *yaml.Node) error
+	walk = func(node *yaml.Node) error {
+		for _, comment := range []string{node.HeadComment, node.LineComment, node.FootComment} {
+			text := uncommentYAML(comment)
+			if text == "" {
+				continue
+			}
+			findings, err := scan.Scan(text)
+			if err != nil {
+				return fmt.Errorf("failed to scan comments of compose file %s: %w", file, err)
+			}
+			for _, finding := range findings {
+				location := fmt.Sprintf("comment in %s, line %d", name, commentLine(lines, comment, node.Line))
+				if finding.Key != "" {
+					location = fmt.Sprintf("%s (%s)", finding.Key, location)
+				}
+				finding.Key = location
+				allFindings = append(allFindings, finding)
+			}
+		}
+		for _, child := range node.Content {
+			if err := walk(child); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := walk(&root); err != nil {
+		return nil, err
+	}
+	return allFindings, nil
+}
+
+// commentLine returns the 1-based line where comment starts in the file, or
+// fallback (the line of the node it is attached to) when it can't be found
+func commentLine(lines []string, comment string, fallback int) int {
+	first, _, _ := strings.Cut(comment, "\n")
+	first = strings.TrimSpace(first)
+	for i, line := range lines {
+		if strings.Contains(line, first) {
+			return i + 1
+		}
+	}
+	return fallback
+}
+
+// displayPath returns file relative to the project working directory when it
+// is inside it, so the prompt doesn't show long absolute paths
+func displayPath(workingDir, file string) string {
+	rel, err := filepath.Rel(workingDir, file)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return file
+	}
+	return rel
+}
+
+// uncommentYAML strips the leading `#` of each line of a YAML comment
+func uncommentYAML(comment string) string {
+	lines := strings.Split(comment, "\n")
+	for i, line := range lines {
+		line = strings.TrimSpace(line)
+		line = strings.TrimPrefix(line, "#")
+		lines[i] = strings.TrimSpace(line)
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
 func composeFileAsByteReader(ctx context.Context, filePath string, project *types.Project) (io.Reader, error) {
