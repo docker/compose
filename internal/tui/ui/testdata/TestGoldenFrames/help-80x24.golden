@@ -1,0 +1,24 @@
+ ◆ compose  shop  ○ watch off · ✔ 3 ● 3 ◔ 1 ✗ 1                  ● engine 14:06 
+  1╭─ Keys · cockpit ───────────────────────────────────────────────────────╮   
+▌ ✗│  About  compose v2.40.3  ·  engine 29.1.2  ·  context desktop-linux    │hy 
+─ l│                                                                        │s ─
+api│  Look around                                                           │   
+pro│   tab  shift+tab  move between the services, the logs and, on a wide … │   
+api│   ← →             another service (services), another tab (details)    │3/…
+que│   1-9             show only that service's logs (more digits add or r… │   
+wor│   0  esc          all services                                         │   
+db │   @               pick the services whose logs are shown               │   
+api│   l               solo the focused service's logs                      │   
+que│   enter           details of the focused service in a popup (a wide t… │   
+api│   ]  [            next / previous tab of the focus card (Diagnosis, L… │4/…
+mai│   !               why is it failing? (probe log, errors, dependencies… │2 …
+wor│                                                                        │   
+pro│  Act (a verb opens a picker: enter = focused, digit = that service, *… │   
+db │   r               restart                                              │ W…
+api│   s  S            stop · start                                         │   
+que│   p               pause · unpause                                      │   
+─ a│   e               shell in the service                                 │s ─
+14:│                                                                        │   
+14:│   esc  close   1–18 of 45 · ↑↓ scroll                                  │   
+  r╰────────────────────────────────────────────────────────────────────────╯uit
+  FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                  

@@ -34,6 +34,7 @@ cname:
     - docker compose stats
     - docker compose stop
     - docker compose top
+    - docker compose tui
     - docker compose unpause
     - docker compose up
     - docker compose version
@@ -70,6 +71,7 @@ clink:
     - docker_compose_stats.yaml
     - docker_compose_stop.yaml
     - docker_compose_top.yaml
+    - docker_compose_tui.yaml
     - docker_compose_unpause.yaml
     - docker_compose_up.yaml
     - docker_compose_version.yaml

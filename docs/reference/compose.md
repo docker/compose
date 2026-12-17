@@ -41,6 +41,7 @@ Define and run multi-container applications with Docker
 | [`stats`](compose_stats.md)     | Display a live stream of container(s) resource usage statistics                         |
 | [`stop`](compose_stop.md)       | Stop services                                                                           |
 | [`top`](compose_top.md)         | Display the running processes                                                           |
+| [`tui`](compose_tui.md)         | Interactive terminal UI for the project (experimental)                                  |
 | [`unpause`](compose_unpause.md) | Unpause services                                                                        |
 | [`up`](compose_up.md)           | Create and start containers                                                             |
 | [`version`](compose_version.md) | Show the Docker Compose version information                                             |

@@ -1,0 +1,50 @@
+ ◆ compose  shop  │  ○ watch off  │  8 services  ✔ 3 ● 3 ◔ 1 ✗ 1  │  compose.yaml + compose.override.yaml  ~/src/shop        context desktop-linux  │  compose v2.40.3  │  ● engine 29.1.2  │  14:06:22 
+                                                                                                                                                                                                        
+╭───────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮ ╭──────────────────────╮
+│ 1 api                 │ │ 2 cache              │ │ 3 db                 │ │ 4 mail               │ │ 5 proxy              │ │ 6 queue              │ │ 7 web                │ │ 8 worker ×2          │
+│ ✗ unhealthy           │ │ ✔ healthy            │ │ ✔ healthy            │ │ ● running            │ │ ● running :80        │ │ ◔ starting           │ │ ✔ healthy            │ │ ● running 2/2        │
+╰───────────────────────╯ ╰──────────────────────╯ ╰╭─ Keys · cockpit ─────────────────────────────────────────────────────────────────────────────╮─╯ ╰──────────────────────╯ ╰──────────────────────╯
+                                                    │  About  compose v2.40.3  ·  engine 29.1.2  ·  context desktop-linux                          │                                                    
+▌ ✗ api is unhealthy  ·  waits on queue ◔ starting  │                                                                                              │blem 1 of 1   ! diagnose   l solo logs   r restart  
+                                                    │  Look around                                                                                 │                                                    
+╭─ logs · all services ─────────────────────────────│   tab  shift+tab  move between the services, the logs and, on a wide terminal, the details   │───────────────────────────────────────────────────╮
+│ 14:06:00.120 api    │ INFO starting shop-api v0.14│   ← →             another service (services), another tab (details)                          │ Health │ Stats │ Config │ Inspect                 │
+│ 14:06:00.124 api    │ INFO db: connected postgres:│   1-9             show only that service's logs (more digits add or remove)                  │starts 0                                           │
+│ 14:06:00.131 api    │ ERROR amqp: dial tcp queue:5│   0  esc          all services                                                               │                                                   │
+│ 14:06:00.902 queue  │ info Starting RabbitMQ 4.1.2│   @               pick the services whose logs are shown                                     │                                          inferred │
+│ 14:06:01.230 worker │ info worker[1] polling jobs │   l               solo the focused service's logs                                            │pends_on: service_healthy)                         │
+│ 14:06:02.133 api    │ ERROR amqp: dial tcp queue:5│   enter           details of the focused service in a popup (a wide terminal shows them bes… │arting                                             │
+│ 14:06:02.510 db     │ LOG duration: 1.551 ms  stat│   ]  [            next / previous tab of the focus card (Diagnosis, Logs, Health, Stats, Co… │                                                   │
+│ 14:06:03.004 worker │ warn worker[2] job 8812 retr│   !               why is it failing? (probe log, errors, dependencies); again = next problem │                every 10s · timeout 5s · retries 3 │
+│ 14:06:04.411 api    │ WARN http: GET /health 503 5│                                                                                              │localhost:8080/health                              │
+│ 14:06:05.016 proxy  │ INF GET /api/products 200 14│  Act (a verb opens a picker: enter = focused, digit = that service, * = all)                 │rvice Unavailable                               5s │
+│ 14:06:06.137 api    │ ERROR amqp: dial tcp queue:5│   r               restart                                                                    │rvice Unavailable                               5s │
+│ 14:06:07.840 queue  │ info Ready to start client c│   s  S            stop · start                                                               │t after 5s                                      5s │
+│ 14:06:09.913 worker │ info worker[1] job 8810 done│   p               pause · unpause                                                            │                                              12ms │
+│ 14:06:10.221 db     │ LOG checkpoint starting: tim│   e               shell in the service                                                       │                                                   │
+│ 14:06:12.004 api    │ WARN http: GET /health 503 5│   o               open the first published port in the browser                               │                                         condition │
+│ 14:06:13.388 queue  │ warn Waiting for Mnesia tabl│   R               force-recreate (asks)                                                      │y     service_healthy                              │
+│ 14:06:14.137 api    │ ERROR amqp: dial tcp queue:5│   x               remove stopped containers (asks)                                           │y     service_started                              │
+│ 14:06:15.770 mail   │ INF [smtp] message 1f3a from│   ctrl+k          kill (asks)                                                                │ng    service_healthy                   ◀ blocking │
+│ 14:06:17.250 worker │ warn worker[2] job 8813 retr│                                                                                              │                                                   │
+│ 14:06:18.940 proxy  │ INF GET /api/cart 503 5003ms│  The project                                                                                 │                        heuristic · last 200 lines │
+│ 14:06:20.006 db     │ LOG duration: 0.912 ms  stat│   U  u            up…: opens on plain docker compose up -d; pick the services (space marks,… │cp queue:5672: connect: connection refused (ret…×4 │
+│ 14:06:21.412 api    │ WARN http: GET /health 503 5│   b               build…: the same dialog, rebuilding (up --build); f opens the full form o… │                                                   │
+│ 14:06:22.030 queue  │ info Server startup complete│   W               watch on / off (starts the stack first if needed)                          │                                                   │
+│                                                   │   D               down — asks; v adds volumes, i images                                      │v                                                  │
+│                                                   │                                                                                              │                                                   │
+│                                                   │  Logs                                                                                        │mod                                                │
+│                                                   │   /               search (enter keeps it, esc clears)                                        │                                                   │
+│                                                   │   ↑ ↓  pgup pgdn  scroll: pauses following                                                   │                                               api │
+│                                                   │   G  end          resume following                                                           │: dial tcp queue:5672: connect: connection refuse… │
+│                                                   │   f               follow on / off                                                            │ GET /health 503 5001ms — dependency amqp not rea… │
+│                                                   │   w               wrap long lines on / off (continuation rows start with ↳)                  │                                                   │
+│                                                   │   t               timestamps                                                                 │logs  r restart  e shell  ] next tab               │
+╰───────────────────────────────────────────────────│                                                                                              │───────────────────────────────────────────────────╯
+╭─ activity ────────────────────────────────────────│   esc  close   1–36 of 45 · ↑↓ scroll                                                        │──────────── ops and engine events · newest first ─╮
+│ 14:05:41  ✔ start   queue        started 1 contain╰──────────────────────────────────────────────────────────────────────────────────────────────╯                                                   │
+│ 14:04:08  ✗ health  api          api unhealthy                                                                                                                                                       │
+│ 13:56:22  ✔ start   cache, db, … started 8 containers                                                                                                                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  r  restart   b  build   s  stop   e  shell  │   !  why   1-9  solo   @  scope  │   W  watch   U  up…   D  down  │   /  search   w  wrap  │   ctrl+p  palette  │   P  projects  │   ?  help   q  quit  
+  FOLLOW ●   SCOPE all   FOCUS api   WATCH off                                                                                                             8 services · 9 containers · 1 with a problem 

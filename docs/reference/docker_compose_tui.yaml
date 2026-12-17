@@ -1,0 +1,36 @@
+command: docker compose tui
+short: Interactive terminal UI for the project (experimental)
+long: |
+    A cockpit for the inner loop of a project: service strip, merged logs, activity timeline, verb-first actions and a diagnosis card. It always opens on the list of the projects of the engine, with the project of the current directory preselected; press o to open a compose file from a directory browser and ? for the keys.
+usage: docker compose tui
+pname: docker compose
+plink: docker_compose.yaml
+options:
+    - option: read-only
+      value_type: bool
+      default_value: "false"
+      description: Disable every action that changes the project
+      deprecated: false
+      hidden: false
+      experimental: false
+      experimentalcli: false
+      kubernetes: false
+      swarm: false
+inherited_options:
+    - option: dry-run
+      value_type: bool
+      default_value: "false"
+      description: Execute command in dry run mode
+      deprecated: false
+      hidden: false
+      experimental: false
+      experimentalcli: false
+      kubernetes: false
+      swarm: false
+deprecated: false
+hidden: false
+experimental: false
+experimentalcli: false
+kubernetes: false
+swarm: false
+

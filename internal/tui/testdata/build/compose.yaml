@@ -1,0 +1,6 @@
+services:
+  web:
+    build: ./web
+  ghost:
+    image: registry.invalid/ghost:1
+    depends_on: [web]
