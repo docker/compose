@@ -20,8 +20,10 @@ import (
 	"context"
 	"os/exec"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,6 +44,8 @@ type harness struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+	act    *idleGauge   // what the stream pumps still hold
+	live   atomic.Int64 // commands started and not yet delivered
 	mu     sync.Mutex
 	queue  []tea.Msg
 	keys   int
@@ -53,6 +57,8 @@ type harnessOpts struct {
 	dark     bool
 	noColor  bool
 	readOnly bool
+	ticks    bool          // the periodic tick runs for real (only to test the tick chain itself)
+	noteTTL  time.Duration // zero: toasts never expire on their own, no timer is left sleeping
 	home     string
 	start    string
 	fake     *fake.Fake
@@ -70,12 +76,17 @@ func newHarness(t *testing.T, o harnessOpts) *harness {
 		o.fake = fake.Shop()
 	}
 	ctx, cancel := context.WithCancel(t.Context())
+	ctx, act := withIdleGauge(ctx)
 	th := NewTheme(o.dark)
 	th.NoColor = o.noColor
-	h := &harness{t: t, fake: o.fake, ctx: ctx, cancel: cancel, clock: fake.Clock}
+	h := &harness{t: t, fake: o.fake, act: act, ctx: ctx, cancel: cancel, clock: fake.Clock}
+	if o.noteTTL == 0 {
+		o.noteTTL = -1
+	}
 	h.m = New(Options{
+		NoteTTL: o.noteTTL, ArmDelay: -1,
 		Context: ctx, Client: wrapClient(o), Theme: th, ReadOnly: o.readOnly, Home: o.home, StartDir: o.start,
-		Clock: h.clockNow, NoTick: true, LogCap: 500, OpenURL: o.open, Exec: o.exec,
+		Clock: h.clockNow, NoTick: !o.ticks, LogCap: 500, OpenURL: o.open, Exec: o.exec,
 	})
 	t.Cleanup(func() {
 		cancel()
@@ -84,7 +95,7 @@ func newHarness(t *testing.T, o harnessOpts) *harness {
 		go func() { h.wg.Wait(); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(8 * time.Second): // a toast timer may still be sleeping
+		case <-time.After(8 * time.Second):
 			t.Error("harness goroutines did not stop")
 		}
 	})
@@ -100,10 +111,12 @@ func (h *harness) apply(cmd tea.Cmd) {
 		return
 	}
 	h.wg.Add(1)
+	h.live.Add(1)
 	go func() {
 		defer h.wg.Done()
+		defer h.live.Add(-1)
 		msg := cmd()
-		h.deliver(msg)
+		h.deliver(msg) // may start more commands: they count before this one stops
 	}()
 }
 
@@ -140,28 +153,51 @@ func (h *harness) send(msg tea.Msg) {
 	h.apply(cmd)
 }
 
-// settle processes queued messages until the system is quiet.
+// settle processes queued messages until the system is quiet: nothing is
+// queued, no stream holds an item, and every command still running is parked on
+// a stream that has nothing to say. A command that is merely about to answer
+// (a fake call, a pump collecting its batch) keeps settle waiting for it, so the
+// wait follows the work instead of a guessed delay.
 func (h *harness) settle() {
 	h.t.Helper()
+	deadline := time.Now().Add(settleTimeout)
 	quiet := 0
-	for i := 0; i < 400 && quiet < 3; i++ {
+	for quiet < 2 {
 		h.mu.Lock()
 		q := h.queue
 		h.queue = nil
 		h.mu.Unlock()
-		if len(q) == 0 {
-			quiet++
-			time.Sleep(15 * time.Millisecond)
-			continue
-		}
-		quiet = 0
 		for _, msg := range q {
 			if _, ok := msg.(tickMsg); ok {
 				continue
 			}
 			h.send(msg)
 		}
+		if len(q) == 0 && h.idle() {
+			quiet++ // twice, a scheduling quantum apart: a goroutine was about to start or to wake
+			runtime.Gosched()
+			time.Sleep(200 * time.Microsecond)
+			continue
+		}
+		quiet = 0
+		if len(q) == 0 {
+			if time.Now().After(deadline) {
+				h.t.Fatalf("settle: still busy after %v (running commands %d, parked %d, stream backlog %d)",
+					settleTimeout, h.live.Load(), h.act.parked(), h.act.backlog())
+			}
+			time.Sleep(100 * time.Microsecond)
+		}
 	}
+}
+
+// settleTimeout bounds a settle: past it a command is stuck on something the model does not report.
+const settleTimeout = 10 * time.Second
+
+func (h *harness) idle() bool {
+	h.mu.Lock()
+	queued := len(h.queue)
+	h.mu.Unlock()
+	return queued == 0 && h.live.Load() == int64(h.act.parked()) && h.act.backlog() == 0
 }
 
 // key sends a key press by its string form ("enter", "ctrl+k", "U", "esc").

@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -371,7 +370,7 @@ func (m Model) openConfirm(act client.Action) (Model, tea.Cmd) {
 		cf.lines = []string{"Their writable layers are lost; named volumes are kept."}
 	}
 	m.ov = overlay{kind: ovConfirm, cf: cf}
-	return m, tea.Tick(time.Second, func(time.Time) tea.Msg { return armMsg{id: id} })
+	return m, m.armCmd(id)
 }
 
 func (m Model) keysConfirm(k tea.KeyPressMsg) (Model, tea.Cmd) {
@@ -626,5 +625,5 @@ func (m Model) openGenericConfirm(act client.Action, f formState, danger []strin
 		cf.lines = append(cf.lines, "Dangerous flags: "+strings.Join(danger, " ")+" (data is deleted or leaves this machine).")
 	}
 	m.ov = overlay{kind: ovConfirm, cf: cf}
-	return m, tea.Tick(time.Second, func(time.Time) tea.Msg { return armMsg{id: id} })
+	return m, m.armCmd(id)
 }

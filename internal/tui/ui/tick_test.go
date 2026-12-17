@@ -41,7 +41,7 @@ func TestTheTickIsSlowUnlessSomethingSpins(t *testing.T) {
 // turn; the tick of the old chain is dropped when it arrives. A reply from the
 // engine leaves the chain alone.
 func TestAnInputDuringASlowTickRestartsItFast(t *testing.T) {
-	h := newHarness(t, harnessOpts{w: 160, h: 40, dark: true})
+	h := newHarness(t, harnessOpts{w: 160, h: 40, dark: true, ticks: true})
 	mm, _ := h.m.Update(tickMsg{gen: h.m.tickGen}) // nothing spins: the next tick is a slow one
 	h.m = mm.(Model)
 	assert.Assert(t, h.m.tickSlow)

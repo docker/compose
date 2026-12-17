@@ -19,6 +19,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -38,12 +39,21 @@ type pump[T any] struct {
 	ch    chan T
 	done  chan struct{}
 	crash string // set (before done is closed) when the producer panicked
+
+	waiting atomic.Int32 // commands parked on the first item of this pump (the idle gauge reads it)
 }
 
 // startPump runs produce in its own goroutine. The goroutine ends when
 // produce returns; produce must return when ctx is cancelled.
 func startPump[T any](ctx context.Context, produce func(ctx context.Context, emit func(T))) *pump[T] {
 	p := &pump[T]{ch: make(chan T, pumpBuffer), done: make(chan struct{})}
+	// items nobody is about to take (no command waits on this pump) are not pending work
+	idleGaugeOf(ctx).watch(func() int {
+		if p.waiting.Load() == 0 {
+			return 0
+		}
+		return len(p.ch)
+	})
 	go func() {
 		defer close(p.done)
 		// a panic in an SDK callback or in the producer must not take the
@@ -74,10 +84,16 @@ type batch[T any] struct {
 func (p *pump[T]) wait(ctx context.Context, wrap func(batch[T]) tea.Msg) tea.Cmd {
 	return func() tea.Msg {
 		var items []T
+		unblock := idleGaugeOf(ctx).block()
+		p.waiting.Add(1)
 		select {
 		case v := <-p.ch:
+			p.waiting.Add(-1)
+			unblock()
 			items = append(items, v)
 		case <-p.done:
+			p.waiting.Add(-1)
+			unblock()
 			// drain what is left
 			for {
 				select {
@@ -88,6 +104,8 @@ func (p *pump[T]) wait(ctx context.Context, wrap func(batch[T]) tea.Msg) tea.Cmd
 				}
 			}
 		case <-ctx.Done():
+			p.waiting.Add(-1)
+			unblock()
 			return wrap(batch[T]{done: true})
 		}
 		timer := time.NewTimer(batchWindow)

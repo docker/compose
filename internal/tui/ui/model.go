@@ -38,6 +38,12 @@ const (
 	logCap     = 20000 // lines kept per service
 )
 
+// noteTTL is how long a toast stays on screen.
+const noteTTL = 6 * time.Second
+
+// armDelay is how long a confirmation ignores enter, so a held key cannot confirm it by accident.
+const armDelay = time.Second
+
 // Options configures the model.
 type Options struct {
 	Context  context.Context
@@ -51,6 +57,12 @@ type Options struct {
 	Clock func() time.Time
 	// NoTick disables the periodic tick (tests).
 	NoTick bool
+	// NoteTTL is how long a toast stays on screen; zero is noteTTL (6 s) and a negative value
+	// keeps it until the next one replaces it (tests: no timer is left sleeping).
+	NoteTTL time.Duration
+	// ArmDelay is the delay before a confirmation accepts enter; zero is armDelay (1 s) and a negative
+	// value arms no timer (tests send the arming message themselves).
+	ArmDelay time.Duration
 	// LogCap overrides the per-service log cap.
 	LogCap int
 	// OpenURL opens a URL in the browser; nil uses the OS opener.
@@ -141,7 +153,7 @@ func (m Model) Init() tea.Cmd {
 		pingCmd(m.opts.Context, m.opts.Client),
 	}
 	if !m.opts.NoTick {
-		cmds = append(cmds, tickCmd(m.tickGen, tickBusy))
+		cmds = append(cmds, m.tick(m.tickGen, tickBusy))
 	}
 	return tea.Batch(cmds...)
 }
@@ -192,7 +204,11 @@ const (
 	tickIdle = time.Second
 )
 
-func tickCmd(gen int, d time.Duration) tea.Cmd {
+// tick arms the next tick, unless the model runs without one (NoTick: tests deliver ticks themselves).
+func (m Model) tick(gen int, d time.Duration) tea.Cmd {
+	if m.opts.NoTick {
+		return nil
+	}
 	return tea.Tick(d, func(time.Time) tea.Msg { return tickMsg{gen: gen} })
 }
 
@@ -244,7 +260,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if nm, ok := next.(Model); ok && restart {
 		nm.tickGen++
 		nm.tickSlow = false
-		return nm, tea.Batch(cmd, tickCmd(nm.tickGen, tickBusy))
+		return nm, tea.Batch(cmd, nm.tick(nm.tickGen, tickBusy))
 	}
 	return next, cmd
 }
@@ -347,7 +363,7 @@ func (m Model) onTick() (tea.Model, tea.Cmd) {
 	m.spin++
 	d := m.tickDelay()
 	m.tickSlow = d == tickIdle
-	cmds := []tea.Cmd{tickCmd(m.tickGen, d)}
+	cmds := []tea.Cmd{m.tick(m.tickGen, d)}
 	if m.ck != nil {
 		cmds = append(cmds, m.ck.onTick(&m)...)
 	}
@@ -370,7 +386,14 @@ func (m Model) toast(text string, bad bool) (Model, tea.Cmd) {
 	m.noteID++
 	m.note = note{text: text, bad: bad, id: m.noteID}
 	id := m.noteID
-	return m, tea.Tick(6*time.Second, func(time.Time) tea.Msg { return noteMsg{id: id} })
+	ttl := m.opts.NoteTTL
+	if ttl == 0 {
+		ttl = noteTTL
+	}
+	if ttl < 0 {
+		return m, nil
+	}
+	return m, tea.Tick(ttl, func(time.Time) tea.Msg { return noteMsg{id: id} })
 }
 
 func (m Model) onResolved(msg resolvedMsg) (tea.Model, tea.Cmd) {
@@ -536,4 +559,16 @@ func osOpenURL(url string) error {
 	}
 	go func() { _ = cmd.Wait() }()
 	return nil
+}
+
+// armCmd arms the confirmation id once the arming delay has passed.
+func (m Model) armCmd(id int) tea.Cmd {
+	d := m.opts.ArmDelay
+	if d == 0 {
+		d = armDelay
+	}
+	if d < 0 {
+		return nil
+	}
+	return tea.Tick(d, func(time.Time) tea.Msg { return armMsg{id: id} })
 }

@@ -75,6 +75,7 @@ func TestAnEngineErrorIsShownNotAnEndlessSpinner(t *testing.T) {
 type silentInspect struct{ client.Client }
 
 func (silentInspect) Inspect(ctx context.Context, _ client.Ref, _ string) (client.Inspection, error) {
+	defer idleGaugeOf(ctx).block()() // the engine says nothing: the harness must not wait for it
 	<-ctx.Done()
 	return client.Inspection{}, errors.New("cancelled")
 }
