@@ -55,7 +55,7 @@ func (i dockerPathMatcher) MatchesEntireDir(f string) (bool, error) {
 			if !pattern.Exclusion() {
 				continue
 			}
-			if paths.IsChild(f, pattern.String()) {
+			if mayMatchUnder(f, pattern.String()) {
 				// Found an exclusion match -- we don't match this whole dir
 				return false, nil
 			}
@@ -63,6 +63,17 @@ func (i dockerPathMatcher) MatchesEntireDir(f string) (bool, error) {
 		return true, nil
 	}
 	return true, nil
+}
+
+// mayMatchUnder tells whether pattern may match a path below dir. A wildcard
+// may match at any depth below the literal directory it follows, so the check
+// is lexical and errs on the side of yes.
+func mayMatchUnder(dir, pattern string) bool {
+	if paths.IsChild(dir, pattern) {
+		return true
+	}
+	wildcard := strings.IndexAny(pattern, "*?[")
+	return wildcard >= 0 && paths.IsChild(filepath.Dir(pattern[:wildcard]), dir)
 }
 
 func LoadDockerIgnore(build *types.BuildConfig) (PathMatcher, error) {

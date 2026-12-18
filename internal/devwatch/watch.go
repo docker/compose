@@ -173,7 +173,11 @@ type watchRule struct {
 	types.Trigger
 	include watch.PathMatcher
 	ignore  watch.PathMatcher
-	service string
+	// dirIgnore is the part of ignore worth asking whether a whole directory
+	// is ignored, see ignoredByAllRules: the editor files matcher, whose patterns
+	// target files, is left out, and .git is checked by name instead.
+	dirIgnore watch.PathMatcher
+	service   string
 }
 
 func (r watchRule) Matches(event watch.FileEvent) *sync.PathMapping {
@@ -267,6 +271,9 @@ func (s *Service) Watch(ctx context.Context, project *types.Project, options api
 	watcher, err := watch.NewWatcher(paths)
 	if err != nil {
 		return nil, err
+	}
+	if w, ok := watcher.(dirSkipper); ok {
+		w.SkipDirs(ignoredByAllRules(rules))
 	}
 
 	err = watcher.Start()
@@ -377,10 +384,47 @@ func getWatchRules(config *types.DevelopConfig, service types.ServiceConfig) ([]
 				dotGitIgnore,
 				ignore,
 			),
-			service: service.Name,
+			dirIgnore: watch.NewCompositeMatcher(dockerIgnores, ignore),
+			service:   service.Name,
 		})
 	}
 	return rules, nil
+}
+
+// dirSkipper is implemented by the watchers that walk the tree to put a watch
+// on every directory (inotify, kqueue); recursive ones have nothing to skip.
+type dirSkipper interface {
+	SkipDirs(skip func(dir string) bool)
+}
+
+// ignoredByAllRules reports the directories no rule needs events from: every
+// rule covering one ignores it entirely. The watcher is shared by the triggers
+// of all services, so a single rule still interested keeps a directory watched,
+// and so does a rule watching it or a path below it. The rules' matchers are not
+// safe for concurrent use: the result is only meant for the walk done by Start,
+// before the events are handled.
+func ignoredByAllRules(rules []watchRule) func(dir string) bool {
+	return func(dir string) bool {
+		covered := false
+		for _, rule := range rules {
+			if pathutil.IsChild(dir, rule.Path) {
+				return false
+			}
+			if !pathutil.IsChild(rule.Path, dir) {
+				continue
+			}
+			if filepath.Base(dir) == ".git" { // **/.git is in every rule's ignore, whatever the .dockerignore says: see getWatchRules
+				covered = true
+				continue
+			}
+			ignored, err := rule.dirIgnore.MatchesEntireDir(dir)
+			if err != nil || !ignored {
+				return false
+			}
+			covered = true
+		}
+		return covered
+	}
 }
 
 func isSync(trigger types.Trigger) bool {
