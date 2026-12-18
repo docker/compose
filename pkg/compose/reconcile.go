@@ -110,8 +110,8 @@ type reconciler struct {
 	// while building the plan. Today its only consumer is reconcileVolumes,
 	// which asks for confirmation before scheduling the recreation of a volume
 	// whose configuration has diverged (an operation that loses the volume's
-	// data), unless the volume is declared x-disposable. Network recreation is
-	// not gated: it is not destructive.
+	// data), unless the volume is declared x-disposable (and --no-recreate is not
+	// set). Network recreation is not gated: it is not destructive.
 	prompt Prompt
 	plan   *planning.Plan
 
@@ -496,10 +496,11 @@ func (r *reconciler) planRecreateNetworks(keys []string) {
 // confirmation prompt: the author asserts recreating it never loses data
 // that matters, so the divergence is treated as confirmed. Every guard above
 // the prompt still applies (no recorded hash, rename, volume held outside the
-// selection). The value must be a boolean: a quoted string, or an interpolated
-// ${VAR} (always a string), is malformed and keeps the prompt. The key is read
-// as an extension: if compose-go ever turns it into a real attribute, it is no
-// longer found here and the prompt is kept, which is the safe side.
+// selection), and --no-recreate keeps the prompt. The value must be a boolean:
+// a quoted string, or an interpolated ${VAR} (always a string), is malformed and
+// keeps the prompt. The key is read as an extension: if compose-go ever turns it
+// into a real attribute, it is no longer found here and the prompt is kept, which
+// is the safe side.
 func (r *reconciler) reconcileVolumes(ctx context.Context) error {
 	var diverged []string
 	for _, key := range slices.Sorted(maps.Keys(r.project.Volumes)) {
@@ -547,6 +548,11 @@ func (r *reconciler) reconcileVolumes(ctx context.Context) error {
 			logrus.Warnf("volume %q: x-disposable must be a boolean, keeping the prompt", desired.Name)
 			disposable = false
 		}
+		// --no-recreate keeps what exists as-is, even when its configuration diverged:
+		// the volume is not recreated behind that flag's back, the prompt stays. It
+		// is the only case setting both strategies to never: compose watch's initial
+		// up only does it for the dependencies, and still recreates a diverged volume.
+		disposable = disposable && (r.options.Recreate != api.RecreateNever || r.options.RecreateDependencies != api.RecreateNever)
 		confirmed := disposable
 		if disposable {
 			logrus.Infof("volume %q: recreating without confirmation (x-disposable)", desired.Name)

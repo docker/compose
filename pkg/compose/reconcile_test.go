@@ -719,6 +719,45 @@ func TestReconcileVolumes_DisposableKeepsTheGuardsBeforeThePrompt(t *testing.T) 
 	})
 }
 
+// --no-recreate keeps what exists as-is even when its configuration diverged:
+// x-disposable does not recreate the volume behind that flag's back, the prompt
+// is still the way to get there.
+func TestReconcileVolumes_DivergedDisposableNoRecreate(t *testing.T) {
+	project, observed := divergedVolumeProject(t, 1, 1)
+	vol := project.Volumes["data"]
+	vol.Extensions = types.Extensions{"x-disposable": true}
+	project.Volumes["data"] = vol
+
+	var called int
+	recordDecline := func(_ context.Context, _ string, _ bool) (bool, error) {
+		called++
+		return false, nil
+	}
+	options := defaultReconcileOptions()
+	options.Recreate = api.RecreateNever
+	options.RecreateDependencies = api.RecreateNever
+	plan, err := reconcile(t.Context(), project, observed, options, recordDecline)
+	assert.NilError(t, err)
+	assert.Equal(t, called, 1, "expected the prompt to be consulted once under --no-recreate")
+	assert.Assert(t, plan.IsEmpty(), "unexpected plan:\n%s", plan.String())
+}
+
+// compose watch's initial up passes RecreateDependencies=never but still
+// recreates a diverged volume: x-disposable applies there too.
+func TestReconcileVolumes_DivergedDisposableWatchUp(t *testing.T) {
+	project, observed := divergedVolumeProject(t, 1, 1)
+	vol := project.Volumes["data"]
+	vol.Extensions = types.Extensions{"x-disposable": true}
+	project.Volumes["data"] = vol
+
+	options := defaultReconcileOptions()
+	options.Recreate = api.RecreateDiverged
+	options.RecreateDependencies = api.RecreateNever
+	plan, err := reconcile(t.Context(), project, observed, options, noPrompt)
+	assert.NilError(t, err)
+	assert.Assert(t, !plan.IsEmpty(), "expected the disposable volume to be recreated without prompt")
+}
+
 // TestReconcileVolumes_DivergedPromptError propagates a prompt failure.
 func TestReconcileVolumes_DivergedPromptError(t *testing.T) {
 	project, observed := divergedVolumeProject(t, 1, 1)
