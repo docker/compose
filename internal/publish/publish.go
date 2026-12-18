@@ -914,9 +914,16 @@ func (s *Service) checkForBindMount(project *types.Project) map[string][]types.S
 func (s *Service) checkForSensitiveData(ctx context.Context, project *types.Project) ([]secrets.DetectedSecret, error) {
 	var allFindings []secrets.DetectedSecret
 	scan := scanner.NewDefaultScanner()
+	// Comments are also scanned as plain text, see scanComposeFileComments
+	textConfig := scanner.NewConfigWithDefaults()
+	textConfig.Transformers = nil
+	textScan, err := scanner.NewScannerFromConfig(textConfig)
+	if err != nil {
+		return nil, err
+	}
 
 	// Check all compose files publish pushes, extends parents included
-	err := walkPublishedComposeFiles(ctx, project, func(file string, _ map[string]any) error {
+	err = walkPublishedComposeFiles(ctx, project, func(file string, _ map[string]any) error {
 		in, err := composeFileAsByteReader(ctx, file, project)
 		if err != nil {
 			return err
@@ -930,7 +937,7 @@ func (s *Service) checkForSensitiveData(ctx context.Context, project *types.Proj
 
 		// The model above has no comments, but publish pushes the file as
 		// written, comments included
-		findings, err = scanComposeFileComments(scan, file, displayPath(project.WorkingDir, file))
+		findings, err = scanComposeFileComments(scan, textScan, file, displayPath(project.WorkingDir, file))
 		if err != nil {
 			return err
 		}
@@ -1024,81 +1031,93 @@ func scanFiles(scan secrets.Scanner, kind string, paths []string) ([]secrets.Det
 
 // scanComposeFileComments scans the YAML comments of a compose file, which the
 // scanner never sees as it parses YAML content into a key/value map first.
-// Findings are keyed with the file and the line of the comment.
-func scanComposeFileComments(scan secrets.Scanner, file, name string) ([]secrets.DetectedSecret, error) {
+// Each comment is scanned both by scan, whose transformers catch secrets in
+// comments that parse as a map (flow mappings, JSON, multi-line keys), and by
+// textScan, which has no transformer and catches the ones that only read as
+// text. Findings are deduplicated on their value and keyed with the file.
+func scanComposeFileComments(scan, textScan secrets.Scanner, file, name string) ([]secrets.DetectedSecret, error) {
 	content, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
 	}
-	var root yaml.Node
-	if err := yaml.Unmarshal(content, &root); err != nil {
-		return nil, fmt.Errorf("failed to parse compose file %s: %w", file, err)
-	}
-	lines := strings.Split(string(content), "\n")
-	var allFindings []secrets.DetectedSecret
-	var walk func(node *yaml.Node) error
-	walk = func(node *yaml.Node) error {
+	var comments []string
+	var walk func(node *yaml.Node)
+	walk = func(node *yaml.Node) {
 		for _, comment := range []string{node.HeadComment, node.LineComment, node.FootComment} {
-			text := uncommentYAML(comment)
-			if text == "" {
-				continue
-			}
-			findings, err := scan.Scan(text)
-			if err != nil {
-				return fmt.Errorf("failed to scan comments of compose file %s: %w", file, err)
-			}
-			for _, finding := range findings {
-				location := fmt.Sprintf("comment in %s, line %d", name, commentLine(lines, comment, node.Line))
-				if finding.Key != "" {
-					location = fmt.Sprintf("%s (%s)", finding.Key, location)
-				}
-				finding.Key = location
-				allFindings = append(allFindings, finding)
+			if text := uncommentYAML(comment); text != "" {
+				comments = append(comments, text)
 			}
 		}
 		for _, child := range node.Content {
-			if err := walk(child); err != nil {
-				return err
-			}
+			walk(child)
 		}
-		return nil
 	}
-	if err := walk(&root); err != nil {
-		return nil, err
+	decoder := yaml.NewDecoder(bytes.NewReader(content))
+	for {
+		var root yaml.Node
+		if err := decoder.Decode(&root); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, fmt.Errorf("failed to parse compose file %s: %w", file, err)
+		}
+		walk(&root)
+	}
+
+	var allFindings []secrets.DetectedSecret
+	seen := map[string]bool{}
+	for _, text := range comments {
+		var findings []secrets.DetectedSecret
+		for _, s := range []secrets.Scanner{scan, textScan} {
+			found, err := s.Scan(text)
+			if err != nil {
+				return nil, fmt.Errorf("failed to scan comments of compose file %s: %w", file, err)
+			}
+			findings = append(findings, found...)
+		}
+		for _, finding := range findings {
+			if seen[finding.Value] || isPartOfOtherFinding(finding, findings) {
+				continue
+			}
+			seen[finding.Value] = true
+			location := "comment in " + name
+			if finding.Key != "" {
+				location = fmt.Sprintf("%s (%s)", finding.Key, location)
+			}
+			finding.Key = location
+			allFindings = append(allFindings, finding)
+		}
 	}
 	return allFindings, nil
 }
 
-// commentLine returns the 1-based line where comment starts in the file, or
-// fallback (the line of the node it is attached to) when it can't be found
-func commentLine(lines []string, comment string, fallback int) int {
-	first, _, _ := strings.Cut(comment, "\n")
-	first = strings.TrimSpace(first)
-	for i, line := range lines {
-		if strings.Contains(line, first) {
-			return i + 1
+// isPartOfOtherFinding tells if the value of finding is a strict part of the
+// value of another finding, like a line of a private key the text scanner
+// reports on its own as a high entropy string
+func isPartOfOtherFinding(finding secrets.DetectedSecret, findings []secrets.DetectedSecret) bool {
+	for _, other := range findings {
+		if len(other.Value) > len(finding.Value) && strings.Contains(other.Value, finding.Value) {
+			return true
 		}
 	}
-	return fallback
+	return false
 }
 
 // displayPath returns file relative to the project working directory when it
 // is inside it, so the prompt doesn't show long absolute paths
 func displayPath(workingDir, file string) string {
 	rel, err := filepath.Rel(workingDir, file)
-	if err != nil || strings.HasPrefix(rel, "..") {
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return file
 	}
 	return rel
 }
 
-// uncommentYAML strips the leading `#` of each line of a YAML comment
+// uncommentYAML strips the leading `#` markers of each line of a YAML comment
 func uncommentYAML(comment string) string {
 	lines := strings.Split(comment, "\n")
 	for i, line := range lines {
-		line = strings.TrimSpace(line)
-		line = strings.TrimPrefix(line, "#")
-		lines[i] = strings.TrimSpace(line)
+		lines[i] = strings.TrimLeft(strings.TrimSpace(line), "# \t")
 	}
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }

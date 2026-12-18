@@ -18,8 +18,12 @@ package publish
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -30,6 +34,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DefangLabs/secret-detector/pkg/scanner"
 	"github.com/compose-spec/compose-go/v2/loader"
 	"github.com/compose-spec/compose-go/v2/schema"
 	"github.com/compose-spec/compose-go/v2/types"
@@ -370,11 +375,16 @@ services:
 }
 
 func Test_checkForSensitiveData_comments(t *testing.T) {
-	const token = "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+	const (
+		token    = "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+		password = "Zx9kLm2Qp7Rt4Vw8"
+		jwt      = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+	)
+	type finding struct{ key, value string }
 	tests := []struct {
 		name  string
 		files map[string]string
-		want  []string
+		want  []finding
 	}{
 		{
 			name: "head and line comments",
@@ -382,14 +392,26 @@ func Test_checkForSensitiveData_comments(t *testing.T) {
 				"compose.yaml": `name: test
 services:
   app:
-    # token: ` + token + `
+    # password: ` + password + `
     image: alpine # old token was ` + token + `
 `,
 			},
-			want: []string{
-				"token (comment in compose.yaml, line 4)",
-				"comment in compose.yaml, line 5",
+			want: []finding{
+				{"password (comment in compose.yaml)", password},
+				{"comment in compose.yaml", token},
 			},
+		},
+		{
+			name: "same secret twice",
+			files: map[string]string{
+				"compose.yaml": `name: test
+services:
+  app:
+    # token: ` + token + `
+    image: alpine # ` + token + `
+`,
+			},
+			want: []finding{{"token (comment in compose.yaml)", token}},
 		},
 		{
 			name: "foot comment",
@@ -402,7 +424,64 @@ services:
 # token: ` + token + `
 `,
 			},
-			want: []string{"token (comment in compose.yaml, line 6)"},
+			want: []finding{{"token (comment in compose.yaml)", token}},
+		},
+		{
+			name: "repeated comment markers",
+			files: map[string]string{
+				"compose.yaml": `name: test
+services:
+  app:
+    ## token: ` + token + `
+    image: alpine
+    ### # password: ` + password + `
+    command: ["true"]
+`,
+			},
+			want: []finding{
+				{"token (comment in compose.yaml)", token},
+				{"password (comment in compose.yaml)", password},
+			},
+		},
+		{
+			name: "comment read as text",
+			files: map[string]string{
+				"compose.yaml": `name: test
+services:
+  app:
+    # curl -H 'Authorization: Bearer ` + jwt + `'
+    image: alpine
+`,
+			},
+			want: []finding{{"comment in compose.yaml", jwt}},
+		},
+		{
+			name: "comment read as JSON",
+			files: map[string]string{
+				"compose.yaml": `name: test
+services:
+  app:
+    # {"password": "` + password + `"}
+    image: alpine
+`,
+			},
+			want: []finding{{"password (comment in compose.yaml)", password}},
+		},
+		{
+			name: "later YAML document",
+			files: map[string]string{
+				"compose.yaml": `name: test
+services:
+  app:
+    image: alpine
+---
+# token: ` + token + `
+services:
+  app:
+    command: ["true"]
+`,
+			},
+			want: []finding{{"token (comment in compose.yaml)", token}},
 		},
 		{
 			name: "extends parent",
@@ -420,7 +499,7 @@ services:
     image: alpine
 `,
 			},
-			want: []string{"token (comment in base.yaml, line 3)"},
+			want: []finding{{"token (comment in base.yaml)", token}},
 		},
 		{
 			name: "harmless comments",
@@ -443,16 +522,45 @@ services:
 			findings, err := svc.checkForSensitiveData(t.Context(), project)
 			assert.NilError(t, err)
 
-			keys := make([]string, 0, len(findings))
+			var got []finding
 			for _, f := range findings {
-				assert.Check(t, f.Value == token, "value: %s", f.Value)
-				keys = append(keys, f.Key)
+				got = append(got, finding{f.Key, f.Value})
 			}
-			slices.Sort(keys)
-			want := slices.Sorted(slices.Values(tt.want))
-			assert.Check(t, slices.Equal(keys, want), "findings: %v, want: %v", keys, want)
+			byKeyValue := func(a, b finding) int { return strings.Compare(a.key+a.value, b.key+b.value) }
+			slices.SortFunc(got, byKeyValue)
+			want := slices.SortedFunc(slices.Values(tt.want), byKeyValue)
+			assert.DeepEqual(t, got, want, cmp.AllowUnexported(finding{}))
 		})
 	}
+}
+
+func Test_scanComposeFileComments_privateKey(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	assert.NilError(t, err)
+	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	var comment strings.Builder
+	for line := range strings.SplitSeq(strings.TrimSpace(string(block)), "\n") {
+		fmt.Fprintf(&comment, "    # %s\n", line)
+	}
+	file := filepath.Join(t.TempDir(), "compose.yaml")
+	assert.NilError(t, os.WriteFile(file, []byte("services:\n  app:\n"+comment.String()+"    image: alpine\n"), 0o600))
+
+	textScanConfig := scanner.NewConfigWithDefaults()
+	textScanConfig.Transformers = nil
+	textScan, err := scanner.NewScannerFromConfig(textScanConfig)
+	assert.NilError(t, err)
+	findings, err := scanComposeFileComments(scanner.NewDefaultScanner(), textScan, file, "compose.yaml")
+	assert.NilError(t, err)
+	assert.Equal(t, len(findings), 1, "findings: %v", findings)
+	assert.Check(t, strings.Contains(findings[0].Value, "PRIVATE KEY"), "value: %s", findings[0].Value)
+}
+
+func Test_displayPath(t *testing.T) {
+	dir := filepath.Join(string(filepath.Separator), "project")
+	assert.Equal(t, displayPath(dir, filepath.Join(dir, "compose.yaml")), "compose.yaml")
+	assert.Equal(t, displayPath(dir, filepath.Join(dir, "..foo", "compose.yaml")), filepath.Join("..foo", "compose.yaml"))
+	outside := filepath.Join(string(filepath.Separator), "other", "compose.yaml")
+	assert.Equal(t, displayPath(dir, outside), outside)
 }
 
 // --- collectEnvCheckFindings: pure detection logic ---
