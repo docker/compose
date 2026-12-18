@@ -25,6 +25,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 
 	"github.com/docker/compose/v5/internal/naming"
@@ -162,6 +163,10 @@ type observedNetwork struct {
 	Name        string
 	ConfigHash  string // label com.docker.compose.config-hash
 	ProjectName string // label com.docker.compose.project
+
+	// Endpoints are the containers attached to the network, by container ID.
+	// Filled only for a network reconcile may recreate (see observeNetworkEndpoints).
+	Endpoints map[string]network.EndpointResource
 }
 
 // observedVolume holds the state of a Docker volume that belongs to the
@@ -337,7 +342,45 @@ func (s *composeService) collectObservedNetworksAndVolumes(ctx context.Context, 
 		return err
 	}
 
+	if err := s.observeNetworkEndpoints(ctx, project, state); err != nil {
+		return err
+	}
+
 	return s.discoverUnmanagedVolumes(ctx, project, state)
+}
+
+// observeNetworkEndpoints records the containers attached to each network that
+// reconcileNetworks may recreate under the same name: only those, so the steady
+// state costs no extra daemon call. A rename never removes the live network, so
+// it is left out. The network is inspected by ID: its name may be shared.
+func (s *composeService) observeNetworkEndpoints(ctx context.Context, project *types.Project, state *observedState) error {
+	for _, key := range project.NetworkNames() {
+		desired := project.Networks[key]
+		if desired.External {
+			continue
+		}
+		selected, _, ok := state.selectNetwork(key, desired.Name)
+		if !ok || selected.Name != desired.Name {
+			continue
+		}
+		changed, err := networkDiverged(&desired, selected)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			continue
+		}
+		inspected, err := s.apiClient().NetworkInspect(ctx, selected.ID, client.NetworkInspectOptions{})
+		if err != nil {
+			return err
+		}
+		for i, n := range state.Networks[key] {
+			if n.ID == selected.ID {
+				state.Networks[key][i].Endpoints = inspected.Network.Containers
+			}
+		}
+	}
+	return nil
 }
 
 // observeNetworks records in state.Networks the networks of the project that

@@ -31,6 +31,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/moby/moby/api/types/container"
 	mmount "github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
 	"github.com/sirupsen/logrus"
 
 	"github.com/docker/compose/v5/internal/confighash"
@@ -323,6 +324,10 @@ func (r *reconciler) resolveObserved() {
 // network is removed and the new one created, migrating attached containers onto
 // it. Networks carry no data, so removing the previous network (rather than
 // leaving it dangling) is safe and keeps subsequent runs deterministic.
+//
+// A same-name recreation is skipped, before anything is stopped, with one warning
+// per network and command, while a container the plan doesn't disconnect holds the
+// network (see foreignEndpoints): the removal would fail after the stop.
 func (r *reconciler) reconcileNetworks() error {
 	var diverged []string
 	for _, key := range slices.Sorted(maps.Keys(r.project.Networks)) {
@@ -335,11 +340,11 @@ func (r *reconciler) reconcileNetworks() error {
 			r.planCreateNetwork(key, &desired, "not found")
 			continue
 		}
-		expected, err := confighash.NetworkHash(&desired)
+		changed, err := networkDiverged(&desired, observed)
 		if err != nil {
 			return err
 		}
-		if observed.ConfigHash == "" || observed.ConfigHash == expected {
+		if !changed {
 			continue
 		}
 		// A rename never removes the live network (see planRecreateNetworks);
@@ -351,11 +356,42 @@ func (r *reconciler) reconcileNetworks() error {
 					"Run the command on the whole project to apply the change", desired.Name, strings.Join(held, ", "))
 				continue
 			}
+			if foreign := r.foreignEndpoints(key, observed); len(foreign) > 0 {
+				logrus.Warnf("network %q config has changed but it is still used by %s: not recreated. "+
+					"Stop or disconnect them to apply the change", desired.Name, attachedContainerNames(foreign))
+				continue
+			}
 		}
 		diverged = append(diverged, key)
 	}
 	r.planRecreateNetworks(diverged)
 	return nil
+}
+
+// networkDiverged reports whether the live network's recorded config-hash
+// differs from the desired one. A network with no recorded hash (not created by
+// Compose) never diverges.
+func networkDiverged(desired *types.NetworkConfig, observed observedNetwork) (bool, error) {
+	if observed.ConfigHash == "" {
+		return false, nil
+	}
+	expected, err := confighash.NetworkHash(desired)
+	if err != nil {
+		return false, err
+	}
+	return observed.ConfigHash != expected, nil
+}
+
+// foreignEndpoints returns the endpoints of the observed network that belong to
+// a container the plan doesn't disconnect from it: a container started outside
+// Compose, one of another project, a running `compose run`, or any of this
+// project's that the plan leaves alone. Removing the network would fail on them.
+func (r *reconciler) foreignEndpoints(key string, observed observedNetwork) map[string]network.EndpointResource {
+	foreign := maps.Clone(observed.Endpoints)
+	for _, oc := range r.containersForServices(r.servicesUsingNetwork(key)) {
+		delete(foreign, oc.ID)
+	}
+	return foreign
 }
 
 // planCreateNetwork adds a single CreateNetwork node and records it for dependency tracking.
@@ -374,8 +410,7 @@ func (r *reconciler) planCreateNetwork(key string, networkConfig *types.NetworkC
 //	stop containers → disconnect containers → remove network → create network → connect containers
 //
 // Attached containers must be disconnected before the network can be removed
-// (Docker refuses to remove a network with active endpoints; one already detached
-// is not disconnected again) and are reconnected
+// (Docker refuses to remove a network with active endpoints) and are reconnected
 // to the fresh network afterwards — they keep their identity and are not
 // recreated: a network definition change alone is not a reason to lose
 // container state.

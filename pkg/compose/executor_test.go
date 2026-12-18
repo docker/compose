@@ -21,15 +21,18 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/containerd/errdefs"
 	"github.com/docker/cli/cli/config/configfile"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"go.uber.org/mock/gomock"
 	"gotest.tools/v3/assert"
 
@@ -705,8 +708,8 @@ func TestExecutePlanCreateNetworkConflictIsSuccess(t *testing.T) {
 }
 
 // TestExecRemoveNetworkBestEffort verifies that a best-effort network removal
-// (old network on a rename) tolerates a conflict (still in use) but propagates
-// any other error, while a mandatory removal propagates conflicts too.
+// (old network on a rename) tolerates a conflict or a forbidden (still in use)
+// but propagates any other error, while a mandatory removal propagates both.
 func TestExecRemoveNetworkBestEffort(t *testing.T) {
 	newExec := func(t *testing.T) (*planExecutor, *mocks.MockAPIClient) {
 		svc, apiClient := newTestService(t)
@@ -718,6 +721,23 @@ func TestExecRemoveNetworkBestEffort(t *testing.T) {
 		apiClient.EXPECT().NetworkRemove(gomock.Any(), "old", gomock.Any()).Return(client.NetworkRemoveResult{}, conflictError{})
 		err := exec.execRemoveNetwork(t.Context(), planning.Operation{Type: planning.OpRemoveNetwork, Name: "old", BestEffort: true})
 		assert.NilError(t, err)
+	})
+	// The engine answers 403, not 409, when the network still has active endpoints.
+	activeEndpoints := errdefs.ErrPermissionDenied.WithMessage(`error while removing network: network old has active endpoints (name:"other" id:"abc")`)
+	t.Run("best-effort ignores forbidden, saying why", func(t *testing.T) {
+		exec, apiClient := newExec(t)
+		apiClient.EXPECT().NetworkRemove(gomock.Any(), "old", gomock.Any()).Return(client.NetworkRemoveResult{}, activeEndpoints)
+		hook := logrustest.NewGlobal()
+		t.Cleanup(hook.Reset)
+		err := exec.execRemoveNetwork(t.Context(), planning.Operation{Type: planning.OpRemoveNetwork, Name: "old", BestEffort: true})
+		assert.NilError(t, err)
+		assert.Assert(t, strings.Contains(hook.LastEntry().Message, "has active endpoints"), hook.LastEntry().Message)
+	})
+	t.Run("mandatory removal propagates forbidden", func(t *testing.T) {
+		exec, apiClient := newExec(t)
+		apiClient.EXPECT().NetworkRemove(gomock.Any(), "old", gomock.Any()).Return(client.NetworkRemoveResult{}, activeEndpoints)
+		err := exec.execRemoveNetwork(t.Context(), planning.Operation{Type: planning.OpRemoveNetwork, Name: "old", BestEffort: false})
+		assert.Assert(t, err != nil, "mandatory removal must propagate forbidden")
 	})
 	t.Run("best-effort propagates non-conflict", func(t *testing.T) {
 		exec, apiClient := newExec(t)
