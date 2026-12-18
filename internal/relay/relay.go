@@ -376,9 +376,11 @@ func (s *Service) removeRelayLinkNetwork(ctx context.Context, projectName, servi
 // removed, shared by the up path (removeRelayLinkNetwork) and the down path
 // (the plan of down, see execRemoveNetworkKeepInUse). Every caller removes the relay container
 // first, but the daemon disconnects its endpoints asynchronously, so a
-// ContainerRemove that already returned can still race NetworkRemove: a
-// conflict (errdefs.IsConflict) is tolerated, left for a later up/down to
-// retry, as is the network already being gone (errdefs.IsNotFound).
+// ContainerRemove that already returned can still race NetworkRemove: the
+// daemon answers that as forbidden (errdefs.IsPermissionDenied), or as a
+// conflict (errdefs.IsConflict) on other engines. Either is tolerated, left for
+// a later up/down to retry, as is the network already being gone
+// (errdefs.IsNotFound).
 func (s *Service) RemoveLinkNetwork(ctx context.Context, n network.Summary) error {
 	eventName := "Network " + n.Name
 	s.backend.Events().On(progress.Removing(eventName))
@@ -387,7 +389,7 @@ func (s *Service) RemoveLinkNetwork(ctx context.Context, n network.Summary) erro
 		case errdefs.IsNotFound(err):
 			s.backend.Events().On(progress.New(eventName, api.Warning, "No resource found to remove"))
 			return nil
-		case errdefs.IsConflict(err):
+		case errdefs.IsConflict(err), errdefs.IsPermissionDenied(err):
 			s.backend.Events().On(progress.New(eventName, api.Warning, "Resource is still in use"))
 			return nil
 		default:

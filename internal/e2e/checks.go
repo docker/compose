@@ -822,6 +822,50 @@ func NetworkAbsent(name string) Check {
 	}
 }
 
+// ServiceConnectedTo expects every container of the service to be attached to
+// the network with the given name, e.g. after a rename moved the service onto
+// the new network.
+func ServiceConnectedTo(service, network string) Check {
+	return Check{
+		name: fmt.Sprintf("service %q is connected to network %q", service, network),
+		fn: func(ctx *CheckContext) error {
+			containers := ctx.curr.service(service)
+			if len(containers) == 0 {
+				return errors.New("service has no container")
+			}
+			for _, c := range containers {
+				res := icmd.RunCmd(ctx.scenario.cli.NewDockerCmd(ctx.scenario.t, "inspect", "--format", fmt.Sprintf("{{if index .NetworkSettings.Networks %q}}y{{end}}", network), c.ID))
+				if res.ExitCode != 0 {
+					return fmt.Errorf("inspect %s: %s", c.Name, strings.TrimSpace(res.Combined()))
+				}
+				if strings.TrimSpace(res.Stdout()) == "" {
+					return fmt.Errorf("container %s is not connected", c.Name)
+				}
+			}
+			return nil
+		},
+	}
+}
+
+// NetworkLabel expects the network with the given name to carry the label with
+// the given value, e.g. to tell a network that was recreated from one that was
+// left as it was.
+func NetworkLabel(name, key, value string) Check {
+	return Check{
+		name: fmt.Sprintf("network %q has label %s=%q", name, key, value),
+		fn: func(ctx *CheckContext) error {
+			res := icmd.RunCmd(ctx.scenario.cli.NewDockerCmd(ctx.scenario.t, "network", "inspect", "--format", fmt.Sprintf("{{index .Labels %q}}", key), name))
+			if res.ExitCode != 0 {
+				return fmt.Errorf("not found: %s", strings.TrimSpace(res.Combined()))
+			}
+			if got := strings.TrimSpace(res.Stdout()); got != value {
+				return fmt.Errorf("label is %q", got)
+			}
+			return nil
+		},
+	}
+}
+
 // FileExists expects a non-empty file at the given host path, e.g. the output
 // of an export command.
 func FileExists(path string) Check {

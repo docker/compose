@@ -183,3 +183,59 @@ func TestNetworkRecreate(t *testing.T) {
 		t.Fatalf("unexpected output, missing expected events, stderr: %s", err)
 	}
 }
+
+// https://github.com/docker/compose/issues/14636: a network whose config changed
+// was recreated even though a container outside the project was attached to it.
+// The removal failed after the service was stopped and detached, up failed, and
+// every later up kept failing on the detached container.
+func TestUpKeepsNetworkUsedByContainerOutsideProject(t *testing.T) {
+	s := NewScenario(t, "a changed network must be left as it is, with the service running, while a container outside the project is attached to it")
+	network, other := s.Project()+"_shared", s.Project()+"-other"
+	s.Defer(DockerCmd("rm", "-f", other).MayFail(), DockerCmd("network", "rm", network).MayFail()).
+		Step("up starts the service on a network labelled version 1",
+			ComposeCmd("up", "-d"),
+			ServiceState("app", "running"),
+			NetworkLabel(network, "example.version", "1")).
+		Step("a container outside the project joins the network",
+			DockerCmd("run", "-d", "--name", other, "--network", network, "alpine:3.22", "sleep", "infinity")).
+		Step("up with a changed label warns about that container and leaves the network and the service alone",
+			ComposeCmd("up", "-d").WithEnv("NETWORK_VERSION=2"),
+			StderrContains(other),
+			ServiceState("app", "running"),
+			NotRecreated("app"),
+			NetworkLabel(network, "example.version", "1")).
+		Step("the container outside the project goes away",
+			DockerCmd("rm", "-f", other)).
+		Step("up then replaces the network by one carrying the new label, reconnecting the same container",
+			ComposeCmd("up", "-d").WithEnv("NETWORK_VERSION=2"),
+			ServiceState("app", "running"),
+			NotRecreated("app"),
+			NetworkLabel(network, "example.version", "2")).
+		Step("the next up is a no-op",
+			ComposeCmd("up", "-d").WithEnv("NETWORK_VERSION=2"),
+			ServiceState("app", "running"),
+			NotRecreated("app"),
+			NetworkLabel(network, "example.version", "2"))
+}
+
+// A network renamed while a container outside the project is attached to the old
+// one: the engine refuses to remove the old network with a "forbidden" answer,
+// which the best-effort cleanup of a rename must tolerate, instead of failing up
+// after the service was stopped and detached.
+func TestNetworkRenameLeavesOldNetworkUsedByContainerOutsideProject(t *testing.T) {
+	s := NewScenario(t, "a renamed network must move the service onto the new network and leave the old one in place while a container outside the project is attached to it")
+	oldName, newName, other := s.Project()+"-old", s.Project()+"-new", s.Project()+"-other"
+	s.Defer(DockerCmd("rm", "-f", other).MayFail(), DockerCmd("network", "rm", oldName, newName).MayFail()).
+		Step("up starts the service on the first network",
+			ComposeCmd("up", "-d").WithEnv("NETWORK_NAME="+oldName),
+			ServiceState("app", "running"),
+			ServiceConnectedTo("app", oldName)).
+		Step("a container outside the project joins that network",
+			DockerCmd("run", "-d", "--name", other, "--network", oldName, "alpine:3.22", "sleep", "infinity")).
+		Step("up with the network renamed moves the same service onto the new network and leaves the old one in place",
+			ComposeCmd("up", "-d").WithEnv("NETWORK_NAME="+newName),
+			ServiceState("app", "running"),
+			NotRecreated("app"),
+			ServiceConnectedTo("app", newName),
+			NetworkExists(oldName))
+}

@@ -1,0 +1,10 @@
+services:
+  app:
+    image: alpine:3.22
+    init: true
+    command: sleep infinity
+    networks: [shared]
+
+networks:
+  shared:
+    name: ${NETWORK_NAME}

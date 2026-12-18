@@ -218,6 +218,9 @@ func TestCollectObservedState(t *testing.T) {
 		},
 	}, nil)
 
+	// "nethash1" is not the hash of the declared network: its endpoints are looked up.
+	apiClient.EXPECT().NetworkInspect(gomock.Any(), "net1", gomock.Any()).Return(client.NetworkInspectResult{}, nil)
+
 	// Mock VolumeList
 	apiClient.EXPECT().VolumeList(gomock.Any(), gomock.Any()).Return(client.VolumeListResult{
 		Items: []volume.Volume{
@@ -477,6 +480,8 @@ func TestCollectObservedState_OwnedNetworkMissingKeyLabelKeepsHash(t *testing.T)
 				api.ConfigHashLabel: "realhash",
 			}}},
 		}, nil)
+		// "realhash" diverges from the declared network: its endpoints are looked up too.
+		apiClient.EXPECT().NetworkInspect(gomock.Any(), "net1", gomock.Any()).Return(client.NetworkInspectResult{}, nil)
 	})
 	assert.NilError(t, err)
 	assert.Equal(t, state.Networks["frontend"][0].ConfigHash, "realhash")
@@ -858,4 +863,61 @@ func TestCollectObservedState_RunningJobRunIsNotAnOrphan(t *testing.T) {
 
 	assert.Equal(t, len(state.Orphans), 1)
 	assert.Equal(t, state.Orphans[0].ID, "failed", "the finished run is swept, the running one is left alone")
+}
+
+// collectDivergenceInspect runs the create-phase observation of a project with
+// one "frontend" network, listed by the daemon with the given live name and
+// config-hash, and returns the observed network. inspect registers the
+// NetworkInspect expectations, if any: gomock fails on an unexpected call.
+func collectDivergenceInspect(t *testing.T, desired types.NetworkConfig, liveName, liveHash string, inspect func(apiClient *mocks.MockAPIClient)) observedNetwork {
+	t.Helper()
+	svc, apiClient := newTestService(t)
+	project := &types.Project{Name: "myproject", Networks: types.Networks{"frontend": desired}}
+	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).Return(client.ContainerListResult{}, nil)
+	apiClient.EXPECT().NetworkList(gomock.Any(), gomock.Any()).Return(client.NetworkListResult{
+		Items: []network.Summary{{Network: network.Network{
+			ID:     "net1",
+			Name:   liveName,
+			Labels: map[string]string{api.NetworkLabel: "frontend", api.ProjectLabel: "myproject", api.ConfigHashLabel: liveHash},
+		}}},
+	}, nil)
+	apiClient.EXPECT().VolumeList(gomock.Any(), gomock.Any()).Return(client.VolumeListResult{}, nil)
+	if inspect != nil {
+		inspect(apiClient)
+	}
+
+	state, err := svc.collectObservedState(t.Context(), project, ScopeCreate)
+	assert.NilError(t, err)
+	assert.Equal(t, len(state.Networks["frontend"]), 1)
+	return state.Networks["frontend"][0]
+}
+
+// A network whose config-hash diverged is inspected, by ID, to learn which
+// containers hold it: reconcile can't recreate it while a container it doesn't
+// manage is attached.
+func TestCollectObservedState_DivergedNetworkRecordsEndpoints(t *testing.T) {
+	desired := types.NetworkConfig{Name: "myproject_frontend", Driver: "overlay"}
+	obs := collectDivergenceInspect(t, desired, "myproject_frontend", "oldhash", func(apiClient *mocks.MockAPIClient) {
+		apiClient.EXPECT().NetworkInspect(gomock.Any(), "net1", gomock.Any()).Return(client.NetworkInspectResult{
+			Network: network.Inspect{
+				Network:    network.Network{ID: "net1", Name: "myproject_frontend"},
+				Containers: map[string]network.EndpointResource{"c1": {Name: "rvn-other"}},
+			},
+		}, nil)
+	})
+	assert.Equal(t, len(obs.Endpoints), 1)
+	assert.Equal(t, obs.Endpoints["c1"].Name, "rvn-other")
+}
+
+// The steady state costs no extra daemon call: no NetworkInspect expectation is
+// registered, so gomock fails the test if an up-to-date network is inspected.
+func TestCollectObservedState_UpToDateNetworkIsNotInspected(t *testing.T) {
+	desired := types.NetworkConfig{Name: "myproject_frontend", Driver: "overlay"}
+	collectDivergenceInspect(t, desired, "myproject_frontend", mustNetworkHash(t, desired), nil)
+}
+
+// A rename never removes the live network, so its endpoints are not looked up.
+func TestCollectObservedState_RenamedNetworkIsNotInspected(t *testing.T) {
+	desired := types.NetworkConfig{Name: "myproject_frontend_v2", Driver: "overlay"}
+	collectDivergenceInspect(t, desired, "myproject_frontend", "oldhash", nil)
 }

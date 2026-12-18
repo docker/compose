@@ -303,6 +303,22 @@ func TestRemoveRelayLinkNetworkToleratesActiveEndpointsConflict(t *testing.T) {
 	assert.NilError(t, svc.removeRelayLinkNetwork(t.Context(), "p", "db"))
 }
 
+// The daemon reports a network that still has endpoints as forbidden (403), not
+// as a conflict: that is the answer removeRelayLinkNetwork really gets.
+func TestRemoveRelayLinkNetworkToleratesActiveEndpointsForbidden(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+	apiMock, svc := newTestRelay(mockCtrl)
+
+	apiMock.EXPECT().NetworkList(gomock.Any(), gomock.Any()).Return(client.NetworkListResult{
+		Items: []network.Summary{{Network: network.Network{ID: "net-1", Name: "p_db_relay"}}},
+	}, nil)
+	apiMock.EXPECT().NetworkRemove(gomock.Any(), "net-1", gomock.Any()).
+		Return(client.NetworkRemoveResult{}, errdefs.ErrPermissionDenied.WithMessage("error while removing network: network p_db_relay has active endpoints"))
+
+	assert.NilError(t, svc.removeRelayLinkNetwork(t.Context(), "p", "db"))
+}
+
 // The network disappearing between the list and the remove (a concurrent
 // down) is the desired end state, not a failure.
 func TestRemoveRelayLinkNetworkToleratesAlreadyGone(t *testing.T) {

@@ -26,6 +26,7 @@ import (
 
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"gotest.tools/v3/assert"
@@ -139,14 +140,15 @@ func TestReconcileNetworks_ExternalSkipped(t *testing.T) {
 }
 
 // networkAttachedContainer builds an observed container of `service` connected
-// to `netID` and up to date (its config-hash matches), so a network divergence
+// to the "myproject_frontend" network (keyed by network name, as Docker reports
+// it) and up to date (its config-hash matches), so a network divergence
 // reconnects it rather than recreating it.
 func networkAttachedContainer(t *testing.T, svc types.ServiceConfig, id string) observedContainer {
 	t.Helper()
 	hash := mustServiceHash(t, svc)
 	return observedContainer{
 		ID: id, Number: 1, State: container.StateRunning, ConfigHash: hash,
-		ConnectedNetworks: map[string]string{"frontend": "net1"},
+		ConnectedNetworks: map[string]string{"myproject_frontend": "net1"},
 		Summary: container.Summary{
 			ID: id, State: container.StateRunning,
 			Labels: map[string]string{api.ServiceLabel: svc.Name, api.ContainerNumberLabel: "1", api.ConfigHashLabel: hash},
@@ -299,6 +301,74 @@ func TestReconcileService_ProviderScaleNeverMultipliesTheRelay(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Equal(t, plan.String(), strings.TrimSpace(`
 [] -> #1 provider:db, RunProvider, provider service
+`)+"\n")
+}
+
+// A container that is no longer attached to the diverged network (a previous
+// run stopped and disconnected it, then failed before reconnecting it) must not
+// be disconnected again: Docker rejects it with "not connected to the network"
+// and the plan would fail forever. It is still reconnected to the fresh network,
+// which is what repairs it.
+func TestReconcileNetworks_DivergedSkipsDisconnectOfDetachedContainer(t *testing.T) {
+	project, observed := restrictedNetworkProject(t, false)
+	detached := &observed.Containers["web"][0]
+	detached.State = container.StateExited
+	detached.ConnectedNetworks = map[string]string{}
+
+	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	// RemoveNetwork still waits for the stop, which stands in for the missing
+	// disconnect. The detached container also counts as a network mismatch, so
+	// it is recreated on top of being reconnected.
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:web:1, StopContainer, network frontend config changed
+[1] -> #2 network:frontend, RemoveNetwork, config hash diverged
+[2] -> #3 network:frontend, CreateNetwork, recreate after config change
+[3] -> #4 service:web:1, ConnectNetwork, network frontend recreate
+[3] -> #5 service:web:1, CreateContainer, config changed (tmpName) [recreate:web:1]
+[1,4,5] -> #6 service:web:1, RemoveContainer, replaced by #5 [recreate:web:1]
+[6] -> #7 service:web:1, RenameContainer, finalize recreate [recreate:web:1]
+`)+"\n")
+}
+
+// Only the replica that lost its attachment skips the disconnect: the one still
+// attached keeps its stop → disconnect chain, and the removal waits for both.
+func TestReconcileNetworks_DivergedDisconnectsOnlyAttachedReplicas(t *testing.T) {
+	web := types.ServiceConfig{Name: "web", Scale: intPtr(2), ContainerSpec: types.ContainerSpec{Networks: map[string]*types.ServiceNetworkConfig{"frontend": {}}}}
+	project := &types.Project{
+		Name:     "myproject",
+		Networks: types.Networks{"frontend": {Name: "myproject_frontend", Driver: "overlay"}},
+		Services: types.Services{"web": web},
+	}
+	detached := networkAttachedContainer(t, web, "c1aabbccddee")
+	detached.ConnectedNetworks = map[string]string{}
+	attached := networkAttachedContainer(t, web, "c2aabbccddee")
+	attached.Number = 2
+	attached.Summary.Labels[api.ContainerNumberLabel] = "2"
+	observed := &observedState{
+		ProjectName: "myproject",
+		Containers:  map[string][]observedContainer{"web": {detached, attached}},
+		Networks: map[string][]observedNetwork{
+			"frontend": {{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}},
+		},
+		Volumes: map[string][]observedVolume{},
+	}
+
+	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:web:1, StopContainer, network frontend config changed
+[] -> #2 service:web:2, StopContainer, network frontend config changed
+[2] -> #3 service:web:2, DisconnectNetwork, network frontend recreate
+[1,3] -> #4 network:frontend, RemoveNetwork, config hash diverged
+[4] -> #5 network:frontend, CreateNetwork, recreate after config change
+[5] -> #6 service:web:1, ConnectNetwork, network frontend recreate
+[5] -> #7 service:web:2, ConnectNetwork, network frontend recreate
+[5] -> #8 service:web:1, CreateContainer, config changed (tmpName) [recreate:web:1]
+[1,6,8] -> #9 service:web:1, RemoveContainer, replaced by #8 [recreate:web:1]
+[9] -> #10 service:web:1, RenameContainer, finalize recreate [recreate:web:1]
 `)+"\n")
 }
 
@@ -2334,6 +2404,100 @@ func TestReconcileNetworks_DivergedDisabledServiceWithoutContainerDoesNotBlock(t
 [2] -> #3 network:frontend, RemoveNetwork, config hash diverged
 [3] -> #4 network:frontend, CreateNetwork, recreate after config change
 [4] -> #5 service:web:1, ConnectNetwork, network frontend recreate
+`)+"\n")
+}
+
+// reconcileWarnings runs reconcile and returns the plan with the warnings it logged.
+func reconcileWarnings(t *testing.T, project *types.Project, observed *observedState) (*planning.Plan, []string) {
+	t.Helper()
+	hook := logrustest.NewGlobal()
+	t.Cleanup(hook.Reset)
+	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
+	assert.NilError(t, err)
+	var warnings []string
+	for _, e := range hook.AllEntries() {
+		if e.Level == logrus.WarnLevel {
+			warnings = append(warnings, e.Message)
+		}
+	}
+	return plan, warnings
+}
+
+// A drifted network that a container the plan doesn't disconnect is attached to
+// (a `docker run` container, another project, a running `compose run`) can't be
+// removed: it is left alone with a warning, before anything is stopped.
+func TestReconcileNetworks_DivergedHeldByForeignEndpointIsKept(t *testing.T) {
+	project, observed := restrictedNetworkProject(t, false)
+	observed.Networks["frontend"][0].Endpoints = map[string]network.EndpointResource{
+		"c1aabbccddee": {Name: "myproject-web-1"},
+		"f0f0f0f0f0f0": {Name: "rvn-other"},
+	}
+
+	plan, warnings := reconcileWarnings(t, project, observed)
+
+	assert.Assert(t, plan.IsEmpty(), "unexpected plan:\n%s", plan.String())
+	assert.Equal(t, len(warnings), 1, "warnings: %v", warnings)
+	assert.Assert(t, strings.Contains(warnings[0], `"myproject_frontend"`) && strings.Contains(warnings[0], "rvn-other"), warnings[0])
+	assert.Assert(t, !strings.Contains(warnings[0], "myproject-web-1"), "the managed container must not be named: %s", warnings[0])
+}
+
+// A project container the plan doesn't manage (here an orphan: it carries the
+// project label) holds the network just the same: what matters is the set of
+// containers the plan disconnects, not the project label.
+func TestReconcileNetworks_DivergedHeldByUnmanagedProjectContainerIsKept(t *testing.T) {
+	project, observed := restrictedNetworkProject(t, false)
+	observed.Networks["frontend"][0].Endpoints = map[string]network.EndpointResource{
+		"c1aabbccddee": {Name: "myproject-web-1"},
+		"c9aabbccddee": {Name: "myproject-old-1"},
+	}
+	observed.Orphans = []observedContainer{{ID: "c9aabbccddee", Name: "myproject-old-1", State: container.StateRunning}}
+
+	plan, warnings := reconcileWarnings(t, project, observed)
+
+	assert.Assert(t, plan.IsEmpty(), "unexpected plan:\n%s", plan.String())
+	assert.Equal(t, len(warnings), 1, "warnings: %v", warnings)
+	assert.Assert(t, strings.Contains(warnings[0], "myproject-old-1"), warnings[0])
+}
+
+// Endpoints that are all containers the plan disconnects don't block the
+// recreation.
+func TestReconcileNetworks_DivergedHeldOnlyByManagedContainersIsRecreated(t *testing.T) {
+	project, observed := restrictedNetworkProject(t, false)
+	observed.Networks["frontend"][0].Endpoints = map[string]network.EndpointResource{
+		"c1aabbccddee": {Name: "myproject-web-1"},
+	}
+
+	plan, warnings := reconcileWarnings(t, project, observed)
+
+	assert.Equal(t, len(warnings), 0, "warnings: %v", warnings)
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:web:1, StopContainer, network frontend config changed
+[1] -> #2 service:web:1, DisconnectNetwork, network frontend recreate
+[2] -> #3 network:frontend, RemoveNetwork, config hash diverged
+[3] -> #4 network:frontend, CreateNetwork, recreate after config change
+[4] -> #5 service:web:1, ConnectNetwork, network frontend recreate
+`)+"\n")
+}
+
+// A rename never removes the live network, so a foreign endpoint on the old one
+// is of no concern: the best-effort cleanup is planned as before.
+func TestReconcileNetworks_RenamedWithForeignEndpointIsMigrated(t *testing.T) {
+	project, observed := restrictedNetworkProject(t, false)
+	observed.Networks["frontend"][0].Endpoints = map[string]network.EndpointResource{
+		"c1aabbccddee": {Name: "myproject-web-1"},
+		"f0f0f0f0f0f0": {Name: "rvn-other"},
+	}
+	project.Networks["frontend"] = types.NetworkConfig{Name: "myproject_frontend_v2", Driver: "overlay"}
+
+	plan, warnings := reconcileWarnings(t, project, observed)
+
+	assert.Equal(t, len(warnings), 0, "warnings: %v", warnings)
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:web:1, StopContainer, network frontend config changed
+[1] -> #2 service:web:1, DisconnectNetwork, network frontend recreate
+[2] -> #3 network:frontend, RemoveNetwork, renamed (best-effort cleanup)
+[] -> #4 network:frontend, CreateNetwork, renamed
+[2,4] -> #5 service:web:1, ConnectNetwork, network frontend recreate
 `)+"\n")
 }
 
