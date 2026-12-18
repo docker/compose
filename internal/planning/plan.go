@@ -71,6 +71,17 @@ const (
 	// OpRunPreStop runs the pre_stop hooks of a container Compose is about to
 	// stop. The stop depends on it.
 	OpRunPreStop OperationType = 44
+
+	// Job operations
+	// OpRemoveJob removes a job from the engine's jobs registry.
+	OpRemoveJob OperationType = 50
+
+	// Image operations
+	// OpRemoveImage removes an image of the project, by reference.
+	OpRemoveImage OperationType = 60
+	// OpRemoveDanglingImages removes a set of dangling images, by ID, and tells
+	// about them as a whole on one row.
+	OpRemoveDanglingImages OperationType = 61
 )
 
 // PlanPhase situates a node in the plan lifecycle. The Create phase converges
@@ -128,6 +139,12 @@ func (o OperationType) String() string {
 		return "RunPostStart"
 	case OpCreateHookContainer:
 		return "CreateHookContainer"
+	case OpRemoveJob:
+		return "RemoveJob"
+	case OpRemoveImage:
+		return "RemoveImage"
+	case OpRemoveDanglingImages:
+		return "RemoveDanglingImages"
 	default:
 		return fmt.Sprintf("Unknown(%d)", int(o))
 	}
@@ -152,6 +169,15 @@ type Operation struct {
 	CreateNodeID int                  // for OpRenameContainer/start-phase ops: ID of the CreateContainer node whose result to target (0 with Container set: rename that existing container)
 	Condition    string               // for OpWaitCondition: depends_on condition to wait for (service_healthy, ...)
 	HookIndex    int                  // for OpCreateHookContainer: position of the hook in the service's hook list
+	// ID identifies the resource to remove when the plan was built from what the
+	// engine holds: the ID of the network (OpRemoveNetwork, Name otherwise), the
+	// name a job is registered under (OpRemoveJob).
+	ID string
+	// Owner is the project a volume to remove belongs to, by its label, for a
+	// teardown (OpRemoveVolume with KeepInUse): empty when it has none.
+	Owner string
+	// Images are the IDs of the images OpRemoveDanglingImages removes.
+	Images []string
 	// RemoveVolumes asks OpRemoveContainer to also remove the container's
 	// anonymous volumes — what removing a hook-runner container has always done.
 	RemoveVolumes bool
@@ -171,6 +197,19 @@ type Operation struct {
 	// a project down tolerate, as the containers are listed some time before
 	// they are acted on; creating or recreating containers does not.
 	IgnoreGone bool
+	// KeepInUse makes the removal of a resource that is still in use, or that
+	// the engine no longer has, an outcome and not a failure: the resource is
+	// left in place and the row says so (OpRemoveNetwork, OpRemoveVolume, OpRemoveJob, OpRemoveImage). It is
+	// what a teardown has always done with a network that containers outside the
+	// project still use.
+	KeepInUse bool
+	// Independent keeps the failure of this operation from cancelling the rest
+	// of the plan: the operations that do not depend on it go on, and the plan
+	// returns its error once they are done. The removals of the resources of a
+	// project (networks, volumes, images...) are independent of one another.
+	// Nothing may depend on an independent operation: its dependents would not be
+	// told that it failed.
+	Independent bool
 }
 
 // PlanNode is a single node in the reconciliation DAG. It represents one

@@ -23,10 +23,6 @@ import (
 	"github.com/docker/compose/v5/pkg/api"
 )
 
-func networkFilter(name string) string {
-	return naming.LabelFilter(api.NetworkLabel, name)
-}
-
 func oneOffFilter(b bool) string {
 	v := "False"
 	if b {

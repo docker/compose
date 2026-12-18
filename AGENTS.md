@@ -66,10 +66,10 @@ not guessable from local reading.
   Lifecycle-hook helper containers are created with `NoConfigHash`
   (`pre_start.go`), so they have no config-hash label and those listings never
   see them: they are invisible to `ps` and to the normal teardown path, and
-  `down` removes retained `pre_start` ones through a dedicated sweep
-  (`down.go:removePreStartHookContainers`); that sweep and
-  `getHookContainers` list them by project label plus hook label, bypassing
-  `getDefaultFilters`.
+  `down` lists the retained `pre_start` ones (`down.go:preStartHookContainers`)
+  and removes them through the plan (`reconcile.go:planDownHookContainers`);
+  that listing and `getHookContainers` use the project label plus hook label,
+  bypassing `getDefaultFilters`.
 - **Docker Desktop integrations** (`internal/desktop`, used from `up`,
   `publish`, the keyboard menu) talk to Desktop over a private socket and are
   expected to fail silently on non-Desktop engines.

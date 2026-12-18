@@ -693,6 +693,140 @@ func TestReconcileVolumes_DivergedPromptMessage(t *testing.T) {
 	assert.Equal(t, rec.messages[0], `Volume "myproject_data" exists but doesn't match configuration in compose file. Recreate (data will be lost)?`)
 }
 
+// TestReconcileVolumes_DivergedDisposable verifies that a volume tagged with
+// the experimental x-disposable extension is recreated without ever
+// consulting the prompt.
+func TestReconcileVolumes_DivergedDisposable(t *testing.T) {
+	project, observed := divergedVolumeProject(t, 1, 1)
+	vol := project.Volumes["data"]
+	vol.Extensions = types.Extensions{"x-disposable": true}
+	project.Volumes["data"] = vol
+
+	// noPrompt panics if consulted, proving x-disposable short-circuits it.
+	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
+	assert.NilError(t, err)
+	assert.Assert(t, !plan.IsEmpty(), "expected the disposable volume to be recreated")
+}
+
+// TestReconcileVolumes_DivergedDisposableFalse verifies that an explicit
+// x-disposable: false still goes through the confirmation prompt.
+func TestReconcileVolumes_DivergedDisposableFalse(t *testing.T) {
+	project, observed := divergedVolumeProject(t, 1, 1)
+	vol := project.Volumes["data"]
+	vol.Extensions = types.Extensions{"x-disposable": false}
+	project.Volumes["data"] = vol
+
+	// Prove the prompt was consulted (and declined), not silently skipped.
+	var called int
+	recordDecline := func(_ context.Context, _ string, _ bool) (bool, error) {
+		called++
+		return false, nil
+	}
+	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), recordDecline)
+	assert.NilError(t, err)
+	assert.Equal(t, called, 1, "expected the prompt to be consulted exactly once for x-disposable: false")
+	assert.Assert(t, plan.IsEmpty(), "unexpected plan:\n%s", plan.String())
+}
+
+// TestReconcileVolumes_DivergedDisposableMalformed verifies that a malformed
+// x-disposable value (wrong type) is not fatal: it falls back to the safe,
+// prompt-gated path instead of aborting the whole reconcile.
+func TestReconcileVolumes_DivergedDisposableMalformed(t *testing.T) {
+	project, observed := divergedVolumeProject(t, 1, 1)
+	vol := project.Volumes["data"]
+	vol.Extensions = types.Extensions{"x-disposable": []string{"not-a-bool"}}
+	project.Volumes["data"] = vol
+
+	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), declinePrompt)
+	assert.NilError(t, err)
+	assert.Assert(t, plan.IsEmpty(), "unexpected plan:\n%s", plan.String())
+}
+
+// x-disposable only replaces the prompt: the guards that run before it still
+// decide whether the volume is recreated at all.
+func TestReconcileVolumes_DisposableKeepsTheGuardsBeforeThePrompt(t *testing.T) {
+	disposable := func(project *types.Project) {
+		vol := project.Volumes["data"]
+		vol.Extensions = types.Extensions{"x-disposable": true}
+		project.Volumes["data"] = vol
+	}
+
+	t.Run("no recorded hash", func(t *testing.T) {
+		project, observed := divergedVolumeProject(t, 1, 1)
+		disposable(project)
+		obs := observed.Volumes["data"][0]
+		obs.ConfigHash = ""
+		observed.Volumes["data"] = []observedVolume{obs}
+
+		plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
+		assert.NilError(t, err)
+		assert.Assert(t, plan.IsEmpty(), "unexpected plan:\n%s", plan.String())
+	})
+
+	t.Run("renamed volume is created, the old one is kept", func(t *testing.T) {
+		project, observed := divergedVolumeProject(t, 1, 1)
+		disposable(project)
+		obs := observed.Volumes["data"][0]
+		obs.Name = "myproject_old"
+		observed.Volumes["data"] = []observedVolume{obs}
+
+		plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
+		assert.NilError(t, err)
+		for _, node := range plan.Nodes {
+			assert.Assert(t, node.Operation.Type != planning.OpRemoveVolume, "a rename never removes the old volume:\n%s", plan.String())
+		}
+		assert.Assert(t, strings.Contains(plan.String(), "CreateVolume"), "expected the renamed volume to be created:\n%s", plan.String())
+	})
+
+	t.Run("used outside the selection", func(t *testing.T) {
+		project, observed := restrictedVolumeProject(t, true, false)
+		disposable(project)
+
+		plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
+		assert.NilError(t, err)
+		assert.Assert(t, plan.IsEmpty(), "unexpected plan:\n%s", plan.String())
+	})
+}
+
+// --no-recreate keeps what exists as-is even when its configuration diverged:
+// x-disposable does not recreate the volume behind that flag's back, the prompt
+// is still the way to get there.
+func TestReconcileVolumes_DivergedDisposableNoRecreate(t *testing.T) {
+	project, observed := divergedVolumeProject(t, 1, 1)
+	vol := project.Volumes["data"]
+	vol.Extensions = types.Extensions{"x-disposable": true}
+	project.Volumes["data"] = vol
+
+	var called int
+	recordDecline := func(_ context.Context, _ string, _ bool) (bool, error) {
+		called++
+		return false, nil
+	}
+	options := defaultReconcileOptions()
+	options.Recreate = api.RecreateNever
+	options.RecreateDependencies = api.RecreateNever
+	plan, err := reconcile(t.Context(), project, observed, options, recordDecline)
+	assert.NilError(t, err)
+	assert.Equal(t, called, 1, "expected the prompt to be consulted once under --no-recreate")
+	assert.Assert(t, plan.IsEmpty(), "unexpected plan:\n%s", plan.String())
+}
+
+// compose watch's initial up passes RecreateDependencies=never but still
+// recreates a diverged volume: x-disposable applies there too.
+func TestReconcileVolumes_DivergedDisposableWatchUp(t *testing.T) {
+	project, observed := divergedVolumeProject(t, 1, 1)
+	vol := project.Volumes["data"]
+	vol.Extensions = types.Extensions{"x-disposable": true}
+	project.Volumes["data"] = vol
+
+	options := defaultReconcileOptions()
+	options.Recreate = api.RecreateDiverged
+	options.RecreateDependencies = api.RecreateNever
+	plan, err := reconcile(t.Context(), project, observed, options, noPrompt)
+	assert.NilError(t, err)
+	assert.Assert(t, !plan.IsEmpty(), "expected the disposable volume to be recreated without prompt")
+}
+
 // TestReconcileVolumes_DivergedPromptError propagates a prompt failure.
 func TestReconcileVolumes_DivergedPromptError(t *testing.T) {
 	project, observed := divergedVolumeProject(t, 1, 1)

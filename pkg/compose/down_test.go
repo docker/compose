@@ -35,10 +35,10 @@ import (
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/api/types/volume"
 	"github.com/moby/moby/client"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"go.uber.org/mock/gomock"
 	"gotest.tools/v3/assert"
 
-	"github.com/docker/compose/v5/internal/concurrency"
 	jobsv0 "github.com/docker/compose/v5/internal/jobsapi"
 	"github.com/docker/compose/v5/internal/naming"
 	"github.com/docker/compose/v5/internal/planning"
@@ -103,7 +103,7 @@ func TestDown(t *testing.T) {
 
 	// network names are not guaranteed to be unique, ensure Compose handles
 	// cleanup properly if duplicates are inadvertently created
-	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).
+	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).AnyTimes().
 		Return(client.NetworkListResult{Items: []network.Summary{
 			{Network: network.Network{ID: "abc123", Name: "myProject_default", Labels: map[string]string{compose.NetworkLabel: "default"}}},
 			{Network: network.Network{ID: "def456", Name: "myProject_default", Labels: map[string]string{compose.NetworkLabel: "default"}}},
@@ -118,12 +118,6 @@ func TestDown(t *testing.T) {
 	api.EXPECT().ContainerRemove(gomock.Any(), "456", client.ContainerRemoveOptions{Force: true}).Return(client.ContainerRemoveResult{}, nil)
 	api.EXPECT().ContainerRemove(gomock.Any(), "789", client.ContainerRemoveOptions{Force: true}).Return(client.ContainerRemoveResult{}, nil)
 
-	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
-		Filters: naming.ProjectFilter(strings.ToLower(testProject)).Add("label", networkFilter("default")),
-	}).Return(client.NetworkListResult{Items: []network.Summary{
-		{Network: network.Network{ID: "abc123", Name: "myProject_default"}},
-		{Network: network.Network{ID: "def456", Name: "myProject_default"}},
-	}}, nil)
 	api.EXPECT().NetworkInspect(gomock.Any(), "abc123", gomock.Any()).Return(client.NetworkInspectResult{
 		Network: network.Inspect{Network: network.Network{ID: "abc123"}},
 	}, nil)
@@ -162,7 +156,7 @@ func TestDownStopTimeout(t *testing.T) {
 		}}, nil)
 	api.EXPECT().VolumeList(gomock.Any(), client.VolumeListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).
 		Return(client.VolumeListResult{}, nil)
-	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).
+	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).AnyTimes().
 		Return(client.NetworkListResult{}, nil)
 
 	timeout := 7 * time.Second
@@ -182,6 +176,32 @@ func TestDownStopTimeout(t *testing.T) {
 	assert.NilError(t, err)
 }
 
+// A resource that cannot be listed is reported by the error down returns: it
+// must not also be announced as "No resource found to remove", which tells the
+// user there was nothing to clean up.
+func TestDownListingFailureIsNotReportedAsNothingToRemove(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	api, cli := prepareMocks(mockCtrl)
+	expectNoJobsEngine(api)
+	tested, err := NewComposeService(cli)
+	assert.NilError(t, err)
+
+	listErr := errors.New("connection refused")
+	api.EXPECT().ContainerList(gomock.Any(), gomock.Any()).Return(client.ContainerListResult{}, nil).AnyTimes()
+	api.EXPECT().NetworkList(gomock.Any(), gomock.Any()).Return(client.NetworkListResult{}, listErr).AnyTimes()
+
+	hook := logrustest.NewGlobal()
+	defer hook.Reset()
+	project := &types.Project{Name: strings.ToLower(testProject), Networks: types.Networks{"default": {Name: "default"}}}
+	err = tested.Down(t.Context(), project.Name, compose.DownOptions{Project: project})
+	assert.ErrorContains(t, err, listErr.Error())
+	for _, e := range hook.AllEntries() {
+		assert.Assert(t, !strings.Contains(e.Message, "No resource found to remove"), e.Message)
+	}
+}
+
 // TestDown_ConcurrencyIsBoundedAcrossServices guards against the same
 // per-service budget leak fixed on restart.go and in the stop plan:
 // InReverseDependencyOrder dispatches independent services concurrently, so
@@ -196,9 +216,11 @@ func TestDown_ConcurrencyIsBoundedAcrossServices(t *testing.T) {
 	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
 		Return(client.ContainerListResult{Items: containers}, nil)
 	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
-		Return(client.ContainerListResult{}, nil) // removePreStartHookContainers lookup
+		Return(client.ContainerListResult{}, nil) // preStartHookContainers lookup
 
 	// no relay-link network for this project (no provider service involved)
+	apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter("prj")}).
+		Return(client.NetworkListResult{}, nil).AnyTimes()
 	apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
 		Filters: naming.ProjectFilter("prj").Add("label", compose.RelayNetworkLabel),
 	}).Return(client.NetworkListResult{}, nil)
@@ -223,8 +245,8 @@ func TestDown_ConcurrencyIsBoundedAcrossServices(t *testing.T) {
 }
 
 // TestDown_ImagePruningSharesConcurrencyBudgetAcrossOps guards against a
-// regression flagged in review: removeTaggedImagesOp and
-// removeDanglingImagesOp each opened their own bounded errgroup sized to the
+// regression flagged in review: the removal of the tagged images and the one
+// of the dangling images each opened their own bounded errgroup sized to the
 // full maxConcurrency budget, but run concurrently as two independent down
 // ops -- so combined image-removal calls could reach 2x maxConcurrency
 // instead of sharing one budget, the same class of leak
@@ -238,7 +260,7 @@ func TestDown_ImagePruningSharesConcurrencyBudgetAcrossOps(t *testing.T) {
 	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
 		Return(client.ContainerListResult{}, nil)
 	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
-		Return(client.ContainerListResult{}, nil) // removePreStartHookContainers lookup
+		Return(client.ContainerListResult{}, nil) // preStartHookContainers lookup
 
 	apiClient.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
 		Filters: naming.ProjectFilter("prj").Add("dangling", "false"),
@@ -254,6 +276,8 @@ func TestDown_ImagePruningSharesConcurrencyBudgetAcrossOps(t *testing.T) {
 	}}, nil)
 
 	// no relay-link network for this project (no provider service involved)
+	apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter("prj")}).
+		Return(client.NetworkListResult{}, nil).AnyTimes()
 	apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
 		Filters: naming.ProjectFilter("prj").Add("label", compose.RelayNetworkLabel),
 	}).Return(client.NetworkListResult{}, nil)
@@ -294,7 +318,7 @@ func TestDown_NetworkAndImageRemovalShareConcurrencyBudget(t *testing.T) {
 	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
 		Return(client.ContainerListResult{}, nil)
 	apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).
-		Return(client.ContainerListResult{}, nil) // removePreStartHookContainers lookup
+		Return(client.ContainerListResult{}, nil) // preStartHookContainers lookup
 
 	apiClient.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
 		Filters: naming.ProjectFilter("prj").Add("dangling", "false"),
@@ -316,11 +340,6 @@ func TestDown_NetworkAndImageRemovalShareConcurrencyBudget(t *testing.T) {
 		}).
 		Times(2)
 
-	apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
-		Filters: naming.ProjectFilter("prj").Add("label", networkFilter("default")),
-	}).Return(client.NetworkListResult{Items: []network.Summary{
-		{Network: network.Network{ID: "net1", Name: "prj_default"}},
-	}}, nil)
 	apiClient.EXPECT().NetworkInspect(gomock.Any(), "net1", gomock.Any()).
 		DoAndReturn(func(context.Context, string, client.NetworkInspectOptions) (client.NetworkInspectResult, error) {
 			tracker.enter()
@@ -332,6 +351,10 @@ func TestDown_NetworkAndImageRemovalShareConcurrencyBudget(t *testing.T) {
 		Return(client.NetworkRemoveResult{}, nil)
 
 	// no relay-link network for this project (no provider service involved)
+	apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter("prj")}).
+		Return(client.NetworkListResult{Items: []network.Summary{
+			{Network: network.Network{ID: "net1", Name: "prj_default", Labels: map[string]string{compose.NetworkLabel: "default"}}},
+		}}, nil).AnyTimes()
 	apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
 		Filters: naming.ProjectFilter("prj").Add("label", compose.RelayNetworkLabel),
 	}).Return(client.NetworkListResult{}, nil)
@@ -367,7 +390,7 @@ func TestDownWithGivenServices(t *testing.T) {
 
 	// network names are not guaranteed to be unique, ensure Compose handles
 	// cleanup properly if duplicates are inadvertently created
-	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).
+	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).AnyTimes().
 		Return(client.NetworkListResult{Items: []network.Summary{
 			{Network: network.Network{ID: "abc123", Name: "myProject_default", Labels: map[string]string{compose.NetworkLabel: "default"}}},
 			{Network: network.Network{ID: "def456", Name: "myProject_default", Labels: map[string]string{compose.NetworkLabel: "default"}}},
@@ -377,13 +400,10 @@ func TestDownWithGivenServices(t *testing.T) {
 
 	api.EXPECT().ContainerRemove(gomock.Any(), "123", client.ContainerRemoveOptions{Force: true}).Return(client.ContainerRemoveResult{}, nil)
 
-	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
-		Filters: naming.ProjectFilter(strings.ToLower(testProject)).Add("label", networkFilter("default")),
-	}).Return(client.NetworkListResult{Items: []network.Summary{
-		{Network: network.Network{ID: "abc123", Name: "myProject_default"}},
-	}}, nil)
-	api.EXPECT().NetworkInspect(gomock.Any(), "abc123", gomock.Any()).Return(client.NetworkInspectResult{Network: network.Inspect{Network: network.Network{ID: "abc123"}}}, nil)
-	api.EXPECT().NetworkRemove(gomock.Any(), "abc123", gomock.Any()).Return(client.NetworkRemoveResult{}, nil)
+	for _, id := range []string{"abc123", "def456"} {
+		api.EXPECT().NetworkInspect(gomock.Any(), id, gomock.Any()).Return(client.NetworkInspectResult{Network: network.Inspect{Network: network.Network{ID: id}}}, nil)
+		api.EXPECT().NetworkRemove(gomock.Any(), id, gomock.Any()).Return(client.NetworkRemoveResult{}, nil)
+	}
 
 	// no relay-link network for this project (no provider service involved)
 	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
@@ -416,6 +436,8 @@ func TestDownRemoveOrphansRemovesRegisteredJobsTheFileDroppedKeeps(t *testing.T)
 			svc.jobsAPI = jobs
 
 			apiClient.EXPECT().ContainerList(gomock.Any(), gomock.Any()).Return(client.ContainerListResult{}, nil).Times(2)
+			apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter("prj")}).
+				Return(client.NetworkListResult{}, nil).AnyTimes()
 			apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
 				Filters: naming.ProjectFilter("prj").Add("label", compose.RelayNetworkLabel),
 			}).Return(client.NetworkListResult{}, nil)
@@ -464,7 +486,7 @@ func TestDownWithGivenServicesKeepsJobs(t *testing.T) {
 
 	// network names are not guaranteed to be unique, ensure Compose handles
 	// cleanup properly if duplicates are inadvertently created
-	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).
+	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).AnyTimes().
 		Return(client.NetworkListResult{Items: []network.Summary{
 			{Network: network.Network{ID: "abc123", Name: "myProject_default", Labels: map[string]string{compose.NetworkLabel: "default"}}},
 			{Network: network.Network{ID: "def456", Name: "myProject_default", Labels: map[string]string{compose.NetworkLabel: "default"}}},
@@ -474,13 +496,10 @@ func TestDownWithGivenServicesKeepsJobs(t *testing.T) {
 
 	api.EXPECT().ContainerRemove(gomock.Any(), "123", client.ContainerRemoveOptions{Force: true}).Return(client.ContainerRemoveResult{}, nil)
 
-	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
-		Filters: naming.ProjectFilter(strings.ToLower(testProject)).Add("label", networkFilter("default")),
-	}).Return(client.NetworkListResult{Items: []network.Summary{
-		{Network: network.Network{ID: "abc123", Name: "myProject_default"}},
-	}}, nil)
-	api.EXPECT().NetworkInspect(gomock.Any(), "abc123", gomock.Any()).Return(client.NetworkInspectResult{Network: network.Inspect{Network: network.Network{ID: "abc123"}}}, nil)
-	api.EXPECT().NetworkRemove(gomock.Any(), "abc123", gomock.Any()).Return(client.NetworkRemoveResult{}, nil)
+	for _, id := range []string{"abc123", "def456"} {
+		api.EXPECT().NetworkInspect(gomock.Any(), id, gomock.Any()).Return(client.NetworkInspectResult{Network: network.Inspect{Network: network.Network{ID: id}}}, nil)
+		api.EXPECT().NetworkRemove(gomock.Any(), id, gomock.Any()).Return(client.NetworkRemoveResult{}, nil)
+	}
 
 	// no relay-link network for this project (no provider service involved)
 	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
@@ -523,7 +542,7 @@ func TestDownWithSpecifiedServiceButTheServicesAreNotRunning(t *testing.T) {
 
 	// network names are not guaranteed to be unique, ensure Compose handles
 	// cleanup properly if duplicates are inadvertently created
-	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).
+	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).AnyTimes().
 		Return(client.NetworkListResult{Items: []network.Summary{
 			{Network: network.Network{ID: "abc123", Name: "myProject_default", Labels: map[string]string{compose.NetworkLabel: "default"}}},
 			{Network: network.Network{ID: "def456", Name: "myProject_default", Labels: map[string]string{compose.NetworkLabel: "default"}}},
@@ -559,10 +578,11 @@ func TestDownRemoveOrphans(t *testing.T) {
 			Filters: naming.ProjectFilter(strings.ToLower(testProject)),
 		}).
 		Return(client.VolumeListResult{}, nil)
-	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).
+	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).AnyTimes().
 		Return(client.NetworkListResult{
 			Items: []network.Summary{{
 				Network: network.Network{
+					ID:     "abc123",
 					Name:   "myProject_default",
 					Labels: map[string]string{compose.NetworkLabel: "default"},
 				},
@@ -584,11 +604,6 @@ func TestDownRemoveOrphans(t *testing.T) {
 	api.EXPECT().ContainerRemove(gomock.Any(), "321", client.ContainerRemoveOptions{Force: true}).Return(client.ContainerRemoveResult{}, nil)
 	api.EXPECT().ContainerRemove(gomock.Any(), "654", client.ContainerRemoveOptions{Force: true}).Return(client.ContainerRemoveResult{}, nil)
 
-	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
-		Filters: naming.ProjectFilter(strings.ToLower(testProject)).Add("label", networkFilter("default")),
-	}).Return(client.NetworkListResult{
-		Items: []network.Summary{{Network: network.Network{ID: "abc123", Name: "myProject_default"}}},
-	}, nil)
 	api.EXPECT().NetworkInspect(gomock.Any(), "abc123", gomock.Any()).Return(client.NetworkInspectResult{
 		Network: network.Inspect{Network: network.Network{ID: "abc123"}},
 	}, nil)
@@ -628,7 +643,7 @@ func TestDownRemoveVolumes(t *testing.T) {
 		}, nil)
 	api.EXPECT().VolumeInspect(gomock.Any(), "myProject_volume", gomock.Any()).
 		Return(client.VolumeInspectResult{Volume: volume.Volume{Name: "myProject_volume", Labels: map[string]string{compose.ProjectLabel: strings.ToLower(testProject)}}}, nil)
-	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).
+	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).AnyTimes().
 		Return(client.NetworkListResult{}, nil)
 
 	api.EXPECT().ContainerStop(gomock.Any(), "123", client.ContainerStopOptions{}).Return(client.ContainerStopResult{}, nil)
@@ -673,9 +688,7 @@ func TestEnsureVolumesDown_SkipsVolumeNotOwnedByProject(t *testing.T) {
 	apiClient.EXPECT().VolumeRemove(gomock.Any(), "own-data", client.VolumeRemoveOptions{Force: true}).Return(client.VolumeRemoveResult{}, nil)
 	// no VolumeRemove expectation for shared-data and unlabeled-data — a call for either fails the test
 
-	for _, op := range svc.ensureVolumesDown(t.Context(), project, false, nil, nil) {
-		assert.NilError(t, op())
-	}
+	assert.NilError(t, runVolumesDown(t, svc, project, false, nil))
 
 	var skipped []compose.Resource
 	for _, r := range rec.resources {
@@ -718,9 +731,7 @@ func TestEnsureVolumesDown_KeepsVolumeWhenInspectFails(t *testing.T) {
 		Return(client.VolumeInspectResult{}, errors.New("engine unavailable"))
 	// no VolumeRemove expectation — a call for prj-data fails the test
 
-	ops := svc.ensureVolumesDown(t.Context(), project, false, nil, nil)
-	assert.Equal(t, len(ops), 1)
-	assert.Error(t, ops[0](), "failed to inspect volume prj-data: engine unavailable")
+	assert.Error(t, runVolumesDown(t, svc, project, false, nil), "failed to inspect volume prj-data: engine unavailable")
 }
 
 // TestEnsureVolumesDown_KeepsVolumesOfOtherServices guards #14448: down -v
@@ -755,9 +766,7 @@ func TestEnsureVolumesDown_KeepsVolumesOfOtherServices(t *testing.T) {
 	apiClient.EXPECT().VolumeRemove(gomock.Any(), "prj_cache", client.VolumeRemoveOptions{Force: true}).Return(client.VolumeRemoveResult{}, nil)
 	// no expectation for prj_data and prj_shared — a call for either fails the test
 
-	for _, op := range svc.ensureVolumesDown(t.Context(), project, true, []string{"web"}, nil) {
-		assert.NilError(t, op())
-	}
+	assert.NilError(t, runVolumesDown(t, svc, project, true, []string{"web"}))
 }
 
 // A scoped down that tore no service down must keep the volumes in use rather
@@ -782,8 +791,7 @@ func TestEnsureVolumesDown_ScopedWithNoServiceKeepsVolumesInUse(t *testing.T) {
 	}
 	// no VolumeInspect or VolumeRemove expectation — a call for prj_cache fails the test
 
-	ops := svc.ensureVolumesDown(t.Context(), project, true, nil, nil)
-	assert.Equal(t, len(ops), 0)
+	assert.NilError(t, runVolumesDown(t, svc, project, true, nil))
 }
 
 func TestDownRemoveImages(t *testing.T) {
@@ -862,6 +870,8 @@ func TestDownRemoveImages(t *testing.T) {
 
 	// no relay-link network for this project (no provider service involved);
 	// down() runs twice in this test (--rmi=local then --rmi=all)
+	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).
+		Return(client.NetworkListResult{}, nil).AnyTimes()
 	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
 		Filters: naming.ProjectFilter(strings.ToLower(testProject)).Add("label", compose.RelayNetworkLabel),
 	}).Return(client.NetworkListResult{}, nil).AnyTimes()
@@ -931,6 +941,8 @@ func TestDownRemoveImagesWithSelectedServices(t *testing.T) {
 				}
 				apiClient.EXPECT().ContainerList(gomock.Any(), projectFilterListOpt(removeOrphans)).Return(client.ContainerListResult{}, nil)
 				apiClient.EXPECT().ContainerList(gomock.Any(), hookFilterListOpt("web")).Return(client.ContainerListResult{}, nil)
+				apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(projectName)}).
+					Return(client.NetworkListResult{}, nil).AnyTimes()
 				apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
 					Filters: naming.ProjectFilter(projectName).Add("label", compose.RelayNetworkLabel),
 				}).Return(client.NetworkListResult{}, nil)
@@ -995,7 +1007,7 @@ func TestDownRemoveImages_NoLabel(t *testing.T) {
 		Return(client.VolumeListResult{
 			Items: []volume.Volume{{Name: "myProject_volume"}},
 		}, nil)
-	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).
+	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{Filters: naming.ProjectFilter(strings.ToLower(testProject))}).AnyTimes().
 		Return(client.NetworkListResult{}, nil)
 
 	// ImageList returns no images for the project since they were unlabeled
@@ -1025,7 +1037,7 @@ func TestDownRemoveImages_NoLabel(t *testing.T) {
 	assert.NilError(t, err)
 }
 
-// hookFilterListOpt returns the ContainerListOptions used by removePreStartHookContainers.
+// hookFilterListOpt returns the ContainerListOptions used by preStartHookContainers.
 // When services are provided the filter is scoped per service; otherwise it matches the
 // whole project. The argument order must match the production code: project → service → hook.
 func hookFilterListOpt(services ...string) client.ContainerListOptions {
@@ -1054,14 +1066,11 @@ func prepareMocks(mockCtrl *gomock.Controller) (*mocks.MockAPIClient, *mocks.Moc
 
 // TestEnsureImagesDown_TaggedImageListingFailureStaysVisibleWithoutAbortingDown
 // guards the sibling fix to #14219 found during review: ImagesToPrune's own
-// listing call used to run synchronously inside ensureImagesDown and abort
-// it on failure, before down() ever scheduled the network/volume ops it had
-// already built — the same hazard class fixed for dangling images.
-// ensureImagesDown can no longer return an error at all (enforced by its
-// signature), so a listing failure can only surface once
-// removeTaggedImagesOp actually runs as one of down's concurrently
-// scheduled ops, and it must not prevent the sibling dangling-images op
-// from running fine on its own.
+// listing call used to run synchronously and abort the image removal on
+// failure, before down() ever scheduled the network/volume ops it had already
+// built — the same hazard class fixed for dangling images. A listing failure
+// is reported with the rest of the teardown, and it must not prevent the
+// dangling images from being listed and removed on their own.
 func TestEnsureImagesDown_TaggedImageListingFailureStaysVisibleWithoutAbortingDown(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
@@ -1081,12 +1090,8 @@ func TestEnsureImagesDown_TaggedImageListingFailureStaysVisibleWithoutAbortingDo
 		Filters: naming.ProjectFilter("prj").Add("dangling", "true"),
 	}).Return(client.ImageListResult{}, nil)
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	opErr := ops[0]()
-	assert.Error(t, opErr, listErr.Error())
-	assert.NilError(t, ops[1]()) // dangling-images op is independent, still runs fine
+	opErr := runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true})
+	assert.Error(t, opErr, listErr.Error()) // the dangling images are independent, and still listed
 
 	assert.Equal(t, len(rec.resources), 1)
 	assert.Equal(t, rec.resources[0].ID, "Tagged images")
@@ -1111,7 +1116,7 @@ func (liveCtx) String() string {
 }
 
 // TestRemoveTaggedImagesOp_ContinuesAfterOneImageFails guards a regression
-// caught in review: removeTaggedImagesOp used to share its errgroup's
+// caught in review: the removal of the tagged images used to share its errgroup's
 // derived ctx with every image removal via errgroup.WithContext, so a real
 // failure on one image canceled that ctx and made every image still queued
 // behind it fail with "context canceled" instead of actually being
@@ -1142,14 +1147,18 @@ func TestRemoveTaggedImagesOp_ContinuesAfterOneImageFails(t *testing.T) {
 	apiClient.EXPECT().ImageRemove(liveCtx{}, "repo/c:latest", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, nil)
 
-	opErr := svc.removeTaggedImagesOp(t.Context(), project, ImagePruneOptions{Mode: ImagePruneLocal, RemoveOrphans: true}, concurrency.NewLimiter(1))
+	apiClient.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
+		Filters: naming.ProjectFilter("prj").Add("dangling", "true"),
+	}).Return(client.ImageListResult{}, nil)
+
+	opErr := runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true})
 	assert.ErrorContains(t, opErr, daemonErr.Error())
 
 	// dispatch order across images is no longer deterministic now that the
 	// concurrency bound comes from a shared limiter acquired inside each
 	// goroutine (see removeImages) rather than errgroup.SetLimit blocking the
 	// submitting loop itself -- only the per-image Removing->Removed sequence
-	// (enforced by removeResource) still holds, so compare as a set.
+	// (enforced by the plan) still holds, so compare as a set.
 	events := make([]string, len(rec.resources))
 	for i, e := range rec.resources {
 		events[i] = e.ID + ": " + e.Text
@@ -1157,6 +1166,7 @@ func TestRemoveTaggedImagesOp_ContinuesAfterOneImageFails(t *testing.T) {
 	sort.Strings(events)
 	assert.DeepEqual(t, events, []string{
 		"Image repo/a:latest: Removing",
+		"Image repo/a:latest: i/o timeout", // the row of the failure says it, and does not stay on "Removing"
 		"Image repo/b:latest: Removed",
 		"Image repo/b:latest: Removing",
 		"Image repo/c:latest: Removed",
@@ -1194,10 +1204,7 @@ func TestEnsureImagesDown_ReportsDanglingImagesAsOneGroupedEvent(t *testing.T) {
 
 	// RemoveOrphans:true bypasses the per-service keep check so this test
 	// stays focused on the single-grouped-event behavior.
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	for _, op := range ops {
-		assert.NilError(t, op())
-	}
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true}))
 
 	events := make([]string, len(rec.resources))
 	for i, e := range rec.resources {
@@ -1243,10 +1250,7 @@ func TestEnsureImagesDown_SparesDanglingImagesOfOrphanedServices(t *testing.T) {
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:web-dangling", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, nil)
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local"}, nil)
-	for _, op := range ops {
-		assert.NilError(t, op())
-	}
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local"}))
 }
 
 // TestEnsureImagesDown_RemoveOrphansAlsoTakesDanglingImages guards that
@@ -1278,10 +1282,7 @@ func TestEnsureImagesDown_RemoveOrphansAlsoTakesDanglingImages(t *testing.T) {
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:orphan-dangling", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, nil)
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	for _, op := range ops {
-		assert.NilError(t, op())
-	}
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true}))
 }
 
 // newDanglingImagesFixture sets up a composeService with a capturing event
@@ -1315,11 +1316,7 @@ func TestEnsureImagesDown_NoDanglingImagesToRemove(t *testing.T) {
 		Filters: naming.ProjectFilter("prj").Add("dangling", "true"),
 	}).Return(client.ImageListResult{}, nil)
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-	for _, op := range ops {
-		assert.NilError(t, op())
-	}
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true}))
 
 	assert.DeepEqual(t, rec.resources, []compose.Resource(nil))
 }
@@ -1338,11 +1335,7 @@ func TestEnsureImagesDown_AllDanglingImagesSparedStaysSilent(t *testing.T) {
 	}}, nil)
 	// no ImageRemove expectation — a call for the spared image fails the test
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local"}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-	for _, op := range ops {
-		assert.NilError(t, op())
-	}
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local"}))
 
 	assert.DeepEqual(t, rec.resources, []compose.Resource(nil))
 }
@@ -1353,7 +1346,7 @@ func TestEnsureImagesDown_AllDanglingImagesSparedStaysSilent(t *testing.T) {
 // (we don't yet know whether it would have been a no-op or a real removal),
 // must surface as a visible error, and — critically — must not prevent the
 // rest of `down` from running: the op reports its own failure and returns
-// it, but `ensureImagesDown` itself never aborts because of it, so sibling
+// it, but the removal itself never aborts because of it, so sibling
 // ops (networks, volumes, containers) still get scheduled and run.
 func TestEnsureImagesDown_DanglingListFailureStaysVisibleWithoutAbortingDown(t *testing.T) {
 	apiClient, svc, rec, project := newDanglingImagesFixture(t)
@@ -1362,14 +1355,9 @@ func TestEnsureImagesDown_DanglingListFailureStaysVisibleWithoutAbortingDown(t *
 		Filters: naming.ProjectFilter("prj").Add("dangling", "true"),
 	}).Return(client.ImageListResult{}, listErr)
 
-	// ensureImagesDown itself must not fail: the listing error is only
-	// surfaced when the returned op actually runs, same as every other
-	// down op, so it can't block ops collected/scheduled around it.
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	opErr := ops[1]()
+	// the listing error is reported with the end of the teardown, so it can't
+	// block the other resources removed around it.
+	opErr := runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true})
 	assert.Error(t, opErr, listErr.Error())
 
 	events := make([]string, len(rec.resources))
@@ -1401,11 +1389,7 @@ func TestEnsureImagesDown_PartialRemovalFailureStaysVisibleAlongsideRemoved(t *t
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:fails", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, errdefs.ErrPermissionDenied.WithMessage("permission denied"))
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	opErr := ops[1]()
+	opErr := runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true})
 	assert.ErrorContains(t, opErr, "sha256:fails")
 
 	assert.Equal(t, len(rec.resources), 2)
@@ -1432,11 +1416,7 @@ func TestEnsureImagesDown_TotalRemovalFailureReportsPlainError(t *testing.T) {
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:fails", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, errdefs.ErrPermissionDenied.WithMessage("permission denied"))
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	opErr := ops[1]()
+	opErr := runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true})
 	assert.ErrorContains(t, opErr, "sha256:fails")
 
 	assert.Equal(t, len(rec.resources), 2)
@@ -1468,11 +1448,7 @@ func TestEnsureImagesDown_TotalFailureAlsoMentionsStillInUse(t *testing.T) {
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:fails", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, errdefs.ErrPermissionDenied.WithMessage("permission denied"))
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	opErr := ops[1]()
+	opErr := runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true})
 	assert.ErrorContains(t, opErr, "sha256:fails")
 
 	assert.Equal(t, len(rec.resources), 2)
@@ -1502,11 +1478,7 @@ func TestEnsureImagesDown_AllEligibleStillInUseDoesNotClaimRemoved(t *testing.T)
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:in-use", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, errdefs.ErrConflict.WithMessage("image is being used by a container"))
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	assert.NilError(t, ops[1]())
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true}))
 
 	assert.Equal(t, len(rec.resources), 2)
 	assert.Equal(t, rec.resources[0].ID, "Dangling images")
@@ -1536,11 +1508,7 @@ func TestEnsureImagesDown_MixedRemovedAndStillInUseKeepsBothVisible(t *testing.T
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:in-use", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, errdefs.ErrConflict.WithMessage("image is being used by a container"))
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	assert.NilError(t, ops[1]())
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true}))
 
 	assert.Equal(t, len(rec.resources), 2)
 	assert.Equal(t, rec.resources[0].ID, "Dangling images")
@@ -1573,11 +1541,7 @@ func TestEnsureImagesDown_PartialFailureAlsoMentionsStillInUse(t *testing.T) {
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:fails", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, errdefs.ErrPermissionDenied.WithMessage("permission denied"))
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	opErr := ops[1]()
+	opErr := runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true})
 	assert.ErrorContains(t, opErr, "sha256:fails")
 
 	assert.Equal(t, len(rec.resources), 2)
@@ -1605,11 +1569,7 @@ func TestEnsureImagesDown_AllEligibleAlreadyGoneReportsNoResourceFound(t *testin
 	apiClient.EXPECT().ImageRemove(gomock.Any(), "sha256:already-gone", client.ImageRemoveOptions{}).
 		Return(client.ImageRemoveResult{}, errdefs.ErrNotFound.WithMessage("already removed"))
 
-	ops := svc.ensureImagesDown(t.Context(), project, compose.DownOptions{Images: "local", RemoveOrphans: true}, nil)
-	assert.Equal(t, len(ops), 2) // tagged-images op + dangling-images op
-
-	assert.NilError(t, ops[0]()) // tagged-images op: nothing to prune, trivially succeeds
-	assert.NilError(t, ops[1]())
+	assert.NilError(t, runImagesDown(t, svc, project, compose.DownOptions{Images: "local", RemoveOrphans: true}))
 
 	assert.Equal(t, len(rec.resources), 2)
 	assert.Equal(t, rec.resources[0].ID, "Dangling images")
@@ -1639,7 +1599,7 @@ func TestDownRemovesRetainedPreStartHookContainers(t *testing.T) {
 	}).Return(client.VolumeListResult{}, nil)
 	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
 		Filters: naming.ProjectFilter(strings.ToLower(testProject)),
-	}).Return(client.NetworkListResult{}, nil)
+	}).Return(client.NetworkListResult{}, nil).AnyTimes()
 	// no relay-link network for this project (no provider service involved)
 	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
 		Filters: naming.ProjectFilter(strings.ToLower(testProject)).Add("label", compose.RelayNetworkLabel),
@@ -1667,6 +1627,54 @@ func TestDownRemovesRetainedPreStartHookContainers(t *testing.T) {
 	assert.NilError(t, err)
 }
 
+// TestDownHookContainersListingFailureStillRemovesTheContainers guards that a
+// failure to list the retained hook containers does not stop down before the
+// containers of the project are removed: it is reported once they are gone.
+func TestDownHookContainersListingFailureStillRemovesTheContainers(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	api, cli := prepareMocks(mockCtrl)
+	expectNoJobsEngine(api)
+	tested, err := NewComposeService(cli)
+	assert.NilError(t, err)
+
+	listErr := errors.New("connection refused")
+	api.EXPECT().ContainerList(gomock.Any(), projectFilterListOpt(false)).Return(
+		client.ContainerListResult{Items: []container.Summary{testContainer("service1", "123", false)}}, nil)
+	api.EXPECT().ContainerList(gomock.Any(), hookFilterListOpt()).Return(client.ContainerListResult{}, listErr)
+	api.EXPECT().VolumeList(gomock.Any(), gomock.Any()).Return(client.VolumeListResult{}, nil).AnyTimes()
+	api.EXPECT().NetworkList(gomock.Any(), gomock.Any()).Return(client.NetworkListResult{}, nil).AnyTimes()
+	api.EXPECT().ContainerStop(gomock.Any(), "123", gomock.Any()).Return(client.ContainerStopResult{}, nil)
+	api.EXPECT().ContainerRemove(gomock.Any(), "123", client.ContainerRemoveOptions{Force: true}).Return(client.ContainerRemoveResult{}, nil)
+
+	err = tested.Down(t.Context(), strings.ToLower(testProject), compose.DownOptions{})
+	assert.ErrorContains(t, err, listErr.Error())
+}
+
+// The hook containers listed before a listing fails are still returned, to be
+// removed: a scoped down lists them service by service.
+func TestPreStartHookContainersKeepsWhatWasListedBeforeAFailure(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	api, cli := prepareMocks(mockCtrl)
+	tested, err := NewComposeService(cli)
+	assert.NilError(t, err)
+	svc := tested.(*composeService)
+
+	listErr := errors.New("connection refused")
+	api.EXPECT().ContainerList(gomock.Any(), hookFilterListOpt("a")).
+		Return(client.ContainerListResult{Items: []container.Summary{{ID: "hook-a"}}}, nil)
+	api.EXPECT().ContainerList(gomock.Any(), hookFilterListOpt("b")).
+		Return(client.ContainerListResult{}, listErr)
+
+	hooks, err := svc.preStartHookContainers(t.Context(), strings.ToLower(testProject), []string{"a", "b"})
+	assert.ErrorIs(t, err, listErr)
+	assert.Equal(t, len(hooks), 1)
+	assert.Equal(t, hooks[0].ID, "hook-a")
+}
+
 // TestDownHookContainerRemovalFailureIsNonFatal verifies that a failure to remove a
 // retained hook container is logged as a warning but does not abort compose down.
 func TestDownHookContainerRemovalFailureIsNonFatal(t *testing.T) {
@@ -1686,7 +1694,7 @@ func TestDownHookContainerRemovalFailureIsNonFatal(t *testing.T) {
 	}).Return(client.VolumeListResult{}, nil)
 	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
 		Filters: naming.ProjectFilter(strings.ToLower(testProject)),
-	}).Return(client.NetworkListResult{}, nil)
+	}).Return(client.NetworkListResult{}, nil).AnyTimes()
 	// no relay-link network for this project (no provider service involved)
 	api.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
 		Filters: naming.ProjectFilter(strings.ToLower(testProject)).Add("label", compose.RelayNetworkLabel),
@@ -1718,7 +1726,7 @@ func TestDownHookContainerRemovalFailureIsNonFatal(t *testing.T) {
 // their teardown, in the executor.
 func tearDown(t *testing.T, svc *composeService, project *types.Project, containers ...container.Summary) error {
 	t.Helper()
-	observed := downObservedState(project, containers)
+	observed := downObservedState(project, containers, nil)
 	plan, err := reconcile(t.Context(), project, observed, ReconcileOptions{Scope: ScopeDown}, noPrompt)
 	assert.NilError(t, err)
 	return svc.newPlanExecutor(project, observed).run(t.Context(), plan)
@@ -1845,6 +1853,59 @@ func runningOneOff(service, id string) container.Summary {
 	return c
 }
 
+// removeNetworks runs the plan of the removal of the given networks of a project
+// being torn down, once its containers are gone.
+func removeNetworks(t *testing.T, svc *composeService, networks ...observedNetwork) error {
+	t.Helper()
+	plan := &planning.Plan{}
+	for _, n := range networks {
+		plan.AddNode(planning.Operation{
+			Type:        planning.OpRemoveNetwork,
+			ResourceID:  "network:" + n.Name,
+			Name:        n.Name,
+			ID:          n.ID,
+			KeepInUse:   true,
+			Independent: true,
+		}, "")
+	}
+	project := &types.Project{Name: "prj"}
+	return svc.newPlanExecutor(project, emptyObservedState("prj")).run(t.Context(), plan)
+}
+
+// The failure of an independent removal is reported even when another node ends
+// the phase with a failure of its own: the row of the former says it, and so must
+// the error.
+func TestPhaseFailureIsReportedWithTheIndependentFailures(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	apiClient, cli := prepareMocks(mockCtrl)
+	svcIface, err := NewComposeService(cli, WithEventProcessor(&capturingEvents{}))
+	assert.NilError(t, err)
+	svc := svcIface.(*composeService)
+
+	independentFailed := make(chan struct{})
+	apiClient.EXPECT().NetworkInspect(gomock.Any(), "independent", gomock.Any()).DoAndReturn(
+		func(context.Context, string, client.NetworkInspectOptions) (client.NetworkInspectResult, error) {
+			defer close(independentFailed)
+			return client.NetworkInspectResult{}, errors.New("independent failure")
+		})
+	apiClient.EXPECT().NetworkInspect(gomock.Any(), "dependent", gomock.Any()).DoAndReturn(
+		func(context.Context, string, client.NetworkInspectOptions) (client.NetworkInspectResult, error) {
+			<-independentFailed
+			// let the independent node record its failure before this one ends the phase
+			time.Sleep(100 * time.Millisecond)
+			return client.NetworkInspectResult{}, errors.New("phase failure")
+		})
+
+	plan := &planning.Plan{}
+	plan.AddNode(planning.Operation{Type: planning.OpRemoveNetwork, ResourceID: "network:independent", Name: "independent", ID: "independent", KeepInUse: true, Independent: true}, "")
+	plan.AddNode(planning.Operation{Type: planning.OpRemoveNetwork, ResourceID: "network:dependent", Name: "dependent", ID: "dependent", KeepInUse: true}, "")
+	err = svc.newPlanExecutor(&types.Project{Name: "prj"}, emptyObservedState("prj")).run(t.Context(), plan)
+	assert.ErrorContains(t, err, "phase failure")
+	assert.ErrorContains(t, err, "independent failure")
+}
+
 // TestRemoveNetworkStillInUseNamesContainers: when a container outside the
 // project keeps a network in use, down skips the removal with a warning (and
 // still succeeds); the warning names the containers that keep it in use.
@@ -1858,11 +1919,6 @@ func TestRemoveNetworkStillInUseNamesContainers(t *testing.T) {
 	assert.NilError(t, err)
 	svc := svcIface.(*composeService)
 
-	apiClient.EXPECT().NetworkList(gomock.Any(), client.NetworkListOptions{
-		Filters: naming.ProjectFilter("prj").Add("label", networkFilter("default")),
-	}).Return(client.NetworkListResult{
-		Items: []network.Summary{{Network: network.Network{ID: "abc123", Name: "prj_default"}}},
-	}, nil)
 	apiClient.EXPECT().NetworkInspect(gomock.Any(), "abc123", gomock.Any()).Return(client.NetworkInspectResult{
 		Network: network.Inspect{
 			Network: network.Network{ID: "abc123", Name: "prj_default"},
@@ -1874,13 +1930,74 @@ func TestRemoveNetworkStillInUseNamesContainers(t *testing.T) {
 		},
 	}, nil)
 
-	assert.NilError(t, svc.removeNetwork(t.Context(), "default", "prj", "prj_default"))
+	assert.NilError(t, removeNetworks(t, svc, observedNetwork{ID: "abc123", Name: "prj_default"}))
 
 	last := rec.resources[len(rec.resources)-1]
 	assert.Equal(t, last.ID, "Network prj_default")
 	assert.Equal(t, last.Status, compose.Warning)
 	assert.Equal(t, last.Text, "Resource is still in use")
 	assert.Equal(t, last.Details, "by 0123456789ab, other-app-1, reverse-proxy")
+}
+
+// A network the engine no longer has, or one that gets used between its
+// inspection and its removal, is left as it is, with a warning, and does not
+// fail the teardown.
+func TestRemoveNetworkGoneOrTakenMeanwhile(t *testing.T) {
+	for name, tc := range map[string]struct {
+		inspect error
+		remove  error
+		text    string
+	}{
+		"gone before the inspection": {inspect: errdefs.ErrNotFound.WithMessage("no such network"), text: "No resource found to remove"},
+		"gone before the removal":    {remove: errdefs.ErrNotFound.WithMessage("no such network"), text: "No resource found to remove"},
+		"used meanwhile":             {remove: errdefs.ErrConflict.WithMessage("has active endpoints"), text: "Resource is still in use"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mockCtrl := gomock.NewController(t)
+			defer mockCtrl.Finish()
+			apiClient, cli := prepareMocks(mockCtrl)
+			rec := &capturingEvents{}
+			svcIface, err := NewComposeService(cli, WithEventProcessor(rec))
+			assert.NilError(t, err)
+
+			apiClient.EXPECT().NetworkInspect(gomock.Any(), "abc123", gomock.Any()).
+				Return(client.NetworkInspectResult{Network: network.Inspect{Network: network.Network{ID: "abc123"}}}, tc.inspect)
+			if tc.inspect == nil {
+				apiClient.EXPECT().NetworkRemove(gomock.Any(), "abc123", gomock.Any()).Return(client.NetworkRemoveResult{}, tc.remove)
+			}
+
+			assert.NilError(t, removeNetworks(t, svcIface.(*composeService), observedNetwork{ID: "abc123", Name: "prj_default"}))
+			last := rec.resources[len(rec.resources)-1]
+			assert.Equal(t, last.Status, compose.Warning)
+			assert.Equal(t, last.Text, tc.text)
+		})
+	}
+}
+
+// The removal of a network that fails does not stop the removal of the others,
+// and its error is returned once they are done.
+func TestRemoveNetworksFailureDoesNotStopTheOthers(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+	apiClient, cli := prepareMocks(mockCtrl)
+	rec := &capturingEvents{}
+	svcIface, err := NewComposeService(cli, WithEventProcessor(rec))
+	assert.NilError(t, err)
+
+	apiClient.EXPECT().NetworkInspect(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(client.NetworkInspectResult{}, nil).Times(2)
+	apiClient.EXPECT().NetworkRemove(gomock.Any(), "broken-id", gomock.Any()).
+		Return(client.NetworkRemoveResult{}, errors.New("daemon busy"))
+	apiClient.EXPECT().NetworkRemove(gomock.Any(), "fine-id", gomock.Any()).
+		Return(client.NetworkRemoveResult{}, nil)
+
+	err = removeNetworks(t, svcIface.(*composeService),
+		observedNetwork{ID: "broken-id", Name: "prj_broken"}, observedNetwork{ID: "fine-id", Name: "prj_fine"})
+	assert.ErrorContains(t, err, "failed to remove network prj_broken")
+	assert.ErrorContains(t, err, "daemon busy")
+	assert.Assert(t, slices.ContainsFunc(rec.resources, func(r compose.Resource) bool {
+		return r.ID == "Network prj_fine" && r.Status == compose.Done
+	}), "%v", rec.resources)
 }
 
 // Not finding the container is only accepted from the operations that ask for
@@ -1927,6 +2044,92 @@ func TestExecStopAndRemoveContainerGone(t *testing.T) {
 			} else {
 				assert.NilError(t, err)
 			}
+		})
+	}
+}
+
+// runImagesDown removes the images `down` is asked to, the way it does: they are
+// listed, then removed through the plan once there is no container left.
+func runImagesDown(t *testing.T, svc *composeService, project *types.Project, options compose.DownOptions) error {
+	t.Helper()
+	state := &observedState{ProjectName: project.Name}
+	errs := svc.observeImages(t.Context(), project, options, state)
+	plan, err := reconcile(t.Context(), &types.Project{Name: project.Name}, state, ReconcileOptions{Scope: ScopeDown}, noPrompt)
+	assert.NilError(t, err)
+	return errors.Join(append([]error{svc.newPlanExecutor(project, state).run(t.Context(), plan)}, errs...)...)
+}
+
+// runVolumesDown removes the named volumes `down --volumes` is asked to, the way
+// it does: they are inspected, then removed through the plan once there is no
+// container left.
+func runVolumesDown(t *testing.T, svc *composeService, project *types.Project, scoped bool, tornDown []string) error {
+	t.Helper()
+	state := &observedState{ProjectName: project.Name, Volumes: map[string][]observedVolume{}}
+	errs := svc.observeVolumes(t.Context(), project, scoped, tornDown, state)
+	plan, err := reconcile(t.Context(), &types.Project{Name: project.Name}, state, ReconcileOptions{Scope: ScopeDown}, noPrompt)
+	assert.NilError(t, err)
+	return errors.Join(append([]error{svc.newPlanExecutor(project, state).run(t.Context(), plan)}, errs...)...)
+}
+
+// A failed listing of the images or volumes to remove is the failure of `down`
+// (as it was when it listed them inline), and does not stop what could be done.
+func TestDownReturnsTheListingFailureOfImagesAndVolumes(t *testing.T) {
+	listErr := errors.New("connection refused")
+	tests := []struct {
+		name    string
+		options compose.DownOptions
+		expect  func(api *mocks.MockAPIClient)
+	}{
+		{
+			name:    "tagged images",
+			options: compose.DownOptions{Images: "local"},
+			expect: func(api *mocks.MockAPIClient) {
+				api.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
+					Filters: naming.ProjectFilter("prj").Add("dangling", "false"),
+				}).Return(client.ImageListResult{}, listErr)
+				api.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
+					Filters: naming.ProjectFilter("prj").Add("dangling", "true"),
+				}).Return(client.ImageListResult{}, nil)
+			},
+		},
+		{
+			name:    "dangling images",
+			options: compose.DownOptions{Images: "local"},
+			expect: func(api *mocks.MockAPIClient) {
+				api.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
+					Filters: naming.ProjectFilter("prj").Add("dangling", "false"),
+				}).Return(client.ImageListResult{}, nil)
+				api.EXPECT().ImageList(gomock.Any(), client.ImageListOptions{
+					Filters: naming.ProjectFilter("prj").Add("dangling", "true"),
+				}).Return(client.ImageListResult{}, listErr)
+			},
+		},
+		{
+			name:    "volumes",
+			options: compose.DownOptions{Volumes: true},
+			expect: func(api *mocks.MockAPIClient) {
+				api.EXPECT().VolumeInspect(gomock.Any(), "data", gomock.Any()).Return(client.VolumeInspectResult{}, listErr)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockCtrl := gomock.NewController(t)
+			defer mockCtrl.Finish()
+
+			api, cli := prepareMocks(mockCtrl)
+			expectNoJobsEngine(api)
+			tested, err := NewComposeService(cli)
+			assert.NilError(t, err)
+
+			api.EXPECT().ContainerList(gomock.Any(), gomock.Any()).Return(client.ContainerListResult{}, nil).AnyTimes()
+			api.EXPECT().NetworkList(gomock.Any(), gomock.Any()).Return(client.NetworkListResult{}, nil).AnyTimes()
+			tt.expect(api)
+
+			options := tt.options
+			options.Project = &types.Project{Name: "prj", Volumes: types.Volumes{"data": {Name: "data"}}}
+			err = tested.Down(t.Context(), "prj", options)
+			assert.ErrorContains(t, err, listErr.Error())
 		})
 	}
 }

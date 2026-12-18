@@ -17,17 +17,22 @@
 package compose
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
+	"github.com/moby/moby/client/pkg/stringid"
 	"github.com/sirupsen/logrus"
 
+	jobsv0 "github.com/docker/compose/v5/internal/jobsapi"
 	"github.com/docker/compose/v5/internal/planning"
 	"github.com/docker/compose/v5/internal/progress"
 	"github.com/docker/compose/v5/pkg/api"
@@ -51,6 +56,100 @@ func (exec *planExecutor) execRemoveNetwork(ctx context.Context, op planning.Ope
 		return nil
 	}
 	return err
+}
+
+// execRemoveNetworkKeepInUse removes a network of a project that is torn down. A
+// network that has gone since it was listed, or that containers still use —
+// typically containers outside the project, which `down` leaves running — stays
+// as it is: the row ends on a warning, which says what holds it, and not on a
+// failure.
+func (exec *planExecutor) execRemoveNetworkKeepInUse(ctx context.Context, node *planning.PlanNode) error {
+	op := node.Operation
+	id := cmp.Or(op.ID, op.Name)
+	row := progressName(op)
+	kept := func(text string, details ...string) {
+		outcome := progress.New(row, api.Warning, text, details...)
+		exec.pctx.set(node.ID, operationResult{Outcome: &outcome})
+	}
+
+	inspected, err := exec.compose.apiClient().NetworkInspect(ctx, id, client.NetworkInspectOptions{})
+	if errdefs.IsNotFound(err) {
+		kept("No resource found to remove")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if attached := inspected.Network.Containers; len(attached) > 0 {
+		kept("Resource is still in use", "by "+attachedContainerNames(attached))
+		return nil
+	}
+
+	_, err = exec.compose.apiClient().NetworkRemove(ctx, id, client.NetworkRemoveOptions{})
+	switch {
+	case errdefs.IsNotFound(err):
+		kept("No resource found to remove")
+	case errdefs.IsConflict(err):
+		kept("Resource is still in use")
+	case err != nil:
+		return fmt.Errorf("failed to remove network %s: %w", op.Name, err)
+	}
+	return nil
+}
+
+// execRemoveJob removes a job from the engine's jobs registry. Run history is
+// kept by default.
+func (exec *planExecutor) execRemoveJob(ctx context.Context, node *planning.PlanNode) error {
+	if exec.compose.dryRun {
+		return nil // see registerScheduledJobs
+	}
+	jc, err := exec.compose.jobsClient()
+	if err != nil {
+		return err
+	}
+	err = jobsv0.MapError(jc.Remove(ctx, &jobsv0.RemoveRequest{JobRef: node.Operation.ID}))
+	return exec.keepRemovalOutcome(node, err)
+}
+
+// execRemoveImage removes an image of the project, by reference.
+func (exec *planExecutor) execRemoveImage(ctx context.Context, node *planning.PlanNode) error {
+	_, err := exec.compose.apiClient().ImageRemove(ctx, node.Operation.Name, client.ImageRemoveOptions{})
+	return exec.keepRemovalOutcome(node, err)
+}
+
+// keepRemovalOutcome ends the row of a removal that found its resource in use,
+// or gone, on a warning and not on a failure, as a teardown always did: it is the
+// outcome of the removal and the resource is left as it is. Any other error is
+// the failure of the node.
+func (exec *planExecutor) keepRemovalOutcome(node *planning.PlanNode, err error) error {
+	stillInUse, alreadyGone := classifyRemovalError(err)
+	row := progressName(node.Operation)
+	switch {
+	case stillInUse:
+		outcome := progress.New(row, api.Warning, "Resource is still in use")
+		exec.pctx.set(node.ID, operationResult{Outcome: &outcome})
+	case alreadyGone:
+		outcome := progress.New(row, api.Done, "Warning: No resource found to remove")
+		exec.pctx.set(node.ID, operationResult{Outcome: &outcome})
+	default:
+		return err
+	}
+	return nil
+}
+
+// attachedContainerNames lists the containers keeping a network in use, so the
+// "still in use" warning tells the user what to stop or disconnect.
+func attachedContainerNames(endpoints map[string]network.EndpointResource) string {
+	names := make([]string, 0, len(endpoints))
+	for id, ep := range endpoints {
+		name := ep.Name
+		if name == "" {
+			name = stringid.TruncateID(id)
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return strings.Join(names, ", ")
 }
 
 func (exec *planExecutor) execDisconnectNetwork(ctx context.Context, op planning.Operation) error {
@@ -91,6 +190,26 @@ func (exec *planExecutor) execCreateVolume(ctx context.Context, op planning.Oper
 func (exec *planExecutor) execRemoveVolume(ctx context.Context, op planning.Operation) error {
 	_, err := exec.compose.apiClient().VolumeRemove(ctx, op.Name, client.VolumeRemoveOptions{Force: true})
 	return err
+}
+
+// execRemoveVolumeOfProject removes a named volume of a project that is torn
+// down. A volume declared with an explicit name can belong to another project
+// sharing that name, or have been created outside Compose: up only reuses such a
+// volume (see ownedConfigHash), so down must not remove it either, and the row
+// says why. A volume still in use, or gone, is left as it is.
+func (exec *planExecutor) execRemoveVolumeOfProject(ctx context.Context, node *planning.PlanNode) error {
+	op := node.Operation
+	if op.Owner != exec.project.Name {
+		reason := fmt.Sprintf("Volume belongs to project %q", op.Owner)
+		if op.Owner == "" {
+			reason = "Volume was not created by Docker Compose"
+		}
+		outcome := progress.New(progressName(op), api.Warning, "Skipped", reason)
+		exec.pctx.set(node.ID, operationResult{Outcome: &outcome})
+		return nil
+	}
+	_, err := exec.compose.apiClient().VolumeRemove(ctx, op.Name, client.VolumeRemoveOptions{Force: true})
+	return exec.keepRemovalOutcome(node, err)
 }
 
 // --- Container operations ---

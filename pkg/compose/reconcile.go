@@ -61,7 +61,8 @@ func toReconcileOptions(options api.CreateOptions) ReconcileOptions {
 // the targeted services, and nothing else; ScopeRestart plans restarting the
 // observed containers of every service of the project it is given; ScopeDown
 // plans removing the observed containers of the targeted services and their
-// dependents, and the orphans.
+// dependents, and the orphans, then the networks, jobs, images and volumes of the
+// project that were observed for it.
 type ReconcileScope int
 
 // plansCreatePhase reports whether the scope covers the create phase
@@ -109,7 +110,8 @@ type reconciler struct {
 	// while building the plan. Today its only consumer is reconcileVolumes,
 	// which asks for confirmation before scheduling the recreation of a volume
 	// whose configuration has diverged (an operation that loses the volume's
-	// data). Network recreation is not gated: it is not destructive.
+	// data), unless the volume is declared x-disposable (and --no-recreate is not
+	// set). Network recreation is not gated: it is not destructive.
 	prompt Prompt
 	plan   *planning.Plan
 
@@ -485,13 +487,24 @@ func (r *reconciler) planRecreateNetworks(keys []string) {
 
 // reconcileVolumes plans the volume lifecycle: creation of missing volumes and,
 // for volumes whose configuration has diverged from the live resource,
-// recreation — gated on user confirmation because it destroys the volume's data.
+// recreation — gated on user confirmation because it destroys the volume's data
+// (unless the volume is x-disposable, see below).
 //
 // Divergence is detected by comparing confighash.VolumeHash(desired) with the config-hash
 // persisted on the live volume (observed.ConfigHash). A volume with no recorded
 // hash (e.g. created by an older Compose) is left untouched: without a
 // recorded hash there is no reliable way to tell configuration drift apart
 // from deliberate manual setup, and volumes carry data.
+//
+// A volume tagged with the experimental x-disposable extension skips the
+// confirmation prompt: the author asserts recreating it never loses data
+// that matters, so the divergence is treated as confirmed. Every guard above
+// the prompt still applies (no recorded hash, rename, volume held outside the
+// selection), and --no-recreate keeps the prompt. The value must be a boolean:
+// a quoted string, or an interpolated ${VAR} (always a string), is malformed and
+// keeps the prompt. The key is read as an extension: if compose-go ever turns it
+// into a real attribute, it is no longer found here and the prompt is kept, which
+// is the safe side.
 func (r *reconciler) reconcileVolumes(ctx context.Context) error {
 	var diverged []string
 	for _, key := range slices.Sorted(maps.Keys(r.project.Volumes)) {
@@ -534,12 +547,27 @@ func (r *reconciler) reconcileVolumes(ctx context.Context) error {
 				"Run the command on the whole project to apply the change", desired.Name, strings.Join(held, ", "))
 			continue
 		}
-		confirmed, err := r.prompt(
-			ctx,
-			fmt.Sprintf("Volume %q exists but doesn't match configuration in compose file. Recreate (data will be lost)?", desired.Name),
-			false)
-		if err != nil {
-			return err
+		var disposable bool
+		if _, decodeErr := desired.Extensions.Get("x-disposable", &disposable); decodeErr != nil {
+			logrus.Warnf("volume %q: x-disposable must be a boolean, keeping the prompt", desired.Name)
+			disposable = false
+		}
+		// --no-recreate keeps what exists as-is, even when its configuration diverged:
+		// the volume is not recreated behind that flag's back, the prompt stays. It
+		// is the only case setting both strategies to never: compose watch's initial
+		// up only does it for the dependencies, and still recreates a diverged volume.
+		disposable = disposable && (r.options.Recreate != api.RecreateNever || r.options.RecreateDependencies != api.RecreateNever)
+		confirmed := disposable
+		if disposable {
+			logrus.Infof("volume %q: recreating without confirmation (x-disposable)", desired.Name)
+		} else {
+			confirmed, err = r.prompt(
+				ctx,
+				fmt.Sprintf("Volume %q exists but doesn't match configuration in compose file. Recreate (data will be lost)?", desired.Name),
+				false)
+			if err != nil {
+				return err
+			}
 		}
 		if confirmed {
 			diverged = append(diverged, key)
@@ -1811,7 +1839,8 @@ func (r *reconciler) planStopPhase() error {
 // planDownPhase plans the teardown of `compose down` for its containers: those
 // of the targeted services and of the services depending on them are stopped
 // and removed, in reverse dependency order, then the orphans when they are asked
-// for. Networks, volumes, images and jobs are not part of the plan.
+// for, then the pre_start hook containers a failed hook left behind, then the
+// networks, then the jobs, the images and the volumes.
 func (r *reconciler) planDownPhase() error {
 	targets := r.options.Services
 	if len(targets) > 0 {
@@ -1827,6 +1856,11 @@ func (r *reconciler) planDownPhase() error {
 	if r.options.RemoveOrphans {
 		r.planDownOrphans()
 	}
+	r.planDownHookContainers()
+	r.planDownNetworks()
+	r.planDownJobs()
+	r.planDownImages()
+	r.planDownVolumes()
 	return nil
 }
 
@@ -1950,6 +1984,149 @@ func (r *reconciler) planDownOrphans() {
 			IgnoreGone: true,
 		}, stop)
 	}
+}
+
+// containersGone returns the nodes after which every container the teardown
+// removes is gone: the removals, and the end of the services that have none
+// to make (a provider service, whose plugin is part of the teardown).
+func (r *reconciler) containersGone() []*planning.PlanNode {
+	gone := slices.Clone(r.teardownEnds)
+	for _, removal := range r.removedContainers {
+		if !slices.Contains(gone, removal) {
+			gone = append(gone, removal)
+		}
+	}
+	slices.SortFunc(gone, func(a, b *planning.PlanNode) int { return cmp.Compare(a.ID, b.ID) })
+	return gone
+}
+
+// planDownHookContainers plans the removal of the pre_start hook containers a
+// failed hook run left behind, once every other container is gone: the runner
+// shares the volumes and the networks of its service. They are not replicas
+// nor orphans, and carry no config hash, hence their own observed set. A
+// removal that fails only warns, the same as the purge of a stale runner by a
+// plan that creates them: a runner that stays does not stop the teardown.
+func (r *reconciler) planDownHookContainers() {
+	gone := r.containersGone()
+	for _, service := range slices.Sorted(maps.Keys(r.observed.HookContainers)) {
+		for i := range r.observed.HookContainers[service] {
+			hook := &r.observed.HookContainers[service][i]
+			r.removedContainers[hook.ID] = r.plan.AddNode(planning.Operation{
+				Type:          planning.OpRemoveContainer,
+				ResourceID:    "hook:" + hook.Name,
+				Cause:         "retained pre_start hook container",
+				Container:     &hook.Summary,
+				RemoveVolumes: true,
+				BestEffort:    true,
+			}, "", gone...)
+		}
+	}
+}
+
+// planDownNetworks plans the removal of the networks of the project, once every
+// container is gone: the ones it declares and the engine holds under that name,
+// then the relay link networks of its provider services. A network that stays
+// in use, by containers the project does not own, is left in place and only
+// said so; a network that fails to be removed does not stop the others, nor the
+// other resources of the project.
+func (r *reconciler) planDownNetworks() {
+	gone := r.containersGone()
+	for _, key := range slices.Sorted(maps.Keys(r.project.Networks)) {
+		declared := r.project.Networks[key]
+		if declared.External {
+			continue
+		}
+		for _, observed := range r.observed.Networks[key] {
+			if observed.Name != declared.Name {
+				continue
+			}
+			r.planRemoveNetwork("network:"+key, observed, gone)
+		}
+	}
+	for _, link := range r.observed.LinkNetworks {
+		r.planRemoveNetwork("network:"+link.Name, link, gone)
+	}
+}
+
+// planDownJobs plans the removal of the jobs the engine holds for the project,
+// once every container is gone. A job that is gone already is tolerated, and
+// one failing does not stop the others. Run history is kept.
+func (r *reconciler) planDownJobs() {
+	gone := r.containersGone()
+	for _, job := range r.observed.Jobs {
+		r.plan.AddNode(planning.Operation{
+			Type:        planning.OpRemoveJob,
+			ResourceID:  "job:" + job.Name,
+			Cause:       "down requested",
+			Name:        job.Name,
+			ID:          job.Ref,
+			KeepInUse:   true,
+			Independent: true,
+		}, "", gone...)
+	}
+}
+
+// planDownImages plans the removal of the images of the project that `down` was
+// asked to remove, once every container is gone: the tagged ones one by one, the
+// dangling ones as a whole, as they have no name to tell them apart by. One that
+// is in use, or gone, is left as it is and said so, and a failure does not stop
+// the others.
+func (r *reconciler) planDownImages() {
+	gone := r.containersGone()
+	for _, ref := range r.observed.TaggedImages {
+		r.plan.AddNode(planning.Operation{
+			Type:        planning.OpRemoveImage,
+			ResourceID:  "image:" + ref,
+			Cause:       "down requested",
+			Name:        ref,
+			KeepInUse:   true,
+			Independent: true,
+		}, "", gone...)
+	}
+	if len(r.observed.DanglingImages) > 0 {
+		r.plan.AddNode(planning.Operation{
+			Type:        planning.OpRemoveDanglingImages,
+			ResourceID:  "images:dangling",
+			Cause:       "down requested",
+			Name:        "Dangling images",
+			Images:      r.observed.DanglingImages,
+			Independent: true,
+		}, "", gone...)
+	}
+}
+
+// planDownVolumes plans the removal of the named volumes of the project that
+// `down --volumes` was asked to remove, once every container is gone. Which
+// ones, and whom they belong to, is what the volumes observed say. One that is
+// in use is left as it is and said so, and so is one the project does not own,
+// by its label: a failure does not stop the others.
+func (r *reconciler) planDownVolumes() {
+	gone := r.containersGone()
+	for _, key := range slices.Sorted(maps.Keys(r.observed.Volumes)) {
+		for _, observed := range r.observed.Volumes[key] {
+			r.plan.AddNode(planning.Operation{
+				Type:        planning.OpRemoveVolume,
+				ResourceID:  "volume:" + key,
+				Cause:       "down requested",
+				Name:        observed.Name,
+				Owner:       observed.ProjectName,
+				KeepInUse:   true,
+				Independent: true,
+			}, "", gone...)
+		}
+	}
+}
+
+func (r *reconciler) planRemoveNetwork(resourceID string, observed observedNetwork, after []*planning.PlanNode) {
+	r.plan.AddNode(planning.Operation{
+		Type:        planning.OpRemoveNetwork,
+		ResourceID:  resourceID,
+		Cause:       "down requested",
+		Name:        observed.Name,
+		ID:          observed.ID,
+		KeepInUse:   true,
+		Independent: true,
+	}, "", after...)
 }
 
 // planRestartPhase plans `compose restart`: the containers of every service of

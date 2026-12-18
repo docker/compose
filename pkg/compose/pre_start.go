@@ -314,7 +314,7 @@ func (s *composeService) createPreStartContainer(
 		// hook runners have no spec-drift concept and must stay invisible to
 		// ps/start's default listing and to down's normal teardown path, both
 		// of which filter on ConfigHashLabel's mere presence (see
-		// removePreStartHookContainers)
+		// preStartHookContainers)
 		NoConfigHash: true,
 		// AutoRemove is intentionally false: a failed hook container is
 		// retained so the operator can inspect its logs. execPreStartHook

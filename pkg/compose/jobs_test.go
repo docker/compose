@@ -1076,7 +1076,7 @@ func TestDownJobsWithoutJobsEngine(t *testing.T) {
 	t.Run("an API that predates jobs leaves nothing to remove, silently", func(t *testing.T) {
 		out := captureWarnings(t)
 		tested := newJobsTestService(t, noJobsEngine, &fakeJobsClient{})
-		assert.Equal(t, len(tested.ensureJobsDown(t.Context(), project)), 0)
+		assert.NilError(t, tested.removeJobs(t.Context(), project, project.Jobs))
 		assert.Equal(t, out.String(), "")
 	})
 
@@ -1084,7 +1084,7 @@ func TestDownJobsWithoutJobsEngine(t *testing.T) {
 		for _, listErr := range []error{jobsExtensionOffErr, jobsNoHTTP2Err} {
 			out := captureWarnings(t)
 			tested := newJobsTestService(t, apiVersionJobs, &fakeJobsClient{listErr: listErr})
-			assert.Equal(t, len(tested.ensureJobsDown(t.Context(), project)), 0)
+			assert.NilError(t, tested.removeJobs(t.Context(), project, project.Jobs))
 			assert.Equal(t, out.String(), "")
 		}
 	})
@@ -1092,7 +1092,7 @@ func TestDownJobsWithoutJobsEngine(t *testing.T) {
 	t.Run("an extension enabled but not ready leaves nothing to remove, with a warning", func(t *testing.T) {
 		out := captureWarnings(t)
 		tested := newJobsTestService(t, apiVersionJobs, &fakeJobsClient{listErr: jobsExtensionNotReadyErr})
-		assert.Equal(t, len(tested.ensureJobsDown(t.Context(), project)), 0, "down must carry on cleaning the rest of the project")
+		assert.NilError(t, tested.removeJobs(t.Context(), project, project.Jobs), "down must carry on cleaning the rest of the project")
 		assert.Assert(t, strings.Contains(out.String(), "level=warning"), out.String())
 		assert.Assert(t, strings.Contains(out.String(), jobsExtensionNotReady), out.String())
 	})
@@ -1102,11 +1102,8 @@ func TestDownJobsWithoutJobsEngine(t *testing.T) {
 	t.Run("with the extension the jobs are removed from the engine", func(t *testing.T) {
 		fake := &fakeJobsClient{}
 		tested := newJobsTestService(t, apiVersionJobs, fake)
-		ops := tested.ensureJobsDown(t.Context(), project)
-		assert.Equal(t, len(ops), 3)
-		for _, op := range ops {
-			assert.NilError(t, op())
-		}
+		assert.NilError(t, tested.removeJobs(t.Context(), project, project.Jobs))
+		assert.Equal(t, len(fake.removeCalls), 3)
 		var refs []string
 		for _, call := range fake.removeCalls {
 			refs = append(refs, call.JobRef)
@@ -1120,19 +1117,32 @@ func TestDownJobsWithoutJobsEngine(t *testing.T) {
 	t.Run("a job known by its name only is removed", func(t *testing.T) {
 		fake := &fakeJobsClient{}
 		tested := newJobsTestService(t, apiVersionJobs, fake)
-		ops := tested.ensureJobsDown(t.Context(), &types.Project{Name: "prj", Jobs: types.Jobs{"old": {Name: "old"}}})
-		assert.Equal(t, len(ops), 1)
-		assert.NilError(t, ops[0]())
+		old := &types.Project{Name: "prj", Jobs: types.Jobs{"old": {Name: "old"}}}
+		assert.NilError(t, tested.removeJobs(t.Context(), old, old.Jobs))
+		assert.Equal(t, len(fake.removeCalls), 1)
 		assert.Equal(t, fake.removeCalls[0].JobRef, "prj.old")
+	})
+
+	t.Run("a job that is gone is tolerated, and a failing one does not stop the others", func(t *testing.T) {
+		fake := &fakeJobsClient{removeErr: status.Error(codes.NotFound, "no such job")}
+		tested := newJobsTestService(t, apiVersionJobs, fake)
+		events := newRecordingEvents()
+		tested.events = events
+		assert.NilError(t, tested.removeJobs(t.Context(), project, project.Jobs))
+		assert.DeepEqual(t, events.byID["Job migrate"], []string{"Removing", "Warning: No resource found to remove"})
+
+		fake = &fakeJobsClient{removeErr: errors.New("engine unreachable")}
+		tested = newJobsTestService(t, apiVersionJobs, fake)
+		err := tested.removeJobs(t.Context(), project, project.Jobs)
+		assert.ErrorContains(t, err, "engine unreachable")
+		assert.Equal(t, len(fake.removeCalls), 3, "every job is tried")
 	})
 
 	t.Run("a dry run removes nothing from the real engine", func(t *testing.T) {
 		fake := &fakeJobsClient{}
 		tested := newJobsTestService(t, apiVersionJobs, fake)
 		tested.dryRun = true
-		for _, op := range tested.ensureJobsDown(t.Context(), project) {
-			assert.NilError(t, op())
-		}
+		assert.NilError(t, tested.removeJobs(t.Context(), project, project.Jobs))
 		assert.Equal(t, len(fake.removeCalls), 0)
 	})
 }

@@ -175,6 +175,12 @@ func (gs *groupState) triggersWorking(t planning.OperationType) bool {
 
 func (gt *groupTracker) onNodeDone(node *planning.PlanNode, events api.EventProcessor) {
 	if node.Group == "" {
+		if gt.exec != nil {
+			if outcome := gt.exec.pctx.get(node.ID).Outcome; outcome != nil {
+				events.On(*outcome)
+				return
+			}
+		}
 		emitDoneEvent(node, events)
 		return
 	}
@@ -419,6 +425,12 @@ func progressName(op planning.Operation) string {
 		return "Network " + op.Name
 	case planning.OpCreateVolume, planning.OpRemoveVolume:
 		return "Volume " + op.Name
+	case planning.OpRemoveJob:
+		return "Job " + op.Name
+	case planning.OpRemoveImage:
+		return "Image " + op.Name
+	case planning.OpRemoveDanglingImages:
+		return op.Name
 	}
 	if op.Container != nil {
 		return getContainerProgressName(*op.Container)
@@ -443,7 +455,7 @@ func emitStartEvent(node *planning.PlanNode, events api.EventProcessor) {
 		if !followsPreStop(node) {
 			events.On(progress.Stopping(name))
 		}
-	case planning.OpRemoveContainer, planning.OpRemoveNetwork, planning.OpRemoveVolume:
+	case planning.OpRemoveContainer, planning.OpRemoveNetwork, planning.OpRemoveVolume, planning.OpRemoveJob, planning.OpRemoveImage:
 		events.On(progress.Removing(name))
 	}
 }
@@ -467,7 +479,7 @@ func emitDoneEvent(node *planning.PlanNode, events api.EventProcessor) {
 		events.On(progress.New(name, api.Done, api.StatusStarted))
 	case planning.OpStopContainer:
 		events.On(progress.Stopped(name))
-	case planning.OpRemoveContainer, planning.OpRemoveNetwork, planning.OpRemoveVolume:
+	case planning.OpRemoveContainer, planning.OpRemoveNetwork, planning.OpRemoveVolume, planning.OpRemoveJob, planning.OpRemoveImage:
 		events.On(progress.Removed(name))
 	}
 }
@@ -481,6 +493,11 @@ func emitErrorEvent(node *planning.PlanNode, events api.EventProcessor, err erro
 		// waitDependency/checkDependency*), exactly like waitDependencies
 		// does today. A second, generic event on "wait:..." here would be a
 		// confusing duplicate with no matching resource.
+		return
+	}
+	if op.Type == planning.OpRemoveDanglingImages {
+		// removeDanglingImages already reported this failure on its row, with
+		// what was removed alongside it
 		return
 	}
 	if op.Type == planning.OpStopProvider || op.Type == planning.OpDownProvider {

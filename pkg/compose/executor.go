@@ -64,6 +64,16 @@ type planExecutor struct {
 	// removed: nothing is left to run their hooks in.
 	gone sync.Map
 
+	// independentErrs holds the failures of the independent operations
+	// (planning.Operation.Independent) of the plan being run: they cancel nothing,
+	// and are returned with the end of the phase they happened in.
+	independentMu   sync.Mutex
+	independentErrs []error
+
+	// limiter is the --parallel budget of the plan being run, for the operations
+	// that fan out by themselves (OpRemoveDanglingImages).
+	limiter *semaphore.Weighted
+
 	// waitTimeout, when non-zero, bounds OpWaitCondition nodes only (see
 	// executeNode) -- not the rest of the plan, and with its OWN fresh
 	// window per wait node rather than a single shared deadline counted
@@ -87,6 +97,11 @@ type reconciliationContext struct {
 type operationResult struct {
 	ContainerID   string
 	ContainerName string
+	// Outcome is the event that ends the row of an ungrouped node, in place of
+	// the usual one, when the operation did not do what its type says and that
+	// is not a failure: the removal of a network that is still in use leaves it
+	// in place, with a warning.
+	Outcome *api.Resource
 }
 
 func (pc *reconciliationContext) set(nodeID int, r operationResult) {
@@ -252,6 +267,7 @@ func (exec *planExecutor) begin(plan *planning.Plan) (*planRun, error) {
 		events:           events,
 		limiter:          concurrency.NewLimiter(exec.compose.maxConcurrency),
 	}
+	exec.limiter = rs.limiter
 
 	var createNodes, startNodes []*planning.PlanNode
 	for _, node := range plan.Nodes {
@@ -330,9 +346,36 @@ func (exec *planExecutor) runPhase(nodes []*planning.PlanNode, rs *runState, pha
 		})
 	}
 	err := eg.Wait()
+	// the failures of the independent operations are reported along with the one
+	// that ended the phase: the rows already say them, so must the error
+	independent := exec.takeIndependentErrs()
 	if phase.err != nil {
-		return phase.err
+		err = phase.err
 	}
+	if err != nil && independent != nil {
+		return errors.Join(err, independent)
+	}
+	if err != nil {
+		return err
+	}
+	return independent
+}
+
+// recordIndependentErr keeps the failure of an independent operation for the
+// end of its phase.
+func (exec *planExecutor) recordIndependentErr(err error) {
+	exec.independentMu.Lock()
+	defer exec.independentMu.Unlock()
+	exec.independentErrs = append(exec.independentErrs, err)
+}
+
+// takeIndependentErrs returns the failures of the independent operations, all of
+// them, and forgets them.
+func (exec *planExecutor) takeIndependentErrs() error {
+	exec.independentMu.Lock()
+	defer exec.independentMu.Unlock()
+	err := errors.Join(exec.independentErrs...)
+	exec.independentErrs = nil
 	return err
 }
 
@@ -396,7 +439,9 @@ func (p *phaseCancel) fail(node *planning.PlanNode, events api.EventProcessor, g
 // waitDependencies runs outside any plan stay outside the cap for the same
 // reason.
 func acquireNodeSlot(ctx context.Context, limiter *semaphore.Weighted, node *planning.PlanNode) (func(), error) {
-	if node.Operation.Type == planning.OpWaitCondition {
+	if node.Operation.Type == planning.OpWaitCondition || node.Operation.Type == planning.OpRemoveDanglingImages {
+		// the second one spends the slots of its own removals, and holding one
+		// for them to wait for would starve it
 		return func() {}, nil
 	}
 	if err := concurrency.Acquire(ctx, limiter); err != nil {
@@ -515,6 +560,13 @@ func (exec *planExecutor) runNode(node *planning.PlanNode, rs *runState, phase *
 	}
 
 	rs.recordFailure(node.ID, err)
+	if node.Operation.Independent && nodeCtx.Err() == nil {
+		// its own failure, and nobody else's: the row says it, the siblings go
+		// on, and the phase returns it when they are done
+		rs.groups.onNodeError(node, rs.events, err)
+		exec.recordIndependentErr(err)
+		return nil
+	}
 	switch {
 	case nodeCtx.Err() == nil:
 		// This node's own failure, not an inherited cancellation: a node
@@ -604,7 +656,16 @@ func (exec *planExecutor) executeNode(ctx context.Context, node *planning.PlanNo
 	case planning.OpCreateNetwork:
 		return exec.execCreateNetwork(ctx, op)
 	case planning.OpRemoveNetwork:
+		if op.KeepInUse {
+			return exec.execRemoveNetworkKeepInUse(ctx, node)
+		}
 		return exec.execRemoveNetwork(ctx, op)
+	case planning.OpRemoveJob:
+		return exec.execRemoveJob(ctx, node)
+	case planning.OpRemoveImage:
+		return exec.execRemoveImage(ctx, node)
+	case planning.OpRemoveDanglingImages:
+		return exec.compose.removeProjectDanglingImages(ctx, op.Name, op.Images, exec.limiter)
 	case planning.OpDisconnectNetwork:
 		return exec.execDisconnectNetwork(ctx, op)
 	case planning.OpConnectNetwork:
@@ -612,6 +673,9 @@ func (exec *planExecutor) executeNode(ctx context.Context, node *planning.PlanNo
 	case planning.OpCreateVolume:
 		return exec.execCreateVolume(ctx, op)
 	case planning.OpRemoveVolume:
+		if op.KeepInUse {
+			return exec.execRemoveVolumeOfProject(ctx, node)
+		}
 		return exec.execRemoveVolume(ctx, op)
 	case planning.OpCreateContainer:
 		return exec.execCreateContainer(ctx, node)

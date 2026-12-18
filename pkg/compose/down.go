@@ -28,11 +28,8 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/image"
-	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
-	"github.com/moby/moby/client/pkg/stringid"
 	"github.com/sirupsen/logrus"
-	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/docker/compose/v5/internal/concurrency"
@@ -41,19 +38,6 @@ import (
 	"github.com/docker/compose/v5/internal/progress"
 	"github.com/docker/compose/v5/pkg/api"
 )
-
-type downOp func() error
-
-// limitedDownOp gates fn on the shared limiter: it runs once it holds a slot of it.
-func limitedDownOp(ctx context.Context, limiter *semaphore.Weighted, fn func() error) downOp {
-	return func() error {
-		if err := concurrency.Acquire(ctx, limiter); err != nil {
-			return err
-		}
-		defer concurrency.Release(limiter)
-		return fn()
-	}
-}
 
 func (s *composeService) Down(ctx context.Context, projectName string, options api.DownOptions) error {
 	return Run(ctx, func(ctx context.Context) error {
@@ -126,10 +110,6 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 		resourceToRemove = true
 	}
 
-	// shared across services: a limiter per service would let every independent
-	// service run maxConcurrency operations at once, past the overall budget.
-	limiter := concurrency.NewLimiter(s.maxConcurrency)
-
 	// the services a scoped down tears down: the ones asked for and those that
 	// depend on them, whose volumes are therefore not kept for them
 	var tornDown []string
@@ -141,10 +121,20 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 		tornDown = graph.WithDependents(options.Services)
 	}
 
+	// the retained hook containers are a best-effort sweep, as they were once the
+	// others were gone: not listing them must not leave the containers of the
+	// project running
+	hookContainers, hookErr := s.preStartHookContainers(ctx, projectName, options.Services)
+
 	// the containers go first, as a plan: those of the services in reverse
-	// dependency order, then the orphans. What comes next (hook containers,
-	// networks, jobs, images, volumes) is only done once they are all gone.
-	observed := downObservedState(project, containers)
+	// dependency order, then the orphans, then the retained hook containers.
+	// What comes next (networks, jobs, images, volumes) is only done once they
+	// are all gone.
+	observed := downObservedState(project, containers, hookContainers)
+	listingErrs := s.observeResourcesToRemove(ctx, project, imageProject, tornDown, options, observed)
+	if hookErr != nil {
+		listingErrs = append(listingErrs, hookErr)
+	}
 	plan, err := reconcile(ctx, project, observed, ReconcileOptions{
 		Scope:         ScopeDown,
 		Services:      options.Services,
@@ -155,70 +145,82 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 	if err != nil {
 		return err
 	}
+	// a resource that could not be listed may well exist: its error is returned,
+	// and nothing must claim there was nothing to remove
+	resourceToRemove = resourceToRemove || !plan.IsEmpty() || len(listingErrs) > 0
 	if err := s.newPlanExecutor(project, observed).run(ctx, plan); err != nil {
-		return err
+		return errors.Join(append([]error{err}, listingErrs...)...)
 	}
 
-	if err := s.removePreStartHookContainers(ctx, projectName, options.Services); err != nil {
-		return err
+	if !resourceToRemove {
+		logrus.Warnf("Warning: No resource found to remove for project %q.", projectName)
 	}
+	return errors.Join(listingErrs...)
+}
 
-	ops := s.ensureNetworksDown(ctx, project, limiter)
-	ops = append(ops, s.ensureRelayLinkNetworksDown(ctx, project, limiter)...)
+// observeResourcesToRemove lists the resources `down` removes once its containers
+// are gone: the networks, the jobs, and the images and volumes it is asked for.
+// What cannot be listed is not removed, and its error is returned for the end of
+// the teardown: the resources of a project are removed independently of one
+// another. tornDown are the services a scoped down tears down.
+func (s *composeService) observeResourcesToRemove(ctx context.Context, project, imageProject *types.Project, tornDown []string, options api.DownOptions, observed *observedState) []error {
+	var errs []error
 	// unlike a network, which stays while a container still uses it, nothing
 	// keeps a job that a partial down must leave alone
 	if len(options.Services) == 0 {
-		ops = append(ops, s.ensureJobsDown(ctx, project)...)
+		s.observeJobs(ctx, project, observed)
 	}
-
+	if err := s.observeNetworks(ctx, project.Name, observed); err != nil {
+		errs = append(errs, fmt.Errorf("failed to list networks: %w", err))
+	}
+	if err := s.observeLinkNetworks(ctx, project.Name, observed); err != nil {
+		errs = append(errs, err)
+	}
 	if imageProject != nil {
-		ops = append(ops, s.ensureImagesDown(ctx, imageProject, options, limiter)...)
+		errs = append(errs, s.observeImages(ctx, imageProject, options, observed)...)
 	}
-
 	if options.Volumes {
-		scoped := len(options.Services) > 0
-		ops = append(ops, s.ensureVolumesDown(ctx, project, scoped, tornDown, limiter)...)
+		errs = append(errs, s.observeVolumes(ctx, project, len(options.Services) > 0, tornDown, observed)...)
 	}
-
-	if !resourceToRemove && len(ops) == 0 {
-		logrus.Warnf("Warning: No resource found to remove for project %q.", projectName)
-	}
-
-	// ops dispatch itself is intentionally unbounded: each op already gates
-	// its own engine call(s) on the shared limiter (network/volume ops
-	// directly, image ops internally via their own concurrency.ForEach call),
-	// so bounding this dispatch too on the same limiter would have an op
-	// hold a slot for its own fan-out to acquire from -- deadlocking once
-	// enough ops are in flight to exhaust it (see
-	// TestDown_NetworkAndImageRemovalShareConcurrencyBudget).
-	var eg errgroup.Group
-	for _, op := range ops {
-		eg.Go(op)
-	}
-	return eg.Wait()
+	return errs
 }
 
-// A scoped down, run with services given, keeps a volume that a service other
-// than the ones it tore down uses: the engine refuses to remove it only while a
-// container holds it. scoped is explicit rather than inferred from services, so
-// that a scoped down with no service torn down keeps every volume in use instead
-// of removing them all.
-func (s *composeService) ensureVolumesDown(ctx context.Context, project *types.Project, scoped bool, services []string, limiter *semaphore.Weighted) []downOp {
-	var ops []downOp
+// observeVolumes records in state.Volumes the named volumes `down --volumes`
+// removes, with the project each belongs to by its label: the ones the project
+// declares and the engine has. A scoped down, run with services given, keeps a
+// volume that a service other than the ones it tore down uses: the engine
+// refuses to remove it only while a container holds it. scoped is explicit
+// rather than inferred from services, so that a scoped down with no service torn
+// down keeps every volume in use instead of removing them all. A volume that
+// cannot be inspected is not removed, as its owner cannot be checked, and says
+// why.
+func (s *composeService) observeVolumes(ctx context.Context, project *types.Project, scoped bool, services []string, state *observedState) []error {
+	var mu sync.Mutex
+	var errs []error
+	var keys []string
 	for key, vol := range project.Volumes {
-		if vol.External {
+		if bool(vol.External) || (scoped && usedByOtherServices(project, key, services)) {
 			continue
 		}
-		if scoped && usedByOtherServices(project, key, services) {
-			continue
-		}
-		volumeName := vol.Name
-		ops = append(ops, limitedDownOp(ctx, limiter, func() error {
-			return s.removeVolume(ctx, volumeName, project.Name)
-		}))
+		keys = append(keys, key)
 	}
-
-	return ops
+	slices.Sort(keys)
+	_ = concurrency.ForEach(ctx, concurrency.NewLimiter(s.maxConcurrency), keys, func(ctx context.Context, key string) error {
+		name := project.Volumes[key].Name
+		res, err := s.apiClient().VolumeInspect(ctx, name, client.VolumeInspectOptions{})
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case errdefs.IsNotFound(err):
+			// already gone
+		case err != nil:
+			errs = append(errs, fmt.Errorf("failed to inspect volume %s: %w", name, err))
+		default:
+			state.Volumes[key] = append(state.Volumes[key], observedVolume{Name: name, ProjectName: res.Volume.Labels[api.ProjectLabel]})
+		}
+		return nil
+	})
+	return errs
 }
 
 // usedByOtherServices tells whether a service outside the given ones uses the volume.
@@ -234,81 +236,42 @@ func usedByOtherServices(project *types.Project, volumeKey string, services []st
 	return false
 }
 
-func (s *composeService) ensureImagesDown(ctx context.Context, project *types.Project, options api.DownOptions, limiter *semaphore.Weighted) []downOp {
-	pruneOpts := ImagePruneOptions{
+// observeImages lists the images `down --rmi` removes, the tagged ones of the
+// project and its dangling ones, with the same rules for both: images of declared
+// services outside the teardown set are kept, and so are orphan images unless
+// RemoveOrphans is set. A listing that fails is reported under the row of the
+// images it was for, and the other one is listed all the same.
+func (s *composeService) observeImages(ctx context.Context, project *types.Project, options api.DownOptions, state *observedState) []error {
+	var errs []error
+	limiter := concurrency.NewLimiter(s.maxConcurrency)
+
+	tagged, err := NewImagePruner(s.apiClient(), project, limiter).ImagesToPrune(ctx, ImagePruneOptions{
 		Mode:          options.Images,
 		RemoveOrphans: options.RemoveOrphans,
-	}
-
-	var ops []downOp
-	if pruneOpts.Mode != ImagePruneNone {
-		ops = append(ops, func() error {
-			return s.removeTaggedImagesOp(ctx, project, pruneOpts, limiter)
-		})
-
-		// Apply the same rules to dangling and tagged images: keep images
-		// of declared services outside the teardown set and keep orphan
-		// images unless RemoveOrphans is set.
-		keep := func(img image.Summary) bool {
-			return !imageBelongsToKnownService(project, options.RemoveOrphans, img)
-		}
-		projectName := project.Name
-		ops = append(ops, func() error {
-			return s.removeDanglingImagesOp(ctx, projectName, keep, limiter)
-		})
-	}
-	return ops
-}
-
-// removeTaggedImagesOp computes the project's tagged images to prune and
-// removes them, deferring the listing (which itself calls the daemon and
-// can fail) to when the op actually runs, for the same reason
-// removeDanglingImagesOp does: a listing failure here must not abort
-// sibling down ops (network, volumes, dangling images), since — unlike
-// this op — they've already been scheduled onto the same errgroup by the
-// time `ensureImagesDown` used to fail synchronously.
-//
-// limiter is shared with the rest of down's ops (see down()'s comment) so
-// this op's fan-out doesn't spend its own full maxConcurrency budget on top
-// of removeDanglingImagesOp's, which runs concurrently with it.
-func (s *composeService) removeTaggedImagesOp(ctx context.Context, project *types.Project, pruneOpts ImagePruneOptions, limiter *semaphore.Weighted) error {
-	images, err := NewImagePruner(s.apiClient(), project, limiter).ImagesToPrune(ctx, pruneOpts)
+	})
 	if err != nil {
 		s.events.On(progress.Error("Tagged images", err.Error()))
-		return err
+		errs = append(errs, err)
 	}
+	state.TaggedImages = tagged
 
-	var mu sync.Mutex
-	var errs []error
-	// concurrency.ForEach's own error handling isn't used here since a single
-	// image failure must not cancel the shared errgroup ctx (see
-	// TestRemoveTaggedImagesOp_ContinuesAfterOneImageFails) -- every failure
-	// is collected instead, so fn itself always returns nil.
-	_ = concurrency.ForEach(ctx, limiter, images, func(ctx context.Context, img string) error {
-		if err := s.removeResource("Image "+img, func() error {
-			_, err := s.apiClient().ImageRemove(ctx, img, client.ImageRemoveOptions{})
-			return err
-		}); err != nil {
-			mu.Lock()
-			errs = append(errs, err)
-			mu.Unlock()
-		}
-		return nil
-	})
-	return errors.Join(errs...)
+	keep := func(img image.Summary) bool {
+		return !imageBelongsToKnownService(project, options.RemoveOrphans, img)
+	}
+	dangling, err := s.eligibleDanglingImages(ctx, project.Name, keep)
+	if err != nil {
+		s.events.On(progress.Error("Dangling images", err.Error()))
+		errs = append(errs, err)
+	}
+	for _, img := range dangling {
+		state.DanglingImages = append(state.DanglingImages, img.ID)
+	}
+	return errs
 }
 
-// removeDanglingImagesOp lists a project's dangling images and removes those
-// not spared by keep, deferring both the listing and the removal to when the
-// op actually runs so a failure here can't abort the rest of `down` (this op
-// runs concurrently with the other resource-removal ops, same as any of
-// them).
-//
-// It stays silent when there's nothing to remove, mirroring removeNetwork's
-// silent skip. A listing failure surfaces under the "Dangling images" label
-// as a plain error rather than the normal Removing/Removed progression,
-// since at that point we don't know whether it would have been a no-op or
-// a real removal.
+// removeProjectDanglingImages removes the dangling images of a project, and
+// tells about them as one row, whatever their number: an image ID means nothing
+// to the user.
 //
 // A removal failure keeps the "Removed" label only if at least one image
 // actually got removed — with the error visible alongside it, not
@@ -316,17 +279,12 @@ func (s *composeService) removeTaggedImagesOp(ctx context.Context, project *type
 // also tolerates images that are already gone or still in use without that
 // being an error, so a nil error here doesn't mean every image was actually
 // removed either: stillInUse (a real, not-yet-achieved goal) is checked
-// separately, the same distinction removeResource already makes per tagged
+// separately, the same distinction keepRemovalOutcome already makes per tagged
 // image (an already-gone image simply isn't counted in either bucket).
-func (s *composeService) removeDanglingImagesOp(ctx context.Context, projectName string, keep func(image.Summary) bool, limiter *semaphore.Weighted) error {
-	eventID := "Dangling images"
-	eligible, err := s.eligibleDanglingImages(ctx, projectName, keep)
-	if err != nil {
-		s.events.On(progress.Error(eventID, err.Error()))
-		return err
-	}
-	if len(eligible) == 0 {
-		return nil
+func (s *composeService) removeProjectDanglingImages(ctx context.Context, eventID string, ids []string, limiter *semaphore.Weighted) error {
+	eligible := make([]image.Summary, len(ids))
+	for i, id := range ids {
+		eligible[i] = image.Summary{ID: id}
 	}
 
 	s.events.On(progress.Removing(eventID))
@@ -353,7 +311,7 @@ func (s *composeService) removeDanglingImagesOp(ctx context.Context, projectName
 	case len(removed) == 0:
 		// every eligible image was already gone by the time we got to it:
 		// we already emitted "Removing", so this needs a terminal event
-		// too, not silence — same wording removeResource uses for a
+		// too, not silence — same wording keepRemovalOutcome uses for a
 		// not-found tagged image.
 		s.events.On(progress.New(eventID, api.Done, "Warning: No resource found to remove"))
 	default:
@@ -362,162 +320,22 @@ func (s *composeService) removeDanglingImagesOp(ctx context.Context, projectName
 	return err
 }
 
-func (s *composeService) ensureNetworksDown(ctx context.Context, project *types.Project, limiter *semaphore.Weighted) []downOp {
-	var ops []downOp
-	for key, n := range project.Networks {
-		if n.External {
-			continue
-		}
-		// loop capture variable for op closure
-		networkKey := key
-		idOrName := n.Name
-		ops = append(ops, limitedDownOp(ctx, limiter, func() error {
-			return s.removeNetwork(ctx, networkKey, project.Name, idOrName)
-		}))
-	}
-	return ops
-}
-
-// attachedContainerNames lists the containers keeping a network in use, so the
-// "still in use" warning tells the user what to stop or disconnect. Those are
-// typically containers outside the project, which down leaves running.
-func attachedContainerNames(endpoints map[string]network.EndpointResource) string {
-	names := make([]string, 0, len(endpoints))
-	for id, ep := range endpoints {
-		name := ep.Name
-		if name == "" {
-			name = stringid.TruncateID(id)
-		}
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return strings.Join(names, ", ")
-}
-
-func (s *composeService) removeNetwork(ctx context.Context, composeNetworkName string, projectName string, name string) error {
-	res, err := s.apiClient().NetworkList(ctx, client.NetworkListOptions{
-		Filters: naming.ProjectFilter(projectName).Add("label", networkFilter(composeNetworkName)),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to list networks: %w", err)
-	}
-	networks := res.Items
-
-	if len(networks) == 0 {
-		return nil
-	}
-
-	eventName := "Network " + name
-	s.events.On(progress.Removing(eventName))
-
-	var found int
-	for _, net := range networks {
-		if net.Name != name {
-			continue
-		}
-		nwInspect, err := s.apiClient().NetworkInspect(ctx, net.ID, client.NetworkInspectOptions{})
-		if errdefs.IsNotFound(err) {
-			s.events.On(progress.New(eventName, api.Warning, "No resource found to remove"))
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		inspectedNetwork := nwInspect.Network
-		if len(inspectedNetwork.Containers) > 0 {
-			s.events.On(progress.New(eventName, api.Warning, "Resource is still in use", "by "+attachedContainerNames(inspectedNetwork.Containers)))
-			found++
-			continue
-		}
-
-		if _, err := s.apiClient().NetworkRemove(ctx, net.ID, client.NetworkRemoveOptions{}); err != nil {
-			if errdefs.IsNotFound(err) {
-				continue
-			}
-			s.events.On(progress.Error(eventName, err.Error()))
-			return fmt.Errorf("failed to remove network %s: %w", name, err)
-		}
-		s.events.On(progress.Removed(eventName))
-		found++
-	}
-
-	if found == 0 {
-		// in practice, it's extremely unlikely for this to ever occur, as it'd
-		// mean the network was present when we queried at the start of this
-		// method but was then deleted by something else in the interim
-		s.events.On(progress.New(eventName, api.Warning, "No resource found to remove"))
-		return nil
-	}
-	return nil
-}
-
-func (s *composeService) removeVolume(ctx context.Context, id string, projectName string) error {
-	resource := "Volume " + id
-
-	res, err := s.apiClient().VolumeInspect(ctx, id, client.VolumeInspectOptions{})
-	if errdefs.IsNotFound(err) {
-		// Already gone
-		return nil
-	}
-	if err != nil {
-		// without the inspect result its owner can't be checked: keep it
-		return fmt.Errorf("failed to inspect volume %s: %w", id, err)
-	}
-	// A volume declared with an explicit name can belong to another project
-	// sharing that name, or have been created outside Compose: up only reuses
-	// such a volume (see ownedConfigHash), so down must not remove it either.
-	if owner := res.Volume.Labels[api.ProjectLabel]; owner != projectName {
-		reason := fmt.Sprintf("Volume belongs to project %q", owner)
-		if owner == "" {
-			reason = "Volume was not created by Docker Compose"
-		}
-		s.events.On(progress.New(resource, api.Warning, "Skipped", reason))
-		return nil
-	}
-
-	return s.removeResource(resource, func() error {
-		_, err := s.apiClient().VolumeRemove(ctx, id, client.VolumeRemoveOptions{
-			Force: true,
-		})
-		return err
-	})
-}
-
 // classifyRemovalError reports whether a resource-removal error is a benign
 // "still in use" (Conflict) or "already gone" (NotFound) condition, as
-// opposed to a genuine failure that must be surfaced. Shared by
-// removeResource (single resource) and removeImages (a batch), so the two
+// opposed to a genuine failure that must be surfaced. Shared by the removal of a
+// single resource (keepRemovalOutcome) and removeImages (a batch), so the two
 // can't independently drift on what counts as tolerable.
 func classifyRemovalError(err error) (stillInUse, alreadyGone bool) {
 	return errdefs.IsConflict(err), errdefs.IsNotFound(err)
 }
 
-// removeResource emits a "Removing" progress event, calls op, then emits the appropriate
-// completion event based on the error: nil→Removed, conflict→still-in-use warning, not-found→gone warning.
-func (s *composeService) removeResource(eventID string, op func() error) error {
-	s.events.On(progress.New(eventID, api.Working, "Removing"))
-	err := op()
-	if err == nil {
-		s.events.On(progress.New(eventID, api.Done, "Removed"))
-		return nil
-	}
-	stillInUse, alreadyGone := classifyRemovalError(err)
-	if stillInUse {
-		s.events.On(progress.New(eventID, api.Warning, "Resource is still in use"))
-		return nil
-	}
-	if alreadyGone {
-		s.events.On(progress.New(eventID, api.Done, "Warning: No resource found to remove"))
-		return nil
-	}
-	return err
-}
-
 // downObservedState is the state of the containers `down` has listed, as the
 // plan sees them: those of every service of the project, whatever they are
 // (the one-offs of a service included when they were listed), and the ones that
-// belong to no service of it, which are removed when the orphans are.
-func downObservedState(project *types.Project, containers Containers) *observedState {
+// belong to no service of it, which are removed when the orphans are. The hook
+// containers are those the project retained after a failed pre_start hook, of
+// any service, the one that left the model included.
+func downObservedState(project *types.Project, containers Containers, hookContainers Containers) *observedState {
 	state := &observedState{
 		ProjectName:    project.Name,
 		Containers:     map[string][]observedContainer{},
@@ -533,6 +351,10 @@ func downObservedState(project *types.Project, containers Containers) *observedS
 	}
 	for _, ctr := range containers.filter(isOrphaned(project)) {
 		state.Orphans = append(state.Orphans, toObservedContainer(ctr))
+	}
+	for _, ctr := range hookContainers {
+		service := ctr.Labels[api.ServiceLabel]
+		state.HookContainers[service] = append(state.HookContainers[service], toObservedContainer(ctr))
 	}
 	return state
 }
@@ -580,13 +402,12 @@ func (s *composeService) getProjectWithResources(ctx context.Context, containers
 	return project, nil
 }
 
-// removePreStartHookContainers force-removes any pre_start hook containers that
-// were retained after a failed hook run. These containers are created without a
+// preStartHookContainers lists the pre_start hook containers that were retained
+// after a failed hook run. These containers are created without a
 // ConfigHashLabel, so getContainers and the normal teardown path never see them;
 // without this step they would survive compose down. When services is non-empty
-// the cleanup is scoped to those services; otherwise the whole project is swept.
-// Individual removal failures are logged at warn level and do not abort teardown.
-func (s *composeService) removePreStartHookContainers(ctx context.Context, projectName string, services []string) error {
+// the listing is scoped to those services; otherwise the whole project is swept.
+func (s *composeService) preStartHookContainers(ctx context.Context, projectName string, services []string) (Containers, error) {
 	var filters []client.Filters
 	if len(services) == 0 {
 		f := naming.ProjectFilter(projectName)
@@ -600,22 +421,18 @@ func (s *composeService) removePreStartHookContainers(ctx context.Context, proje
 			filters = append(filters, f)
 		}
 	}
+	var hooks Containers
 	for _, f := range filters {
 		res, err := s.apiClient().ContainerList(ctx, client.ContainerListOptions{
 			All:     true,
 			Filters: f,
 		})
 		if err != nil {
-			return err
+			// what was listed is still removed: the failure is reported, not
+			// the reason to leave those behind
+			return hooks, err
 		}
-		for _, ctr := range res.Items {
-			if _, removeErr := s.apiClient().ContainerRemove(ctx, ctr.ID, client.ContainerRemoveOptions{
-				Force:         true,
-				RemoveVolumes: true,
-			}); removeErr != nil {
-				logrus.Warnf("failed to remove retained pre_start hook container %s: %v", ctr.ID, removeErr)
-			}
-		}
+		hooks = append(hooks, res.Items...)
 	}
-	return nil
+	return hooks, nil
 }
