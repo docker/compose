@@ -43,9 +43,10 @@ func (exec *planExecutor) execCreateNetwork(ctx context.Context, op planning.Ope
 func (exec *planExecutor) execRemoveNetwork(ctx context.Context, op planning.Operation) error {
 	_, err := exec.compose.apiClient().NetworkRemove(ctx, op.Name, client.NetworkRemoveOptions{})
 	// A best-effort removal (old network on a rename) tolerates the network
-	// still being in use — Docker reports that as a conflict. Any other error
+	// still being in use — Docker reports that as a conflict, or as forbidden
+	// for active endpoints. Any other error
 	// (transport failure, Moby API error, ...) is still propagated.
-	if err != nil && op.BestEffort && errdefs.IsConflict(err) {
+	if err != nil && op.BestEffort && (errdefs.IsConflict(err) || errdefs.IsPermissionDenied(err)) {
 		logrus.Warnf("network %s is still in use and was left in place; remove it manually once no container is attached", op.Name)
 		return nil
 	}

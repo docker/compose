@@ -1,0 +1,13 @@
+services:
+  app:
+    image: alpine
+    init: true
+    command: sleep infinity
+    networks:
+      - shared
+
+networks:
+  shared:
+    name: ${SHARED_NETWORK}
+    labels:
+      example: ${NETWORK_LABEL-initial}

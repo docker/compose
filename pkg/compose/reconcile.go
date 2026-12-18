@@ -386,7 +386,11 @@ func (r *reconciler) planRecreateNetworks(keys []string) {
 	for _, key := range keys {
 		observed := r.resolvedNetworks[key]
 		desired := r.project.Networks[key]
-		containers := r.containersForServices(r.servicesUsingNetwork(key))
+		// The engine refuses to disconnect a container that is not connected;
+		// hasNetworkMismatch recreates such a container on the new network.
+		containers := slices.DeleteFunc(r.containersForServices(r.servicesUsingNetwork(key)), func(oc observedContainer) bool {
+			return !connectedTo(oc, observed)
+		})
 
 		// Stop then disconnect every attached container.
 		var disconnectNodes []*planning.PlanNode
@@ -1233,14 +1237,18 @@ func (r *reconciler) hasNetworkMismatch(expected types.ServiceConfig, oc observe
 		if obs.ID == "" || obs.ID == "swarm" {
 			continue
 		}
-		found := false
-		for name, netID := range oc.ConnectedNetworks {
-			if netID == obs.ID || (netID == "" && name == obs.Name) {
-				found = true
-				break
-			}
+		if !connectedTo(oc, obs) {
+			return true
 		}
-		if !found {
+	}
+	return false
+}
+
+// connectedTo reports whether the container is connected to the network, by
+// name for a container never started (it has no network ID yet).
+func connectedTo(oc observedContainer, network observedNetwork) bool {
+	for name, netID := range oc.ConnectedNetworks {
+		if netID == network.ID || (netID == "" && name == network.Name) {
 			return true
 		}
 	}

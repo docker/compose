@@ -146,6 +146,58 @@ func TestNetworkRecreateKeepsEndpointSettings(t *testing.T) {
 			OutputContains("changed"))
 }
 
+// After a recreate refused because another container used the network, every
+// later up failed to disconnect the already detached service.
+func TestNetworkRecreateOnceForeignContainerLeft(t *testing.T) {
+	s := NewScenario(t, "a network recreate refused while another container used the network must succeed once that container is gone")
+	network := s.Project() + "-shared"
+	foreign := s.Project() + "-foreign"
+	s.Env("SHARED_NETWORK="+network).
+		Defer(DockerCmd("rm", "-f", foreign), DockerCmd("network", "rm", network))
+	s.Step("up attaches the service to the shared network",
+		ComposeCmd("up", "-d"),
+		ServiceState("app", "running")).
+		Step("a container outside the project joins the network",
+			DockerCmd("run", "-d", "--name", foreign, "--network", network, "alpine", "sleep", "infinity")).
+		Step("a network label change can't replace the network while that container is attached",
+			ComposeCmd("up", "-d").WithEnv("NETWORK_LABEL=changed").MayFail(),
+			ExitCode(1)).
+		Step("the other container leaves",
+			DockerCmd("rm", "-f", foreign)).
+		Step("up replaces the network and brings the service back on it",
+			ComposeCmd("up", "-d").WithEnv("NETWORK_LABEL=changed"),
+			ServiceState("app", "running")).
+		Step("the service is attached to the shared network",
+			DockerCmd("inspect", s.Project()+"-app-1", "-f", `{{ range $name, $_ := .NetworkSettings.Networks }}{{ $name }} {{ end }}`),
+			OutputContains(network)).
+		Step("the network was replaced by one carrying the new label",
+			DockerCmd("network", "inspect", network, "-f", `{{ index .Labels "example" }}`),
+			OutputContains("changed"))
+}
+
+// The best-effort removal of the renamed network did not tolerate the 403 the
+// engine answers for a network still in use.
+func TestNetworkRenameWhileForeignContainerAttached(t *testing.T) {
+	s := NewScenario(t, "renaming a network another container still uses must move the service to the new network and leave the old one in place")
+	previous := s.Project() + "-shared"
+	renamed := s.Project() + "-renamed"
+	foreign := s.Project() + "-foreign"
+	s.Env("SHARED_NETWORK="+previous).
+		Defer(DockerCmd("rm", "-f", foreign), DockerCmd("network", "rm", previous, renamed))
+	s.Step("up attaches the service to the network",
+		ComposeCmd("up", "-d"),
+		ServiceState("app", "running")).
+		Step("a container outside the project joins the network",
+			DockerCmd("run", "-d", "--name", foreign, "--network", previous, "alpine", "sleep", "infinity")).
+		Step("up with the network renamed brings the service back, leaving the network in use in place",
+			ComposeCmd("up", "-d").WithEnv("SHARED_NETWORK="+renamed),
+			ServiceState("app", "running"),
+			NetworkExists(previous)).
+		Step("the service is attached to the renamed network",
+			DockerCmd("inspect", s.Project()+"-app-1", "-f", `{{ range $name, $_ := .NetworkSettings.Networks }}{{ $name }} {{ end }}`),
+			OutputContains(renamed))
+}
+
 func TestMacAddress(t *testing.T) {
 	s := NewScenario(t, "a declared mac_address must be applied to the container's network endpoint")
 	s.Step("up starts the service",

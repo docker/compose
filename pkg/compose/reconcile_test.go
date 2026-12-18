@@ -343,6 +343,75 @@ func TestReconcileNetworks_DivergedAlsoRecreatesChangedContainer(t *testing.T) {
 `)+"\n")
 }
 
+// TestReconcileNetworks_DivergedSkipsDetachedContainer verifies that a container
+// no longer connected to a diverged network is recreated on the new one, not disconnected.
+func TestReconcileNetworks_DivergedSkipsDetachedContainer(t *testing.T) {
+	web := types.ServiceConfig{Name: "web", Scale: intPtr(1), ContainerSpec: types.ContainerSpec{Networks: map[string]*types.ServiceNetworkConfig{"frontend": {}}}}
+	project := &types.Project{
+		Name:     "myproject",
+		Networks: types.Networks{"frontend": {Name: "myproject_frontend", Driver: "overlay"}},
+		Services: types.Services{"web": web},
+	}
+	oc := networkAttachedContainer(t, web, "c1aabbccddee")
+	oc.State = container.StateExited
+	oc.Summary.State = container.StateExited
+	oc.ConnectedNetworks = map[string]string{}
+	observed := &observedState{
+		ProjectName: "myproject",
+		Containers:  map[string][]observedContainer{"web": {oc}},
+		Networks: map[string][]observedNetwork{
+			"frontend": {{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}},
+		},
+		Volumes: map[string][]observedVolume{},
+	}
+
+	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 network:frontend, RemoveNetwork, config hash diverged
+[1] -> #2 network:frontend, CreateNetwork, recreate after config change
+[2] -> #3 service:web:1, CreateContainer, config changed (tmpName) [recreate:web:1]
+[3] -> #4 service:web:1, StopContainer, replaced by #3 [recreate:web:1]
+[4] -> #5 service:web:1, RemoveContainer, replaced by #3 [recreate:web:1]
+[5] -> #6 service:web:1, RenameContainer, finalize recreate [recreate:web:1]
+`)+"\n")
+}
+
+// TestReconcileNetworks_DivergedDisconnectsCreatedContainer verifies that a
+// container never started, connected by name only, is still disconnected.
+func TestReconcileNetworks_DivergedDisconnectsCreatedContainer(t *testing.T) {
+	web := types.ServiceConfig{Name: "web", Scale: intPtr(1), ContainerSpec: types.ContainerSpec{Networks: map[string]*types.ServiceNetworkConfig{"frontend": {}}}}
+	project := &types.Project{
+		Name:     "myproject",
+		Networks: types.Networks{"frontend": {Name: "myproject_frontend", Driver: "overlay"}},
+		Services: types.Services{"web": web},
+	}
+	oc := networkAttachedContainer(t, web, "c1aabbccddee")
+	oc.State = container.StateCreated
+	oc.Summary.State = container.StateCreated
+	oc.ConnectedNetworks = map[string]string{"myproject_frontend": ""}
+	observed := &observedState{
+		ProjectName: "myproject",
+		Containers:  map[string][]observedContainer{"web": {oc}},
+		Networks: map[string][]observedNetwork{
+			"frontend": {{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}},
+		},
+		Volumes: map[string][]observedVolume{},
+	}
+
+	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:web:1, StopContainer, network frontend config changed
+[1] -> #2 service:web:1, DisconnectNetwork, network frontend recreate
+[2] -> #3 network:frontend, RemoveNetwork, config hash diverged
+[3] -> #4 network:frontend, CreateNetwork, recreate after config change
+[4] -> #5 service:web:1, ConnectNetwork, network frontend recreate
+`)+"\n")
+}
+
 func TestReconcileNetworks_DivergedMultipleServices(t *testing.T) {
 	project := &types.Project{
 		Name: "myproject",

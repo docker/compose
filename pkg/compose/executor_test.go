@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/containerd/errdefs"
 	"github.com/docker/cli/cli/config/configfile"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
@@ -716,6 +717,14 @@ func TestExecRemoveNetworkBestEffort(t *testing.T) {
 	t.Run("best-effort ignores conflict", func(t *testing.T) {
 		exec, apiClient := newExec(t)
 		apiClient.EXPECT().NetworkRemove(gomock.Any(), "old", gomock.Any()).Return(client.NetworkRemoveResult{}, conflictError{})
+		err := exec.execRemoveNetwork(t.Context(), planning.Operation{Type: planning.OpRemoveNetwork, Name: "old", BestEffort: true})
+		assert.NilError(t, err)
+	})
+	t.Run("best-effort ignores a network still in use", func(t *testing.T) {
+		// the engine answers active endpoints with 403, i.e. permission denied
+		exec, apiClient := newExec(t)
+		apiClient.EXPECT().NetworkRemove(gomock.Any(), "old", gomock.Any()).
+			Return(client.NetworkRemoveResult{}, errdefs.ErrPermissionDenied.WithMessage("error while removing network: network old has active endpoints"))
 		err := exec.execRemoveNetwork(t.Context(), planning.Operation{Type: planning.OpRemoveNetwork, Name: "old", BestEffort: true})
 		assert.NilError(t, err)
 	})
