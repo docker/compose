@@ -57,6 +57,19 @@ type naiveNotify struct {
 	// addWatch registers a path with the watcher. A field so tests can inject
 	// a permission error, which a process running as root cannot produce.
 	addWatch func(path string) error
+
+	// skipDir, when set, tells the initial walk which directories the caller
+	// does not need watched.
+	skipDir func(dir string) bool
+}
+
+// SkipDirs makes Start leave out the directories skip reports, but the watched
+// paths and their parents. Must be called before Start. Directories created or
+// moved in later are still walked and watched, so that the watches of a
+// directory moved into another one keep reporting the right path. A watched
+// directory moved into a skipped one is still reported under its old path.
+func (d *naiveNotify) SkipDirs(skip func(dir string) bool) {
+	d.skipDir = skip
 }
 
 func (d *naiveNotify) Start() error {
@@ -135,7 +148,7 @@ func (d *naiveNotify) walkAndAdd(path string, info fs.DirEntry, err error) error
 		return nil
 	}
 
-	if d.shouldSkipDir(path) {
+	if d.shouldSkipDir(path) || d.isSkippedByCaller(path) {
 		logrus.Debugf("Ignoring directory and its contents (recursively): %s", path)
 		return filepath.SkipDir
 	}
@@ -282,6 +295,21 @@ func (d *naiveNotify) shouldSkipDir(path string) bool {
 	//   (i.e., to cover the "path doesn't exist" case).
 	for root := range d.notifyList {
 		if pathutil.IsChild(root, path) || pathutil.IsChild(path, root) {
+			return false
+		}
+	}
+	return true
+}
+
+// isSkippedByCaller tells whether skipDir leaves out path. Whatever skipDir says,
+// a watched path and the directories on the way to one (its ancestors) are kept:
+// the directories below a watched path are the ones skipDir is meant to leave out.
+func (d *naiveNotify) isSkippedByCaller(path string) bool {
+	if d.skipDir == nil || !d.skipDir(path) {
+		return false
+	}
+	for root := range d.notifyList {
+		if pathutil.IsChild(path, root) {
 			return false
 		}
 	}
