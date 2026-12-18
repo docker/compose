@@ -63,6 +63,13 @@ const buildxMinVersion = "0.17.0"
 // buildxJobsMinVersion is the minimum version of buildx supporting `bake --jobs`
 const buildxJobsMinVersion = "0.38.0"
 
+// buildxPolicyMinVersion is the minimum version of buildx supporting build policies
+const buildxPolicyMinVersion = "0.31.0"
+
+// buildkitPolicyMinVersion is the minimum version of BuildKit evaluating build policies.
+// An older one ignores them, whatever the version of buildx.
+const buildkitPolicyMinVersion = "0.26.0"
+
 func buildWithBake(dockerCli command.Cli) (bool, error) {
 	enabled, err := dockerCli.BuildKitEnabled()
 	if err != nil {
@@ -119,6 +126,7 @@ type bakeTarget struct {
 	ExtraHosts       map[string]string `json:"extra-hosts,omitempty"`
 	Outputs          []string          `json:"output,omitempty"`
 	Attest           []string          `json:"attest,omitempty"`
+	Policy           []bakePolicy      `json:"policy,omitempty"`
 }
 
 type bakeMetadata map[string]buildStatus
@@ -143,6 +151,11 @@ type bakeBuild struct {
 }
 
 func (s *Service) doBuildBake(ctx context.Context, project *types.Project, serviceToBeBuild types.Services, options api.BuildOptions) (map[string]string, error) {
+	bake, err := s.prepareBakeBuild(project, serviceToBeBuild, options)
+	if err != nil {
+		return nil, err
+	}
+
 	eg := errgroup.Group{}
 	ch := make(chan *client.SolveStatus)
 	displayMode := progressui.DisplayMode(options.Progress)
@@ -161,8 +174,6 @@ func (s *Service) doBuildBake(ctx context.Context, project *types.Project, servi
 		_, err := display.UpdateFrom(ctx, ch)
 		return err
 	})
-
-	bake := s.prepareBakeBuild(project, serviceToBeBuild, options)
 
 	cfgJSON, err := json.MarshalIndent(bake.cfg, "", "  ")
 	if err != nil {
@@ -186,12 +197,22 @@ func (s *Service) doBuildBake(ctx context.Context, project *types.Project, servi
 	if err != nil {
 		return nil, err
 	}
+	if usesPolicy(serviceToBeBuild, options) {
+		if err := checkPolicySupport(buildx.Version); err != nil {
+			return nil, err
+		}
+	}
 	bake.jobs = bakeJobs(bake.cfg, s.backend.MaxConcurrency(), buildx.Version)
 	args := bakeArgs(bake, metadataFile, options)
 	logrus.Debugf("Executing bake with args: %v", args)
 
 	if s.backend.DryRun() {
 		return s.dryRunBake(bake.cfg), nil
+	}
+	if usesPolicy(serviceToBeBuild, options) {
+		if err := s.checkBuilderPolicySupport(ctx, buildx, options.Builder); err != nil {
+			return nil, err
+		}
 	}
 	cmd := exec.CommandContext(ctx, buildx.Path, args...)
 
@@ -237,7 +258,7 @@ func (s *Service) doBuildBake(ctx context.Context, project *types.Project, servi
 
 // prepareBakeBuild translates the project's build configuration into a bake
 // file definition and the side-band settings bake takes on its command line.
-func (s *Service) prepareBakeBuild(project *types.Project, serviceToBeBuild types.Services, options api.BuildOptions) *bakeBuild {
+func (s *Service) prepareBakeBuild(project *types.Project, serviceToBeBuild types.Services, options api.BuildOptions) (*bakeBuild, error) {
 	bake := &bakeBuild{
 		cfg: bakeConfig{
 			Groups:  map[string]bakeGroup{},
@@ -292,6 +313,11 @@ func (s *Service) prepareBakeBuild(project *types.Project, serviceToBeBuild type
 		secrets, env := toBakeSecrets(project, buildConfig.Secrets)
 		bake.secretsEnv = append(bake.secretsEnv, env...)
 
+		policies, err := servicePolicies(buildConfig)
+		if err != nil {
+			return nil, fmt.Errorf("service %q: %w", serviceName, err)
+		}
+
 		outputs, call := bakeOutputs(service, options)
 		bake.cfg.Targets[bake.targetNames[serviceName]] = bakeTarget{
 			Context:          buildConfig.Context,
@@ -320,6 +346,7 @@ func (s *Service) prepareBakeBuild(project *types.Project, serviceToBeBuild type
 			Outputs: outputs,
 			Call:    call,
 			Attest:  toBakeAttest(buildConfig),
+			Policy:  policies,
 		}
 	}
 
@@ -333,7 +360,7 @@ func (s *Service) prepareBakeBuild(project *types.Project, serviceToBeBuild type
 	}
 	bake.cfg.Groups["default"] = group
 
-	return bake
+	return bake, nil
 }
 
 // bakeTargetNames produces a unique ID for each service, used as bake target.
@@ -507,6 +534,9 @@ func bakeArgs(bake *bakeBuild, metadataFile string, options api.BuildOptions) []
 	}
 	if options.Builder != "" {
 		args = append(args, "--builder", options.Builder)
+	}
+	for _, policy := range options.Policy {
+		args = append(args, "--policy", policy)
 	}
 	if bake.jobs > 0 {
 		args = append(args, "--jobs", strconv.Itoa(bake.jobs))
