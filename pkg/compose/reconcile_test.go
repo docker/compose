@@ -139,14 +139,15 @@ func TestReconcileNetworks_ExternalSkipped(t *testing.T) {
 }
 
 // networkAttachedContainer builds an observed container of `service` connected
-// to `netID` and up to date (its config-hash matches), so a network divergence
+// to the "myproject_frontend" network (keyed by network name, as Docker reports
+// it) and up to date (its config-hash matches), so a network divergence
 // reconnects it rather than recreating it.
 func networkAttachedContainer(t *testing.T, svc types.ServiceConfig, id string) observedContainer {
 	t.Helper()
 	hash := mustServiceHash(t, svc)
 	return observedContainer{
 		ID: id, Number: 1, State: container.StateRunning, ConfigHash: hash,
-		ConnectedNetworks: map[string]string{"frontend": "net1"},
+		ConnectedNetworks: map[string]string{"myproject_frontend": "net1"},
 		Summary: container.Summary{
 			ID: id, State: container.StateRunning,
 			Labels: map[string]string{api.ServiceLabel: svc.Name, api.ContainerNumberLabel: "1", api.ConfigHashLabel: hash},
@@ -299,6 +300,87 @@ func TestReconcileService_ProviderScaleNeverMultipliesTheRelay(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Equal(t, plan.String(), strings.TrimSpace(`
 [] -> #1 provider:db, RunProvider, provider service
+`)+"\n")
+}
+
+// A container that is no longer attached to the diverged network (a previous
+// run stopped and disconnected it, then failed before reconnecting it) must not
+// be disconnected again: Docker rejects it with "not connected to the network"
+// and the plan would fail forever. It is still reconnected to the fresh network,
+// which is what repairs it.
+func TestReconcileNetworks_DivergedSkipsDisconnectOfDetachedContainer(t *testing.T) {
+	web := types.ServiceConfig{Name: "web", Scale: intPtr(1), ContainerSpec: types.ContainerSpec{Networks: map[string]*types.ServiceNetworkConfig{"frontend": {}}}}
+	project := &types.Project{
+		Name:     "myproject",
+		Networks: types.Networks{"frontend": {Name: "myproject_frontend", Driver: "overlay"}},
+		Services: types.Services{"web": web},
+	}
+	detached := networkAttachedContainer(t, web, "c1aabbccddee")
+	detached.State = container.StateExited
+	detached.ConnectedNetworks = map[string]string{}
+	observed := &observedState{
+		ProjectName: "myproject",
+		Containers:  map[string][]observedContainer{"web": {detached}},
+		Networks: map[string][]observedNetwork{
+			"frontend": {{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}},
+		},
+		Volumes: map[string][]observedVolume{},
+	}
+
+	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	// RemoveNetwork still waits for the stop, which stands in for the missing
+	// disconnect. The detached container also counts as a network mismatch, so
+	// it is recreated on top of being reconnected.
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:web:1, StopContainer, network frontend config changed
+[1] -> #2 network:frontend, RemoveNetwork, config hash diverged
+[2] -> #3 network:frontend, CreateNetwork, recreate after config change
+[3] -> #4 service:web:1, ConnectNetwork, network frontend recreate
+[3] -> #5 service:web:1, CreateContainer, config changed (tmpName) [recreate:web:1]
+[1,4,5] -> #6 service:web:1, RemoveContainer, replaced by #5 [recreate:web:1]
+[6] -> #7 service:web:1, RenameContainer, finalize recreate [recreate:web:1]
+`)+"\n")
+}
+
+// Only the replica that lost its attachment skips the disconnect: the one still
+// attached keeps its stop → disconnect chain, and the removal waits for both.
+func TestReconcileNetworks_DivergedDisconnectsOnlyAttachedReplicas(t *testing.T) {
+	web := types.ServiceConfig{Name: "web", Scale: intPtr(2), ContainerSpec: types.ContainerSpec{Networks: map[string]*types.ServiceNetworkConfig{"frontend": {}}}}
+	project := &types.Project{
+		Name:     "myproject",
+		Networks: types.Networks{"frontend": {Name: "myproject_frontend", Driver: "overlay"}},
+		Services: types.Services{"web": web},
+	}
+	detached := networkAttachedContainer(t, web, "c1aabbccddee")
+	detached.ConnectedNetworks = map[string]string{}
+	attached := networkAttachedContainer(t, web, "c2aabbccddee")
+	attached.Number = 2
+	attached.Summary.Labels[api.ContainerNumberLabel] = "2"
+	observed := &observedState{
+		ProjectName: "myproject",
+		Containers:  map[string][]observedContainer{"web": {detached, attached}},
+		Networks: map[string][]observedNetwork{
+			"frontend": {{ID: "net1", Name: "myproject_frontend", ConfigHash: "oldhash"}},
+		},
+		Volumes: map[string][]observedVolume{},
+	}
+
+	plan, err := reconcile(t.Context(), project, observed, defaultReconcileOptions(), noPrompt)
+	assert.NilError(t, err)
+
+	assert.Equal(t, plan.String(), strings.TrimSpace(`
+[] -> #1 service:web:1, StopContainer, network frontend config changed
+[] -> #2 service:web:2, StopContainer, network frontend config changed
+[2] -> #3 service:web:2, DisconnectNetwork, network frontend recreate
+[1,3] -> #4 network:frontend, RemoveNetwork, config hash diverged
+[4] -> #5 network:frontend, CreateNetwork, recreate after config change
+[5] -> #6 service:web:1, ConnectNetwork, network frontend recreate
+[5] -> #7 service:web:2, ConnectNetwork, network frontend recreate
+[5] -> #8 service:web:1, CreateContainer, config changed (tmpName) [recreate:web:1]
+[1,6,8] -> #9 service:web:1, RemoveContainer, replaced by #8 [recreate:web:1]
+[9] -> #10 service:web:1, RenameContainer, finalize recreate [recreate:web:1]
 `)+"\n")
 }
 

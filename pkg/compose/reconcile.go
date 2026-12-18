@@ -374,7 +374,8 @@ func (r *reconciler) planCreateNetwork(key string, networkConfig *types.NetworkC
 //	stop containers → disconnect containers → remove network → create network → connect containers
 //
 // Attached containers must be disconnected before the network can be removed
-// (Docker refuses to remove a network with active endpoints) and are reconnected
+// (Docker refuses to remove a network with active endpoints; one already detached
+// is not disconnected again) and are reconnected
 // to the fresh network afterwards — they keep their identity and are not
 // recreated: a network definition change alone is not a reason to lose
 // container state.
@@ -390,8 +391,11 @@ func (r *reconciler) planRecreateNetworks(keys []string) {
 		desired := r.project.Networks[key]
 		containers := r.containersForServices(r.servicesUsingNetwork(key))
 
-		// Stop then disconnect every attached container.
-		var disconnectNodes []*planning.PlanNode
+		// Stop every container, then disconnect those still attached: one that a
+		// previous run already detached (and failed to reconnect) can't be
+		// disconnected again. detachNodes[i] is the node after which containers[i]
+		// has left the old network.
+		var detachNodes []*planning.PlanNode
 		for i := range containers {
 			oc := &containers[i]
 			resID := serviceReplicaID(oc.Summary.Labels[api.ServiceLabel], oc.Number)
@@ -406,13 +410,17 @@ func (r *reconciler) planRecreateNetworks(keys []string) {
 				})
 				r.stoppedByPlan[oc.ID] = stopNode
 			}
-			disconnectNodes = append(disconnectNodes, r.plan.AddNode(planning.Operation{
-				Type:       planning.OpDisconnectNetwork,
-				ResourceID: resID,
-				Cause:      fmt.Sprintf("network %s recreate", key),
-				Container:  &oc.Summary,
-				Name:       observed.Name,
-			}, "", stopNode))
+			detachNode := stopNode
+			if oc.ConnectedNetworks[observed.Name] != "" {
+				detachNode = r.plan.AddNode(planning.Operation{
+					Type:       planning.OpDisconnectNetwork,
+					ResourceID: resID,
+					Cause:      fmt.Sprintf("network %s recreate", key),
+					Container:  &oc.Summary,
+					Name:       observed.Name,
+				}, "", stopNode)
+			}
+			detachNodes = append(detachNodes, detachNode)
 		}
 
 		// A rename (the live network has a different name than desired) does not
@@ -436,7 +444,7 @@ func (r *reconciler) planRecreateNetworks(keys []string) {
 			Cause:      removeCause,
 			Name:       observed.Name,
 			BestEffort: rename,
-		}, "", disconnectNodes...)
+		}, "", detachNodes...)
 
 		var createDeps []*planning.PlanNode
 		if !rename {
@@ -464,7 +472,7 @@ func (r *reconciler) planRecreateNetworks(keys []string) {
 			serviceCopy := r.project.Services[serviceName]
 			deps := []*planning.PlanNode{createNode}
 			if rename {
-				deps = append(deps, disconnectNodes[i])
+				deps = append(deps, detachNodes[i])
 			}
 			connectNode := r.plan.AddNode(planning.Operation{
 				Type:       planning.OpConnectNetwork,
