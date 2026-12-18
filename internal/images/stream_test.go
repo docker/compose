@@ -42,3 +42,47 @@ func TestProgressPercent(t *testing.T) {
 	assert.Equal(t, progressPercent(50, 200), 25)
 	assert.Equal(t, progressPercent(300, 200), 100)
 }
+
+func TestProgressText(t *testing.T) {
+	tests := []struct {
+		name     string
+		progress jsonstream.Progress
+		expected string
+	}{
+		{
+			name:     "nothing reported",
+			progress: jsonstream.Progress{},
+			expected: "",
+		},
+		{
+			name:     "bytes with total",
+			progress: jsonstream.Progress{Current: 12_000_000, Total: 30_000_000},
+			expected: "    12MB/30MB",
+		},
+		{
+			name:     "bytes without total",
+			progress: jsonstream.Progress{Current: 12_000_000},
+			expected: "    12MB",
+		},
+		{
+			name:     "bytes past the reported total",
+			progress: jsonstream.Progress{Current: 40_000_000, Total: 30_000_000},
+			expected: "    40MB",
+		},
+		{
+			name:     "units with total",
+			progress: jsonstream.Progress{Current: 12, Total: 30, Units: "Mb"},
+			expected: "12/30 Mb",
+		},
+		{
+			name:     "units past the reported total",
+			progress: jsonstream.Progress{Current: 40, Total: 30, Units: "Mb"},
+			expected: "40 Mb",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, progressText(&tc.progress), tc.expected)
+		})
+	}
+}

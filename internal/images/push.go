@@ -173,14 +173,14 @@ func progressText(p *jsonstream.Progress) string {
 		return ""
 	case p.Units == "": // no units, use bytes
 		current := units.HumanSize(float64(p.Current))
-		if p.Total <= 0 || p.Total > p.Current {
+		if p.Total <= 0 || p.Current > p.Total {
 			// remove total display if the reported current is wonky.
 			return fmt.Sprintf("%8v", current)
 		}
 		total := units.HumanSize(float64(p.Total))
 		return fmt.Sprintf("%8v/%v", current, total)
 	default:
-		if p.Total <= 0 || p.Total > p.Current {
+		if p.Total <= 0 || p.Current > p.Total {
 			// remove total display if the reported current is wonky.
 			return fmt.Sprintf("%d %s", p.Current, p.Units)
 		}
