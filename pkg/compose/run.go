@@ -156,8 +156,8 @@ func (s *composeService) doPrepareRun(ctx context.Context, project *types.Projec
 	service.ContainerName = options.Name
 	applyRunOptions(project, &service, options)
 
-	if err := s.stdin().CheckTty(options.Interactive, service.Tty); err != nil {
-		return prepareRunResult{}, err
+	if options.Interactive && service.Tty && !s.stdin().IsTerminal() {
+		return prepareRunResult{}, errors.New("cannot attach stdin to a TTY-enabled container because stdin is not a terminal")
 	}
 
 	slug := stringid.GenerateRandomID()
