@@ -62,12 +62,23 @@ func WithDryRun() TermOption {
 	return func(w *termWriter) { w.dryRun = true }
 }
 
+// WithOSCProgress enables OSC 7501 reports alongside the visible progress UI.
+// Enable it only when the output stream is a terminal.
+func WithOSCProgress(enabled bool) TermOption {
+	return func(w *termWriter) { w.oscProgress = enabled }
+}
+
+const oscProgressID = "docker-compose"
+
 type termWriter struct {
 	mu       sync.Mutex
 	out      io.Writer
 	info     io.Writer
 	detached bool
 	dryRun   bool
+
+	oscProgress    bool
+	lastOSCPercent *int
 
 	tree        taskTree
 	scr         screen
@@ -104,6 +115,7 @@ func (w *termWriter) Start(ctx context.Context, operation string) {
 		w.stopTicks()
 		w.stopTicks = nil
 	}
+	w.clearOSCProgress()
 	// Build suspension is scoped to a cycle: a new operation must not stay
 	// silent because the previous one ended mid-build.
 	if w.suspended {
@@ -130,7 +142,9 @@ func (w *termWriter) refresh(ctx context.Context, exited chan<- struct{}) {
 			return
 		case <-ticker.C:
 			w.mu.Lock()
-			w.repaint()
+			if w.repaint() && w.oscProgress {
+				w.reportOSCProgress()
+			}
 			w.mu.Unlock()
 		}
 	}
@@ -145,6 +159,7 @@ func (w *termWriter) Done(string, bool) {
 	exited := w.ticksExited
 	w.ticksExited = nil
 	w.repaint() // leave the final state on screen
+	w.clearOSCProgress()
 	w.operation = ""
 	// The tree and the screen survive: a follow-up operation on the same
 	// writer (`up` chains create and start) extends the same block.
@@ -183,6 +198,7 @@ func (w *termWriter) handle(e api.Resource) {
 	// build is in flight, and once it's over start a fresh block below
 	// whatever buildkit wrote instead of repainting over it.
 	if e.Text == api.StatusBuilding {
+		w.clearOSCProgress()
 		w.suspended = true
 	} else if w.suspended {
 		w.unsuspend()
@@ -207,9 +223,9 @@ func (w *termWriter) unsuspend() {
 	w.scr.reset()
 }
 
-func (w *termWriter) repaint() {
+func (w *termWriter) repaint() bool {
 	if w.suspended || w.operation == "" || len(w.tree.nodes) == 0 {
-		return
+		return false
 	}
 	width, height := w.size()
 	lines := layoutFrame(&w.tree, w.operation, layoutOpts{
@@ -219,4 +235,25 @@ func (w *termWriter) repaint() {
 		now:    w.now(),
 	})
 	w.scr.paint(lines, width)
+	return true
+}
+
+func (w *termWriter) reportOSCProgress() {
+	done, total := w.tree.counts()
+	percent := done * 100 / total
+	if w.lastOSCPercent != nil && *w.lastOSCPercent == percent {
+		return
+	}
+	_, _ = fmt.Fprintf(w.out, "\x1b]7501;state=working:id=%s:app=%s:progress=%d\x1b\\", oscProgressID, oscProgressID, percent)
+	w.lastOSCPercent = &percent
+}
+
+func (w *termWriter) clearOSCProgress() {
+	if w.lastOSCPercent == nil {
+		return
+	}
+	// A Compose command may run another operation or begin streaming logs.
+	// Clear our operation's record without touching other programs' records.
+	_, _ = fmt.Fprintf(w.out, "\x1b]7501;state=clear:id=%s\x1b\\", oscProgressID)
+	w.lastOSCPercent = nil
 }
