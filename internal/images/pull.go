@@ -27,7 +27,6 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/platforms"
 	"github.com/distribution/reference"
-	"github.com/docker/go-units"
 	"github.com/moby/moby/api/types/jsonstream"
 	"github.com/moby/moby/client"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -634,7 +633,7 @@ func toPullProgressEvent(parent string, jm jsonstream.Message, events api.EventP
 		status = api.Error
 		details = jm.Error.Message
 	} else {
-		details = units.HumanSize(float64(jm.Progress.Current))
+		details = progress.ProgressText(jm.Progress)
 	}
 
 	events.On(api.Resource{

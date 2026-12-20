@@ -20,9 +20,55 @@ package progress
 
 import (
 	"context"
+	"fmt"
+	"strings"
+
+	"github.com/docker/go-units"
+	"github.com/moby/moby/api/types/jsonstream"
 
 	"github.com/docker/compose/v5/pkg/api"
 )
+
+// progressBarWidth is the number of cells of the bar ProgressText draws.
+const progressBarWidth = 50
+
+// ProgressText renders as text the progress the engine reports for a layer
+// while an image is pulled or pushed: a bar, then the counts. It follows the
+// format of [jsonmessage.JSONProgress.String()], dropped by the move to
+// moby/moby/api, minus the remaining time estimate.
+//
+// [jsonmessage.JSONProgress.String()]: https://github.com/moby/moby/blob/v28.5.2/pkg/jsonmessage/jsonmessage.go#L54-L117
+func ProgressText(p *jsonstream.Progress) string {
+	if p.Current <= 0 && p.Total <= 0 {
+		return ""
+	}
+	if p.Total <= 0 {
+		return progressCounts(p.Current, 0, p.Units)
+	}
+
+	percentage := min(max(int(float64(p.Current)/float64(p.Total)*100)/2, 0), progressBarWidth)
+	bar := fmt.Sprintf("[%s>%s] ", strings.Repeat("=", percentage), strings.Repeat(" ", progressBarWidth-percentage))
+	if p.HideCounts {
+		return bar
+	}
+	return bar + progressCounts(p.Current, p.Total, p.Units)
+}
+
+// progressCounts renders current, and total when positive, in the given units
+// (bytes when empty). total is dropped when current ran past it, as the engine
+// reports wonky values then.
+func progressCounts(current, total int64, unit string) string {
+	if unit != "" {
+		if total <= 0 || current > total {
+			return fmt.Sprintf("%d %s", current, unit)
+		}
+		return fmt.Sprintf("%d/%d %s", current, total, unit)
+	}
+	if total <= 0 || current > total {
+		return fmt.Sprintf("%8v", units.HumanSize(float64(current)))
+	}
+	return fmt.Sprintf("%8v/%v", units.HumanSize(float64(current)), units.HumanSize(float64(total)))
+}
 
 // New builds an event about a resource; reason, if given, is kept as its details.
 func New(id string, status api.EventStatus, text string, reason ...string) api.Resource {
