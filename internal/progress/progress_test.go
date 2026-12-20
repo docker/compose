@@ -19,6 +19,7 @@ package progress
 import (
 	"testing"
 
+	"github.com/moby/moby/api/types/jsonstream"
 	"gotest.tools/v3/assert"
 
 	"github.com/docker/compose/v5/pkg/api"
@@ -38,4 +39,57 @@ func TestEvents(t *testing.T) {
 	assert.DeepEqual(t, Error("web", "boom"), api.Resource{ID: "web", Status: api.Error, Text: api.StatusError, Details: "boom"})
 	assert.DeepEqual(t, New("web", api.Warning, "Skipped", "why"), api.Resource{ID: "web", Status: api.Warning, Text: "Skipped", Details: "why"})
 	assert.DeepEqual(t, New("web", api.Warning, "Skipped"), api.Resource{ID: "web", Status: api.Warning, Text: "Skipped"})
+}
+
+func TestProgressText(t *testing.T) {
+	testCases := []struct {
+		name     string
+		progress jsonstream.Progress
+		expected string
+	}{
+		{
+			name:     "nothing reported yet",
+			expected: "",
+		},
+		{
+			name:     "current only",
+			progress: jsonstream.Progress{Current: 12_000_000},
+			expected: "    12MB",
+		},
+		{
+			name:     "current only, with units",
+			progress: jsonstream.Progress{Current: 12, Units: "layers"},
+			expected: "12 layers",
+		},
+		{
+			name:     "current and total",
+			progress: jsonstream.Progress{Current: 12_000_000, Total: 30_000_000},
+			expected: "[====================>                              ]     12MB/30MB",
+		},
+		{
+			name:     "current and total, with units",
+			progress: jsonstream.Progress{Current: 12, Total: 30, Units: "layers"},
+			expected: "[====================>                              ] 12/30 layers",
+		},
+		{
+			name:     "completed",
+			progress: jsonstream.Progress{Current: 30_000_000, Total: 30_000_000},
+			expected: "[==================================================>]     30MB/30MB",
+		},
+		{
+			name:     "counts hidden",
+			progress: jsonstream.Progress{Current: 12_000_000, Total: 30_000_000, HideCounts: true},
+			expected: "[====================>                              ] ",
+		},
+		{
+			name:     "current over total",
+			progress: jsonstream.Progress{Current: 30_000_000, Total: 20_000_000},
+			expected: "[==================================================>]     30MB",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, ProgressText(&tc.progress), tc.expected)
+		})
+	}
 }

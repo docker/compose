@@ -42,3 +42,19 @@ func TestProgressPercent(t *testing.T) {
 	assert.Equal(t, progressPercent(50, 200), 25)
 	assert.Equal(t, progressPercent(300, 200), 100)
 }
+
+// TestProgressEventsCarryLayerTotal checks that the layer events of a pull and
+// of a push carry the engine's progress, total included: pull as the details
+// of the event, push as its text.
+func TestProgressEventsCarryLayerTotal(t *testing.T) {
+	layerProgress := &jsonstream.Progress{Current: 12_000_000, Total: 30_000_000}
+	const expected = "[====================>                              ]     12MB/30MB"
+	events := &recordingEventProcessor{}
+
+	toPullProgressEvent("Image app", jsonstream.Message{ID: "layer", Status: downloadingPhase, Progress: layerProgress}, events)
+	assert.DeepEqual(t, events.entries, []string{"layer: Downloading " + expected})
+
+	events = &recordingEventProcessor{}
+	toPushProgressEvent("Image app", jsonstream.Message{ID: "layer", Status: "Pushing", Progress: layerProgress}, events)
+	assert.DeepEqual(t, events.entries, []string{"layer: " + expected})
+}

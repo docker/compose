@@ -40,7 +40,8 @@ import (
 	"github.com/docker/compose/v5/pkg/mocks"
 )
 
-// recordingEventProcessor keeps the events it receives, rendered as "ID: Text".
+// recordingEventProcessor keeps the events it receives, rendered as
+// "ID: Text Details", as the plain progress writes them.
 type recordingEventProcessor struct {
 	mu      sync.Mutex
 	entries []string
@@ -53,14 +54,14 @@ func (r *recordingEventProcessor) On(events ...api.Resource) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, e := range events {
-		r.entries = append(r.entries, e.ID+": "+e.Text)
+		r.entries = append(r.entries, strings.TrimSuffix(e.ID+": "+e.Text+" "+e.Details, " "))
 	}
 }
 
 func (r *recordingEventProcessor) contains(entry string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Contains(r.entries, entry)
+	return slices.ContainsFunc(r.entries, func(candidate string) bool { return strings.HasPrefix(candidate, entry) })
 }
 
 // pushResponse is the stream of an image push, as the daemon answers it: always a 200, a failure
