@@ -51,7 +51,7 @@ func TestNewDockerPatternMatcher(t *testing.T) {
 			patterns:     []string{"*", "!file.txt"},
 			expectedErr:  false,
 			expectedRoot: "/repo",
-			expectedPat:  []string{"!/repo/file.txt"},
+			expectedPat:  []string{"/repo/*", "!/repo/file.txt"},
 		},
 		{
 			name:         "No patterns",
@@ -104,5 +104,45 @@ func TestNewDockerPatternMatcher(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDockerPathMatcherAllowList(t *testing.T) {
+	m, err := NewDockerPatternMatcher("/repo", []string{"*", "!src"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		path string
+		want bool
+	}{
+		{path: "/repo/src", want: false},
+		{path: "/repo/src/index.js", want: false},
+		{path: "/repo/.env", want: true},
+		{path: "/repo/data/log", want: true},
+		{path: "/repo/node_modules/pkg/index.js", want: true},
+	} {
+		got, err := m.Matches(tt.path)
+		if err != nil {
+			t.Fatalf("Matches(%q) returned error: %v", tt.path, err)
+		}
+		if got != tt.want {
+			t.Errorf("Matches(%q) = %v, want %v", tt.path, got, tt.want)
+		}
+	}
+
+	m, err = NewDockerPatternMatcher("/repo", []string{"*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/repo/.env", "/repo/src/index.js"} {
+		got, err := m.Matches(path)
+		if err != nil {
+			t.Fatalf("Matches(%q) returned error: %v", path, err)
+		}
+		if !got {
+			t.Errorf("Matches(%q) = false, want true", path)
+		}
 	}
 }
