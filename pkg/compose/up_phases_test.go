@@ -98,6 +98,9 @@ type interactiveUpDaemon struct {
 	// it is stopped once started; stopEndsContainer, whatever its state
 	stopEndsStartedContainer bool
 	stopEndsContainer        bool
+	// stopGate, when set, holds ContainerStop until it is closed or the
+	// container killed
+	stopGate chan struct{}
 	// exitCode is the exit code of the container when it exits, "0" if unset
 	exitCode string
 }
@@ -254,19 +257,14 @@ func expectInteractiveUpDaemon(t *testing.T, apiClient *mocks.MockAPIClient) *in
 	// a teardown (the test giving up on a hung up) must not trip the mock
 	apiClient.EXPECT().ContainerStop(gomock.Any(), "c1", gomock.Any()).AnyTimes().
 		DoAndReturn(func(context.Context, string, client.ContainerStopOptions) (client.ContainerStopResult, error) {
-			d.record("stop")
-			if d.stopEndsContainer {
-				d.eventLog.emit(containerMessage(events.ActionDie, "c1", "test-web-1", "web", map[string]string{"exitCode": "143"}))
-			} else if d.stopEndsStartedContainer {
-				select {
-				case <-d.started:
-					d.eventLog.emit(containerMessage(events.ActionDie, "c1", "test-web-1", "web", map[string]string{"exitCode": "143"}))
-				default:
-				}
-			}
+			d.containerStop()
 			return client.ContainerStopResult{}, nil
 		})
-	apiClient.EXPECT().ContainerKill(gomock.Any(), "c1", gomock.Any()).AnyTimes().Return(client.ContainerKillResult{}, nil)
+	apiClient.EXPECT().ContainerKill(gomock.Any(), "c1", gomock.Any()).AnyTimes().
+		DoAndReturn(func(context.Context, string, client.ContainerKillOptions) (client.ContainerKillResult, error) {
+			d.record("kill")
+			return client.ContainerKillResult{}, nil
+		})
 
 	// the container exits right after it starts
 	apiClient.EXPECT().ContainerStart(gomock.Any(), "c1", gomock.Any()).AnyTimes().
@@ -325,6 +323,26 @@ func (d *interactiveUpDaemon) containerStart(t *testing.T, labels map[string]str
 	})
 	t.Cleanup(func() { timer.Stop() })
 	return nil
+}
+
+func (d *interactiveUpDaemon) containerStop() {
+	d.record("stop")
+	if d.stopGate != nil {
+		select {
+		case <-d.stopGate:
+		case <-d.callSignal("kill"):
+		}
+	}
+	die := containerMessage(events.ActionDie, "c1", "test-web-1", "web", map[string]string{"exitCode": "143"})
+	if d.stopEndsContainer {
+		d.eventLog.emit(die)
+	} else if d.stopEndsStartedContainer {
+		select {
+		case <-d.started:
+			d.eventLog.emit(die)
+		default:
+		}
+	}
 }
 
 // progressRecorder records the lifetime of the progress scopes ("up") in the

@@ -1,0 +1,18 @@
+services:
+  # turns healthy while it is being stopped
+  api:
+    image: alpine
+    init: true
+    command: sh -c "trap '' TERM; echo ready; sleep 4; touch /healthy; while :; do sleep 1; done"
+    stop_grace_period: 8s
+    healthcheck:
+      test: test -f /healthy
+      interval: 1s
+      retries: 60
+  worker:
+    image: alpine
+    init: true
+    command: sleep infinity
+    depends_on:
+      api:
+        condition: service_healthy
