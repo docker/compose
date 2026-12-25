@@ -15,7 +15,7 @@ require (
 	github.com/creack/pty v1.1.24
 	github.com/distribution/reference v0.6.0
 	github.com/docker/cli v29.10.2+incompatible
-	github.com/docker/cli-docs-tool v0.11.0
+	github.com/docker/cli-docs-tool v0.12.0
 	github.com/docker/go-units v0.5.0
 	github.com/docker/secrets-engine/client v1.1.1
 	github.com/docker/secrets-engine/secrets v1.0.0
