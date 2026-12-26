@@ -19,6 +19,7 @@
 package e2e
 
 import (
+	"syscall"
 	"testing"
 	"time"
 )
@@ -72,6 +73,14 @@ func TestUpInteractiveWaitsForHealthy(t *testing.T) {
 			StdoutContains("web-saw-ready"),
 			OutputNotContains("web-too-early"),
 			ServiceState("web", "exited"))
+}
+
+func TestUpInterruptedStopsLateStarter(t *testing.T) {
+	NewScenario(t, "an interrupted up must not leave a service that starts during the teardown running").
+		Step("up is interrupted before the dependency of the worker is healthy",
+			ComposeCmd("up", "--menu=false").SignaledOnOutput(syscall.SIGINT, "ready").SignalAfter(time.Second).Within(60*time.Second).MayFail(),
+			ServiceState("api", "exited"),
+			ServiceState("worker", "exited"))
 }
 
 func TestUpInteractiveRecreateStreamsNewContainer(t *testing.T) {

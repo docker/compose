@@ -244,12 +244,15 @@ type upSession struct {
 	exitCode     int
 
 	// eventLoopEnded is set once runEventLoop returned: it no longer reacts to
-	// an interruption. globalCtx being done does not tell that: it is a child of
-	// the caller's ctx, so an interruption cancels it too, before the loop reacts.
+	// an interruption. globalCtx being done does not tell that: the loop may not
+	// have seen it yet.
 	eventLoopEnded atomic.Bool
 	// startReturned is closed once the Start phase returned, see
 	// awaitStartReturned.
 	startReturned chan struct{}
+	// guarded by mu
+	lateStops     int
+	lateStopsIdle chan struct{}
 }
 
 // runInteractiveUp sets up the attach/printer/monitor session around the
@@ -291,8 +294,9 @@ func (s *composeService) runInteractiveUp(ctx context.Context, created *createdU
 		navigationMenu.EnableWatch(options.Start.Watch, watcher)
 	}
 
-	// global context to handle canceling goroutines
-	globalCtx, cancel := context.WithCancel(ctx)
+	// global context to handle canceling goroutines, detached from ctx as the
+	// session must outlive an interruption to handle a second one
+	globalCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
 
 	if navigationMenu != nil {
@@ -324,7 +328,7 @@ func (s *composeService) runInteractiveUp(ctx context.Context, created *createdU
 	}
 
 	if options.Start.Watch && watcher != nil {
-		if err := watcher.Start(globalCtx); err != nil {
+		if err := watcher.Start(ctx); err != nil {
 			// cancel the global context to terminate background goroutines
 			cancel()
 			_ = u.eg.Wait()
@@ -355,7 +359,10 @@ func (s *composeService) runInteractiveUp(ctx context.Context, created *createdU
 		monitor.WithListener(u.captureExitCodeFrom())
 	}
 
+	// nothing is started yet: an interruption ends the session
+	stopCanceling := context.AfterFunc(ctx, cancel)
 	containers, err := s.attach(globalCtx, project, u.printer.HandleEvent, options.Start.AttachTo)
+	stopCanceling()
 	if err != nil {
 		cancel()
 		_ = u.eg.Wait()
@@ -372,7 +379,7 @@ func (s *composeService) runInteractiveUp(ctx context.Context, created *createdU
 	// answers with a time that can't be used fails the command without any
 	// container started. A daemon that can't be asked doesn't (see
 	// ReadDaemonTime): the monitor then follows live events.
-	if err := monitor.ReadDaemonTime(globalCtx); err != nil {
+	if err := monitor.ReadDaemonTime(ctx); err != nil {
 		cancel()
 		_ = u.eg.Wait()
 		return err
@@ -387,7 +394,7 @@ func (s *composeService) runInteractiveUp(ctx context.Context, created *createdU
 		// it. The containers having exited, every follow stream terminates
 		// on its own at EOF — give them a bounded window to drain before
 		// the context comes down (immediately skipped when the context is
-		// already canceled, e.g. Ctrl-C).
+		// already canceled, e.g. on a detach).
 		drained := make(chan struct{})
 		go func() {
 			u.logStreams.Wait()
@@ -527,17 +534,27 @@ func (u *upSession) appendErr(err error) {
 
 // runEventLoop reacts to cancellation and SIGINT/SIGTERM until
 // the application terminates: a first interruption triggers a graceful stop,
-// a second one kills the services.
+// a second one kills the services. A single Ctrl+C both cancels ctx and sends
+// a signal, so only signals are counted.
 func (u *upSession) runEventLoop(ctx context.Context) error {
 	defer u.eventLoopEnded.Store(true)
 	first := true
+	signaled := false
+	interrupted := ctx.Done()
 	gracefulTeardown := func() {
+		if !first {
+			return
+		}
 		first = false
 		u.events.On(progress.New(api.ResourceCompose, api.Working, api.StatusStopping, "Gracefully Stopping... press Ctrl+C again to force"))
-		// set before stopApplication's listing so stopLateStarters is armed
+		// set before stopServices' listing so stopLateStarters is armed
 		// no later than the sweep it must catch stragglers for.
 		u.isTerminated.Store(true)
-		u.stopApplication()
+		u.eg.Go(func() error {
+			u.stopServices()
+			u.endInterrupted()
+			return nil
+		})
 	}
 
 	for {
@@ -547,20 +564,19 @@ func (u *upSession) runEventLoop(ctx context.Context) error {
 				return u.watcher.Stop()
 			}
 			return nil
-		case <-ctx.Done():
-			if first {
-				gracefulTeardown()
-			}
+		case <-interrupted:
+			interrupted = nil
+			gracefulTeardown()
 		case <-u.signalChan:
-			if first {
-				if u.menu != nil {
-					_ = u.menu.Close()
-				}
-				gracefulTeardown()
-				break
+			if signaled {
+				u.killApplication()
+				return nil
 			}
-			u.killApplication()
-			return nil
+			signaled = true
+			if u.menu != nil {
+				_ = u.menu.Close()
+			}
+			gracefulTeardown()
 		}
 	}
 }
@@ -569,14 +585,51 @@ func (u *upSession) runEventLoop(ctx context.Context) error {
 // background; the error is collected for the final report.
 func (u *upSession) stopApplication() {
 	u.eg.Go(func() error {
-		err := u.stop(context.WithoutCancel(u.globalCtx), u.project.Name, api.StopOptions{
-			Services: u.options.Create.Services,
-			Project:  u.project,
-			Timeout:  u.options.Create.Timeout,
-		}, u.printer.HandleEvent)
-		u.appendErr(err)
+		u.stopServices()
 		return nil
 	})
+}
+
+func (u *upSession) stopServices() {
+	err := u.stop(context.WithoutCancel(u.globalCtx), u.project.Name, api.StopOptions{
+		Services: u.options.Create.Services,
+		Project:  u.project,
+		Timeout:  u.options.Create.Timeout,
+	}, u.printer.HandleEvent)
+	u.appendErr(err)
+}
+
+// endInterrupted ends the session if the monitor doesn't shortly after the
+// services are stopped: it may follow containers the stop leaves alone (orphans).
+// It waits for the stops of late starters, which a second interruption must
+// still be able to kill.
+func (u *upSession) endInterrupted() {
+	u.awaitStartReturned()
+	select {
+	case <-time.After(u.drainTimeout()):
+	case <-u.globalCtx.Done():
+	}
+	u.cancelOnceLateStopsReturned()
+}
+
+// cancelOnceLateStopsReturned cancels under mu, so that no late stop is counted
+// between the check and the cancel.
+func (u *upSession) cancelOnceLateStopsReturned() {
+	for {
+		u.mu.Lock()
+		if u.lateStops == 0 {
+			u.cancel()
+			u.mu.Unlock()
+			return
+		}
+		idle := u.lateStopsIdle
+		u.mu.Unlock()
+		select {
+		case <-idle:
+		case <-u.globalCtx.Done():
+			return
+		}
+	}
 }
 
 // killApplication kills the application services in background; the error is
@@ -652,7 +705,21 @@ func isLateStarter(event api.ContainerEvent, terminated bool) bool {
 // stopLateStarter stops one service started after termination swept the
 // application — see stopLateStarters.
 func (u *upSession) stopLateStarter(service string) {
+	u.mu.Lock()
+	if u.lateStops == 0 {
+		u.lateStopsIdle = make(chan struct{})
+	}
+	u.lateStops++
+	u.mu.Unlock()
 	u.eg.Go(func() error {
+		defer func() {
+			u.mu.Lock()
+			u.lateStops--
+			if u.lateStops == 0 {
+				close(u.lateStopsIdle)
+			}
+			u.mu.Unlock()
+		}()
 		err := u.stop(context.WithoutCancel(u.globalCtx), u.project.Name, api.StopOptions{
 			Services: []string{service},
 			Project:  u.project,

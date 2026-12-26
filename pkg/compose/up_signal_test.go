@@ -72,30 +72,227 @@ func TestUpInteractiveDoesNotHandleSignalsDuringTheCreatePhase(t *testing.T) {
 	assert.Equal(t, h.daemon.indexOf("stop"), -1, "the application was stopped after a signal met during the Create phase: %v", h.daemon.recorded())
 }
 
+// interruptions tells whether an interruption also cancels the caller's context,
+// as the CLI does (see AdaptCmd) unless the navigation menu took the Ctrl+C.
+var interruptions = map[string]bool{"signal": false, "signal and canceled context": true}
+
 // TestUpInteractiveStopsAContainerThatStartsAfterTheTeardownSweep pins what a
 // graceful teardown does with a container whose start was already in flight
 // when it stopped the application: the one-shot sweep of the teardown misses
 // it, since it was not up yet, and it comes up right after. The session stops
 // it as it appears, rather than staying up for as long as it runs.
 //
-// The interruption is a real signal, the one the session itself handles (a
-// canceled context would end the session's monitor with it): the test takes it
-// too, so that it doesn't end the test process.
+// The interruption is a real signal, the one the session itself handles: the
+// test takes it too, so that it doesn't end the test process.
 func TestUpInteractiveStopsAContainerThatStartsAfterTheTeardownSweep(t *testing.T) {
+	for name, cancels := range interruptions {
+		t.Run(name, func(t *testing.T) {
+			mine := make(chan os.Signal, 1)
+			signal.Notify(mine, syscall.SIGINT)
+			defer signal.Stop(mine)
+
+			h := newInteractiveUpHarness(t)
+			h.daemon.startGate = make(chan struct{})
+			h.daemon.neverExits = true
+			h.daemon.stopEndsStartedContainer = true
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			// the goroutine may outlive the test: it reports through a channel the
+			// test reads, not through t
+			killErr := make(chan error, 1)
+			go func() {
+				select {
+				case <-h.daemon.callSignal("start-requested"):
+				case <-t.Context().Done():
+					return
+				}
+				if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+					killErr <- err
+					return
+				}
+				if cancels {
+					cancel()
+				}
+				// the sweep of the teardown, which finds the container not up yet
+				select {
+				case <-h.daemon.callSignal("stop"):
+				case <-t.Context().Done():
+					return
+				}
+				// the start goes through right after it
+				close(h.daemon.startGate)
+			}()
+
+			assert.NilError(t, h.upWith(t, ctx, cancel))
+			assert.Equal(t, callsOf(h.daemon, "stop"), 2, "the container that started after the sweep must be stopped too: %v", h.daemon.recorded())
+			select {
+			case err := <-killErr:
+				t.Error(err)
+			default:
+			}
+		})
+	}
+}
+
+func TestUpInteractiveSecondInterruptionKills(t *testing.T) {
+	for name, cancels := range interruptions {
+		t.Run(name, func(t *testing.T) {
+			mine := make(chan os.Signal, 2)
+			signal.Notify(mine, syscall.SIGINT)
+			defer signal.Stop(mine)
+
+			h := newInteractiveUpHarness(t)
+			h.daemon.neverExits = true
+			h.daemon.stopEndsContainer = true
+			h.daemon.stopGate = make(chan struct{})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			killErr := make(chan error, 1)
+			go func() {
+				select {
+				case <-h.daemon.callSignal("start"):
+				case <-t.Context().Done():
+					return
+				}
+				if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+					killErr <- err
+					return
+				}
+				if cancels {
+					cancel()
+				}
+				select {
+				case <-h.daemon.callSignal("stop"):
+				case <-t.Context().Done():
+					return
+				}
+				if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+					killErr <- err
+					return
+				}
+				select {
+				case <-h.daemon.callSignal("kill"):
+				case <-time.After(2 * time.Second):
+					close(h.daemon.stopGate)
+				case <-t.Context().Done():
+				}
+			}()
+
+			assert.NilError(t, h.upWith(t, ctx, cancel))
+			assert.Equal(t, callsOf(h.daemon, "kill"), 1, "the second interruption must kill the container: %v", h.daemon.recorded())
+			select {
+			case err := <-killErr:
+				t.Error(err)
+			default:
+			}
+		})
+	}
+}
+
+// TestUpInteractiveSecondInterruptionKillsALateStarterSlowToStop: the stop of a
+// late starter outlasts the drain window of an interrupted session.
+func TestUpInteractiveSecondInterruptionKillsALateStarterSlowToStop(t *testing.T) {
+	for name, cancels := range interruptions {
+		t.Run(name, func(t *testing.T) {
+			mine := make(chan os.Signal, 2)
+			signal.Notify(mine, syscall.SIGINT)
+			defer signal.Stop(mine)
+
+			h := newInteractiveUpHarness(t)
+			h.svc.logStreamDrainTimeout = 100 * time.Millisecond
+			h.daemon.startGate = make(chan struct{})
+			h.daemon.neverExits = true
+			h.daemon.stopEndsStartedContainer = true
+			h.daemon.stopGate = make(chan struct{})
+			h.daemon.gatesStartedOnly = true
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			killErr := make(chan error, 1)
+			go func() {
+				if err := interruptTwiceAroundASlowLateStop(t, h, cancels, cancel); err != nil {
+					killErr <- err
+				}
+			}()
+
+			assert.NilError(t, h.upWith(t, ctx, cancel))
+			assert.Equal(t, callsOf(h.daemon, "kill"), 1, "the second interruption must kill the late starter: %v", h.daemon.recorded())
+			select {
+			case err := <-killErr:
+				t.Error(err)
+			default:
+			}
+		})
+	}
+}
+
+// interruptTwiceAroundASlowLateStop may outlive the test: it reports through its
+// error, not through t.
+func interruptTwiceAroundASlowLateStop(t *testing.T, h *interactiveUpHarness, cancels bool, cancel context.CancelFunc) error {
+	reached := func(ch <-chan struct{}) bool {
+		select {
+		case <-ch:
+			return true
+		case <-t.Context().Done():
+			return false
+		}
+	}
+	if !reached(h.daemon.callSignal("start-requested")) {
+		return nil
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		return err
+	}
+	if cancels {
+		cancel()
+	}
+	// the sweep finds the container not started yet
+	if !reached(h.daemon.callSignal("stop")) {
+		return nil
+	}
+	close(h.daemon.startGate)
+	if !reached(h.daemon.callSignal("stop-held")) {
+		return nil
+	}
+	select {
+	case <-time.After(5 * h.svc.logStreamDrainTimeout):
+	case <-t.Context().Done():
+		return nil
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		return err
+	}
+	select {
+	case <-h.daemon.callSignal("kill"):
+	case <-time.After(2 * time.Second):
+		close(h.daemon.stopGate)
+	case <-t.Context().Done():
+	}
+	return nil
+}
+
+// TestUpInteractiveOneInterruptionDoesNotKill pins that the canceled context and
+// the signal of a single Ctrl+C count as one interruption.
+func TestUpInteractiveOneInterruptionDoesNotKill(t *testing.T) {
 	mine := make(chan os.Signal, 1)
 	signal.Notify(mine, syscall.SIGINT)
 	defer signal.Stop(mine)
 
 	h := newInteractiveUpHarness(t)
-	h.daemon.startGate = make(chan struct{})
 	h.daemon.neverExits = true
-	h.daemon.stopEndsStartedContainer = true
-	// the goroutine may outlive the test: it reports through a channel the test
-	// reads, not through t
+	h.daemon.stopEndsContainer = true
+	h.daemon.stopGate = make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	killErr := make(chan error, 1)
 	go func() {
 		select {
-		case <-h.daemon.callSignal("start-requested"):
+		case <-h.daemon.callSignal("start"):
+		case <-t.Context().Done():
+			return
+		}
+		cancel()
+		select {
+		case <-h.daemon.callSignal("stop"):
 		case <-t.Context().Done():
 			return
 		}
@@ -103,23 +300,41 @@ func TestUpInteractiveStopsAContainerThatStartsAfterTheTeardownSweep(t *testing.
 			killErr <- err
 			return
 		}
-		// the sweep of the teardown, which finds the container not up yet
 		select {
-		case <-h.daemon.callSignal("stop"):
+		case <-h.daemon.callSignal("kill"):
+		case <-time.After(300 * time.Millisecond):
+			close(h.daemon.stopGate)
 		case <-t.Context().Done():
-			return
 		}
-		// the start goes through right after it
-		close(h.daemon.startGate)
 	}()
 
-	assert.NilError(t, h.up(t))
-	assert.Equal(t, callsOf(h.daemon, "stop"), 2, "the container that started after the sweep must be stopped too: %v", h.daemon.recorded())
+	assert.NilError(t, h.upWith(t, ctx, cancel))
+	assert.Equal(t, callsOf(h.daemon, "kill"), 0, "a single interruption must leave the container its grace period: %v", h.daemon.recorded())
 	select {
 	case err := <-killErr:
 		t.Error(err)
 	default:
 	}
+}
+
+// TestUpInteractiveInterruptedEndsDespiteAContainerItDoesNotStop models an orphan
+// the monitor follows by a container whose stop emits no die event.
+func TestUpInteractiveInterruptedEndsDespiteAContainerItDoesNotStop(t *testing.T) {
+	h := newInteractiveUpHarness(t)
+	h.svc.logStreamDrainTimeout = 50 * time.Millisecond
+	h.daemon.neverExits = true
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		select {
+		case <-h.daemon.callSignal("start"):
+			cancel()
+		case <-t.Context().Done():
+		}
+	}()
+
+	assert.NilError(t, h.upWith(t, ctx, cancel))
+	assert.Assert(t, h.daemon.indexOf("stop") >= 0, "the interruption must stop the application: %v", h.daemon.recorded())
 }
 
 // TestUpInteractiveIgnoresTheStartPhaseErrorOfAnInterruptedUp pins that a
