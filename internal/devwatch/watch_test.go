@@ -773,3 +773,46 @@ func TestInitialSync_AllowListDockerignore(t *testing.T) {
 		})
 	}
 }
+
+// Regression test for #14658: rooting dockerFileIgnore and dotGitIgnore at
+// trigger.Path ensures an ancestor directory matching the custom Dockerfile's
+// basename (e.g. path: ./app with dockerfile: docker/app) does not exclude
+// every synced file under trigger.Path.
+func TestInitialSync_CustomDockerfileMatchesAncestor(t *testing.T) {
+	base := t.TempDir()
+	watchedDir := filepath.Join(base, "app")
+	for _, rel := range []string{"main.go", "lib/util.go", "docker/app"} {
+		full := filepath.Join(watchedDir, rel)
+		assert.NilError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		assert.NilError(t, os.WriteFile(full, []byte("content"), 0o600))
+	}
+
+	syncer := &fakeSyncer{synced: make(chan []*sync.PathMapping, 1)}
+	err := (&Service{}).initialSync(t.Context(), types.ServiceConfig{
+		Name: "svc",
+		WorkloadSpec: types.WorkloadSpec{
+			Build: &types.BuildConfig{
+				Context:    watchedDir,
+				Dockerfile: "docker/app",
+			},
+		},
+	}, types.Trigger{
+		Path:   watchedDir,
+		Action: types.WatchActionSync,
+		Target: "/app",
+	}, syncer)
+	assert.NilError(t, err)
+
+	gotPaths := <-syncer.synced
+	want := []*sync.PathMapping{
+		{
+			HostPath:      filepath.Join(watchedDir, "lib/util.go"),
+			ContainerPath: filepath.Join("/app", "lib/util.go"),
+		},
+		{
+			HostPath:      filepath.Join(watchedDir, "main.go"),
+			ContainerPath: filepath.Join("/app", "main.go"),
+		},
+	}
+	assert.DeepEqual(t, gotPaths, want)
+}
