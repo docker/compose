@@ -1040,33 +1040,18 @@ func scanComposeFileComments(scan, textScan secrets.Scanner, file, name string) 
 	if err != nil {
 		return nil, err
 	}
-	var comments []string
-	var walk func(node *yaml.Node)
-	walk = func(node *yaml.Node) {
-		for _, comment := range []string{node.HeadComment, node.LineComment, node.FootComment} {
-			if text := uncommentYAML(comment); text != "" {
-				comments = append(comments, text)
-			}
-		}
-		for _, child := range node.Content {
-			walk(child)
-		}
-	}
-	decoder := yaml.NewDecoder(bytes.NewReader(content))
-	for {
-		var root yaml.Node
-		if err := decoder.Decode(&root); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return nil, fmt.Errorf("failed to parse compose file %s: %w", file, err)
-		}
-		walk(&root)
+	comments, err := yamlComments(content)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse compose file %s: %w", file, err)
 	}
 
 	var allFindings []secrets.DetectedSecret
 	seen := map[string]bool{}
-	for _, text := range comments {
+	for _, comment := range comments {
+		text := uncommentYAML(comment)
+		if text == "" {
+			continue
+		}
 		var findings []secrets.DetectedSecret
 		for _, s := range []secrets.Scanner{scan, textScan} {
 			found, err := s.Scan(text)

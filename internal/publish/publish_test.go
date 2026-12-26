@@ -484,6 +484,74 @@ services:
 			want: []finding{{"token (comment in compose.yaml)", token}},
 		},
 		{
+			name: "comment after the document end",
+			files: map[string]string{
+				"compose.yaml": `name: test
+services:
+  app:
+    image: alpine
+...
+
+# token: ` + token + `
+`,
+			},
+			want: []finding{{"token (comment in compose.yaml)", token}},
+		},
+		{
+			name: "comment on the document end",
+			files: map[string]string{
+				"compose.yaml": `name: test
+services:
+  app:
+    image: alpine
+... # token: ` + token + `
+`,
+			},
+			want: []finding{{"token (comment in compose.yaml)", token}},
+		},
+		{
+			name: "opening line of flow collections",
+			files: map[string]string{
+				"compose.yaml": `name: test
+services:
+  app:
+    image: alpine
+    environment: [ # token: ` + token + `
+      "A=b",
+    ] # end of the sequence
+    labels: { # password: ` + password + `
+      a: b,
+    } # end of the mapping
+`,
+			},
+			want: []finding{
+				{"token (comment in compose.yaml)", token},
+				{"password (comment in compose.yaml)", password},
+			},
+		},
+		{
+			name: "adjacent foot comments",
+			files: map[string]string{
+				"compose.yaml": `name: test
+services:
+  app:
+    image: alpine
+    labels:
+      a: b
+    # token: ` + token + `
+  # end of the service
+
+      # password: ` + password + `
+
+volumes: {}
+`,
+			},
+			want: []finding{
+				{"token (comment in compose.yaml)", token},
+				{"password (comment in compose.yaml)", password},
+			},
+		},
+		{
 			name: "extends parent",
 			files: map[string]string{
 				"compose.yaml": `name: test
