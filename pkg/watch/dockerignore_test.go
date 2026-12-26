@@ -17,6 +17,7 @@
 package watch
 
 import (
+	"path/filepath"
 	"testing"
 )
 
@@ -51,7 +52,7 @@ func TestNewDockerPatternMatcher(t *testing.T) {
 			patterns:     []string{"*", "!file.txt"},
 			expectedErr:  false,
 			expectedRoot: "/repo",
-			expectedPat:  []string{"!/repo/file.txt"},
+			expectedPat:  []string{"/repo/*", "!/repo/file.txt"},
 		},
 		{
 			name:         "No patterns",
@@ -90,7 +91,7 @@ func TestNewDockerPatternMatcher(t *testing.T) {
 				// Compare patterns
 				actualPatterns := matcher.matcher.Patterns()
 				if len(actualPatterns) != len(tt.expectedPat) {
-					t.Errorf("expected patterns length: %v, got: %v", len(tt.expectedPat), len(actualPatterns))
+					t.Fatalf("expected patterns length: %v, got: %v", len(tt.expectedPat), len(actualPatterns))
 				}
 
 				for i, expectedPat := range tt.expectedPat {
@@ -101,6 +102,76 @@ func TestNewDockerPatternMatcher(t *testing.T) {
 					if actualPatternStr != expectedPat {
 						t.Errorf("expected pattern: %v, got: %v", expectedPat, actualPatterns[i])
 					}
+				}
+			}
+		})
+	}
+}
+
+func TestDockerPatternMatcherAllowListAndDenyList(t *testing.T) {
+	const root = "/repo"
+	tests := []struct {
+		name         string
+		dockerignore string
+		cases        map[string]bool
+	}{
+		{
+			name:         "allow-list (* then !src)",
+			dockerignore: "*\n!src\n",
+			cases: map[string]bool{
+				"data/log":        true,
+				"README.md":       true,
+				"src":             false,
+				"src/main.go":     false,
+				"src/sub/deep.go": false,
+			},
+		},
+		{
+			name:         "nested allow-list (* then !src/app)",
+			dockerignore: "*\n!src/app\n",
+			cases: map[string]bool{
+				"data/log":               true,
+				"src/other/foo.go":       true,
+				"src/app":                false,
+				"src/app/main.go":        false,
+				"src/app/nested/util.go": false,
+			},
+		},
+		{
+			name:         "allow-list with nested re-exclusion",
+			dockerignore: "*\n!src\nsrc/secret.txt\nsrc/tmp\n",
+			cases: map[string]bool{
+				"data/log":      true,
+				"src/main.go":   false,
+				"src/secret.txt": true,
+				"src/tmp/cache": true,
+			},
+		},
+		{
+			name:         "deny-list with nested exception",
+			dockerignore: "data\n*.log\n!data/keep.txt\n",
+			cases: map[string]bool{
+				"data/other.txt": true,
+				"data/keep.txt":  false,
+				"app.log":        true,
+				"src/main.go":    false,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			matcher, err := DockerIgnoreTesterFromContents(root, tt.dockerignore)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			for rel, wantIgnored := range tt.cases {
+				got, err := matcher.Matches(filepath.Join(root, rel))
+				if err != nil {
+					t.Fatalf("Matches(%q) returned error: %v", rel, err)
+				}
+				if got != wantIgnored {
+					t.Errorf("Matches(%q) = %v, want %v", rel, got, wantIgnored)
 				}
 			}
 		})

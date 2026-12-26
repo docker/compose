@@ -49,6 +49,10 @@ func TestDockerPathMatcherMatchesEntireDir(t *testing.T) {
 		{name: "exclusion deeper than the directory", patterns: []string{"node_modules", "!node_modules/pkg/keep"}, dir: "node_modules/other", want: true},
 		{name: "exclusion of the directory itself", patterns: []string{"node_modules", "!node_modules"}, dir: "node_modules", want: false},
 		{name: "allow-list pattern", patterns: []string{"*", "!src"}, dir: "src", want: false},
+		{name: "allow-list excluded dir", patterns: []string{"*", "!src"}, dir: "data", want: true},
+		{name: "nested allow-list parent dir", patterns: []string{"*", "!src/app"}, dir: "src", want: false},
+		{name: "nested allow-list excluded sibling", patterns: []string{"*", "!src/app"}, dir: "data", want: true},
+		{name: "allow-list with re-excluded subdir", patterns: []string{"*", "!src", "src/tmp"}, dir: "src/tmp", want: true},
 		// A known limit, on the safe side: the directory itself is not matched.
 		{name: "contents only pattern", patterns: []string{"node_modules/**"}, dir: "node_modules", want: false},
 	}

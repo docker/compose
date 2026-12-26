@@ -631,3 +631,145 @@ func TestWatchTriggerPaths_InitialSyncExec(t *testing.T) {
 		t.Fatal("initial_sync was not performed for sync+exec")
 	}
 }
+
+// #14447: an allow-list .dockerignore (* then !src) must still exclude non-allowed
+// paths for both rebuild and sync watch rules, including nested allow-list and
+// re-exclusion rules.
+func TestWatchRules_AllowListDockerignore(t *testing.T) {
+	tests := []struct {
+		name         string
+		dockerignore string
+		cases        map[string]bool // rel path -> want matched (not ignored)
+	}{
+		{
+			name:         "allow-list (* then !src)",
+			dockerignore: "*\n!src\n",
+			cases: map[string]bool{
+				"data/log":        false,
+				"README.md":       false,
+				"src/main.go":     true,
+				"src/sub/deep.go": true,
+			},
+		},
+		{
+			name:         "nested allow-list (* then !src/app)",
+			dockerignore: "*\n!src/app\n",
+			cases: map[string]bool{
+				"data/log":        false,
+				"src/other/a.go":  false,
+				"src/app/main.go": true,
+			},
+		},
+		{
+			name:         "allow-list with nested re-exclusion",
+			dockerignore: "*\n!src\nsrc/secret.txt\n",
+			cases: map[string]bool{
+				"data/log":       false,
+				"src/main.go":    true,
+				"src/secret.txt": false,
+			},
+		},
+		{
+			name:         "deny-list with nested exception",
+			dockerignore: "data\n!data/keep.txt\n",
+			cases: map[string]bool{
+				"data/log":      false,
+				"data/keep.txt": true,
+				"src/main.go":   true,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			assert.NilError(t, os.WriteFile(filepath.Join(root, ".dockerignore"), []byte(tt.dockerignore), 0o600))
+
+			service := types.ServiceConfig{
+				Name:         "svc",
+				WorkloadSpec: types.WorkloadSpec{Build: &types.BuildConfig{Context: root}},
+			}
+			config := &types.DevelopConfig{
+				Watch: []types.Trigger{
+					{Path: root, Action: types.WatchActionRebuild},
+					{Path: root, Action: types.WatchActionSync, Target: "/app"},
+				},
+			}
+
+			rules, err := getWatchRules(config, service)
+			assert.NilError(t, err)
+			assert.Equal(t, len(rules), 2)
+
+			for rel, wantMatched := range tt.cases {
+				event := watch.NewFileEvent(filepath.Join(root, rel))
+				for _, rule := range rules {
+					mapping := rule.Matches(event)
+					assert.Equal(t, mapping != nil, wantMatched, "action=%s path=%s", rule.Action, rel)
+				}
+			}
+		})
+	}
+}
+
+// #14447: initial_sync must honor allow-list and nested allow-list .dockerignore
+// rules rather than copying excluded files or dropping allowed files under subdirs.
+func TestInitialSync_AllowListDockerignore(t *testing.T) {
+	tests := []struct {
+		name         string
+		dockerignore string
+		files        []string
+		wantSynced   []string
+	}{
+		{
+			name:         "allow-list (* then !src)",
+			dockerignore: "*\n!src\n",
+			files:        []string{"data/log", "README.md", "src/main.go", "src/sub/deep.go"},
+			wantSynced:   []string{"src/main.go", "src/sub/deep.go"},
+		},
+		{
+			name:         "nested allow-list (* then !src/app)",
+			dockerignore: "*\n!src/app\n",
+			files:        []string{"data/log", "src/other/a.go", "src/app/main.go"},
+			wantSynced:   []string{"src/app/main.go"},
+		},
+		{
+			name:         "allow-list with nested re-exclusion",
+			dockerignore: "*\n!src\nsrc/secret.txt\n",
+			files:        []string{"data/log", "src/main.go", "src/secret.txt"},
+			wantSynced:   []string{"src/main.go"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			assert.NilError(t, os.WriteFile(filepath.Join(root, ".dockerignore"), []byte(tt.dockerignore), 0o600))
+			for _, rel := range tt.files {
+				full := filepath.Join(root, rel)
+				assert.NilError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+				assert.NilError(t, os.WriteFile(full, []byte("content"), 0o600))
+			}
+
+			syncer := &fakeSyncer{synced: make(chan []*sync.PathMapping, 1)}
+			err := (&Service{}).initialSync(t.Context(), types.ServiceConfig{
+				Name:         "svc",
+				WorkloadSpec: types.WorkloadSpec{Build: &types.BuildConfig{Context: root}},
+			}, types.Trigger{
+				Path:   root,
+				Action: types.WatchActionSync,
+				Target: "/app",
+			}, syncer)
+			assert.NilError(t, err)
+
+			gotPaths := <-syncer.synced
+			var want []*sync.PathMapping
+			for _, rel := range tt.wantSynced {
+				want = append(want, &sync.PathMapping{
+					HostPath:      filepath.Join(root, rel),
+					ContainerPath: filepath.Join("/app", rel),
+				})
+			}
+			assert.DeepEqual(t, gotPaths, want)
+		})
+	}
+}
