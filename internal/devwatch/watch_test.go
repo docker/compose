@@ -555,31 +555,46 @@ func TestWatcher_StartStopIndependent(t *testing.T) {
 // others (restart, rebuild) don't write and stay monitored.
 func TestWatchTriggerPaths_BindMountedPath(t *testing.T) {
 	hostDir := t.TempDir()
-	service := types.ServiceConfig{
-		Name: "svc",
-		ContainerSpec: types.ContainerSpec{
-			Volumes: []types.ServiceVolumeConfig{
-				{Type: types.VolumeTypeBind, Source: hostDir, Target: "/code", Bind: &types.ServiceVolumeBind{}},
-			},
+	for _, syntax := range []struct {
+		name   string
+		volume types.ServiceVolumeConfig
+	}{
+		{
+			name:   "short syntax",
+			volume: types.ServiceVolumeConfig{Type: types.VolumeTypeBind, Source: hostDir, Target: "/code", Bind: &types.ServiceVolumeBind{}},
 		},
-	}
-
-	for action, monitored := range map[types.WatchAction]bool{
-		types.WatchActionSync:        false,
-		types.WatchActionSyncRestart: false,
-		types.WatchActionSyncExec:    false,
-		types.WatchActionRestart:     true,
-		types.WatchActionRebuild:     true,
+		{
+			// #14654: long-syntax bind mounts without a nested bind: mapping leave Bind nil.
+			name:   "long syntax",
+			volume: types.ServiceVolumeConfig{Type: types.VolumeTypeBind, Source: hostDir, Target: "/code"},
+		},
 	} {
-		t.Run(string(action), func(t *testing.T) {
-			paths, err := (&Service{}).watchTriggerPaths(t.Context(), service, &types.DevelopConfig{
-				Watch: []types.Trigger{{Path: hostDir, Action: action, Target: "/tmp/target"}},
-			}, nil)
-			assert.NilError(t, err)
-			if monitored {
-				assert.DeepEqual(t, paths, []string{hostDir})
-			} else {
-				assert.Equal(t, len(paths), 0)
+		t.Run(syntax.name, func(t *testing.T) {
+			service := types.ServiceConfig{
+				Name: "svc",
+				ContainerSpec: types.ContainerSpec{
+					Volumes: []types.ServiceVolumeConfig{syntax.volume},
+				},
+			}
+
+			for action, monitored := range map[types.WatchAction]bool{
+				types.WatchActionSync:        false,
+				types.WatchActionSyncRestart: false,
+				types.WatchActionSyncExec:    false,
+				types.WatchActionRestart:     true,
+				types.WatchActionRebuild:     true,
+			} {
+				t.Run(string(action), func(t *testing.T) {
+					paths, err := (&Service{}).watchTriggerPaths(t.Context(), service, &types.DevelopConfig{
+						Watch: []types.Trigger{{Path: hostDir, Action: action, Target: "/tmp/target"}},
+					}, nil)
+					assert.NilError(t, err)
+					if monitored {
+						assert.DeepEqual(t, paths, []string{hostDir})
+					} else {
+						assert.Equal(t, len(paths), 0)
+					}
+				})
 			}
 		})
 	}
@@ -587,24 +602,79 @@ func TestWatchTriggerPaths_BindMountedPath(t *testing.T) {
 
 func TestCheckIfPathAlreadyBindMounted(t *testing.T) {
 	hostDir := t.TempDir()
-	volumes := []types.ServiceVolumeConfig{
-		{Type: types.VolumeTypeBind, Source: hostDir, Bind: &types.ServiceVolumeBind{}},
-	}
-
-	for _, tt := range []struct {
-		name        string
-		path        string
-		bindMounted bool
+	for _, tc := range []struct {
+		name    string
+		volumes []types.ServiceVolumeConfig
 	}{
-		{name: "mount root", path: hostDir, bindMounted: true},
-		{name: "child", path: filepath.Join(hostDir, "subdir"), bindMounted: true},
-		{name: "child starting with two dots", path: filepath.Join(hostDir, "..local"), bindMounted: true},
-		{name: "sibling", path: filepath.Join(filepath.Dir(hostDir), "outside"), bindMounted: false},
+		{
+			name: "short syntax",
+			volumes: []types.ServiceVolumeConfig{
+				{Type: types.VolumeTypeBind, Source: hostDir, Bind: &types.ServiceVolumeBind{}},
+			},
+		},
+		{
+			name: "long syntax",
+			volumes: []types.ServiceVolumeConfig{
+				{Type: types.VolumeTypeBind, Source: hostDir},
+			},
+		},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, checkIfPathAlreadyBindMounted(tt.path, volumes), tt.bindMounted)
+		t.Run(tc.name, func(t *testing.T) {
+			for _, tt := range []struct {
+				name        string
+				path        string
+				bindMounted bool
+			}{
+				{name: "mount root", path: hostDir, bindMounted: true},
+				{name: "child", path: filepath.Join(hostDir, "subdir"), bindMounted: true},
+				{name: "child starting with two dots", path: filepath.Join(hostDir, "..local"), bindMounted: true},
+				{name: "sibling", path: filepath.Join(filepath.Dir(hostDir), "outside"), bindMounted: false},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					assert.Equal(t, checkIfPathAlreadyBindMounted(tt.path, tc.volumes), tt.bindMounted)
+				})
+			}
 		})
 	}
+
+	t.Run("non-bind volumes are ignored", func(t *testing.T) {
+		volumes := []types.ServiceVolumeConfig{
+			{Type: types.VolumeTypeVolume, Source: hostDir, Target: "/data"},
+			{Type: types.VolumeTypeTmpfs, Target: "/tmp"},
+			{Type: types.VolumeTypeBind, Source: "", Target: "/empty"},
+		}
+		assert.Equal(t, checkIfPathAlreadyBindMounted(hostDir, volumes), false)
+		assert.Equal(t, checkIfPathAlreadyBindMounted("relative/path", volumes), false)
+	})
+}
+
+// #14654: initialSyncDirectory must also skip subdirectories covered by a
+// long-syntax bind mount (where Bind is nil).
+func TestInitialSyncFiles_SkipsLongSyntaxBindMount(t *testing.T) {
+	hostDir := t.TempDir()
+	boundDir := filepath.Join(hostDir, "bound")
+	assert.NilError(t, os.MkdirAll(boundDir, 0o755))
+	assert.NilError(t, os.WriteFile(filepath.Join(boundDir, "ignored.txt"), []byte("bound"), 0o600))
+	assert.NilError(t, os.WriteFile(filepath.Join(hostDir, "synced.txt"), []byte("synced"), 0o600))
+
+	service := types.ServiceConfig{
+		Name: "svc",
+		ContainerSpec: types.ContainerSpec{
+			Volumes: []types.ServiceVolumeConfig{
+				{Type: types.VolumeTypeBind, Source: boundDir, Target: "/app/bound"},
+			},
+		},
+	}
+
+	paths, err := (&Service{}).initialSyncFiles(service, types.Trigger{
+		Path:   hostDir,
+		Target: "/app",
+	}, watch.EmptyMatcher{})
+	assert.NilError(t, err)
+	assert.DeepEqual(t, paths, []*sync.PathMapping{{
+		HostPath:      filepath.Join(hostDir, "synced.txt"),
+		ContainerPath: filepath.Join("/app", "synced.txt"),
+	}})
 }
 
 // initial_sync applies to every sync+x action, sync+exec included.

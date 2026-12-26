@@ -490,7 +490,7 @@ func (s *Service) watchEvents(ctx context.Context, project *types.Project, optio
 
 func checkIfPathAlreadyBindMounted(watchPath string, volumes []types.ServiceVolumeConfig) bool {
 	for _, volume := range volumes {
-		if volume.Bind != nil {
+		if volume.Type == types.VolumeTypeBind && volume.Source != "" {
 			relPath, err := filepath.Rel(volume.Source, watchPath)
 			// A child name such as "..local" is local despite starting with two dots.
 			if err == nil && filepath.IsLocal(relPath) {
