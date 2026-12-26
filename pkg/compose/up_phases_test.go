@@ -99,8 +99,9 @@ type interactiveUpDaemon struct {
 	stopEndsStartedContainer bool
 	stopEndsContainer        bool
 	// stopGate, when set, holds ContainerStop until it is closed or the
-	// container killed
-	stopGate chan struct{}
+	// container killed; with gatesStartedOnly, only once started ("stop-held")
+	stopGate         chan struct{}
+	gatesStartedOnly bool
 	// exitCode is the exit code of the container when it exits, "0" if unset
 	exitCode string
 }
@@ -327,7 +328,16 @@ func (d *interactiveUpDaemon) containerStart(t *testing.T, labels map[string]str
 
 func (d *interactiveUpDaemon) containerStop() {
 	d.record("stop")
-	if d.stopGate != nil {
+	gated := d.stopGate != nil
+	if gated && d.gatesStartedOnly {
+		select {
+		case <-d.started:
+			d.record("stop-held")
+		default:
+			gated = false
+		}
+	}
+	if gated {
 		select {
 		case <-d.stopGate:
 		case <-d.callSignal("kill"):

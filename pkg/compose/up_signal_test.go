@@ -189,6 +189,87 @@ func TestUpInteractiveSecondInterruptionKills(t *testing.T) {
 	}
 }
 
+// TestUpInteractiveSecondInterruptionKillsALateStarterSlowToStop: the stop of a
+// late starter outlasts the drain window of an interrupted session.
+func TestUpInteractiveSecondInterruptionKillsALateStarterSlowToStop(t *testing.T) {
+	for name, cancels := range interruptions {
+		t.Run(name, func(t *testing.T) {
+			mine := make(chan os.Signal, 2)
+			signal.Notify(mine, syscall.SIGINT)
+			defer signal.Stop(mine)
+
+			h := newInteractiveUpHarness(t)
+			h.svc.logStreamDrainTimeout = 100 * time.Millisecond
+			h.daemon.startGate = make(chan struct{})
+			h.daemon.neverExits = true
+			h.daemon.stopEndsStartedContainer = true
+			h.daemon.stopGate = make(chan struct{})
+			h.daemon.gatesStartedOnly = true
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			killErr := make(chan error, 1)
+			go func() {
+				if err := interruptTwiceAroundASlowLateStop(t, h, cancels, cancel); err != nil {
+					killErr <- err
+				}
+			}()
+
+			assert.NilError(t, h.upWith(t, ctx, cancel))
+			assert.Equal(t, callsOf(h.daemon, "kill"), 1, "the second interruption must kill the late starter: %v", h.daemon.recorded())
+			select {
+			case err := <-killErr:
+				t.Error(err)
+			default:
+			}
+		})
+	}
+}
+
+// interruptTwiceAroundASlowLateStop may outlive the test: it reports through its
+// error, not through t.
+func interruptTwiceAroundASlowLateStop(t *testing.T, h *interactiveUpHarness, cancels bool, cancel context.CancelFunc) error {
+	reached := func(ch <-chan struct{}) bool {
+		select {
+		case <-ch:
+			return true
+		case <-t.Context().Done():
+			return false
+		}
+	}
+	if !reached(h.daemon.callSignal("start-requested")) {
+		return nil
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		return err
+	}
+	if cancels {
+		cancel()
+	}
+	// the sweep finds the container not started yet
+	if !reached(h.daemon.callSignal("stop")) {
+		return nil
+	}
+	close(h.daemon.startGate)
+	if !reached(h.daemon.callSignal("stop-held")) {
+		return nil
+	}
+	select {
+	case <-time.After(5 * h.svc.logStreamDrainTimeout):
+	case <-t.Context().Done():
+		return nil
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		return err
+	}
+	select {
+	case <-h.daemon.callSignal("kill"):
+	case <-time.After(2 * time.Second):
+		close(h.daemon.stopGate)
+	case <-t.Context().Done():
+	}
+	return nil
+}
+
 // TestUpInteractiveOneInterruptionDoesNotKill pins that the canceled context and
 // the signal of a single Ctrl+C count as one interruption.
 func TestUpInteractiveOneInterruptionDoesNotKill(t *testing.T) {

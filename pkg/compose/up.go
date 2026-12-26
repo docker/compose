@@ -250,6 +250,9 @@ type upSession struct {
 	// startReturned is closed once the Start phase returned, see
 	// awaitStartReturned.
 	startReturned chan struct{}
+	// guarded by mu
+	lateStops     int
+	lateStopsIdle chan struct{}
 }
 
 // runInteractiveUp sets up the attach/printer/monitor session around the
@@ -598,13 +601,35 @@ func (u *upSession) stopServices() {
 
 // endInterrupted ends the session if the monitor doesn't shortly after the
 // services are stopped: it may follow containers the stop leaves alone (orphans).
+// It waits for the stops of late starters, which a second interruption must
+// still be able to kill.
 func (u *upSession) endInterrupted() {
 	u.awaitStartReturned()
 	select {
 	case <-time.After(u.drainTimeout()):
 	case <-u.globalCtx.Done():
 	}
-	u.cancel()
+	u.cancelOnceLateStopsReturned()
+}
+
+// cancelOnceLateStopsReturned cancels under mu, so that no late stop is counted
+// between the check and the cancel.
+func (u *upSession) cancelOnceLateStopsReturned() {
+	for {
+		u.mu.Lock()
+		if u.lateStops == 0 {
+			u.cancel()
+			u.mu.Unlock()
+			return
+		}
+		idle := u.lateStopsIdle
+		u.mu.Unlock()
+		select {
+		case <-idle:
+		case <-u.globalCtx.Done():
+			return
+		}
+	}
 }
 
 // killApplication kills the application services in background; the error is
@@ -680,7 +705,21 @@ func isLateStarter(event api.ContainerEvent, terminated bool) bool {
 // stopLateStarter stops one service started after termination swept the
 // application — see stopLateStarters.
 func (u *upSession) stopLateStarter(service string) {
+	u.mu.Lock()
+	if u.lateStops == 0 {
+		u.lateStopsIdle = make(chan struct{})
+	}
+	u.lateStops++
+	u.mu.Unlock()
 	u.eg.Go(func() error {
+		defer func() {
+			u.mu.Lock()
+			u.lateStops--
+			if u.lateStops == 0 {
+				close(u.lateStopsIdle)
+			}
+			u.mu.Unlock()
+		}()
 		err := u.stop(context.WithoutCancel(u.globalCtx), u.project.Name, api.StopOptions{
 			Services: []string{service},
 			Project:  u.project,
