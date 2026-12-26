@@ -1450,7 +1450,10 @@ func buildMount(project types.Project, volume types.ServiceVolumeConfig) (mount.
 
 func buildMountOptions(volume types.ServiceVolumeConfig) (*mount.BindOptions, *mount.VolumeOptions, *mount.TmpfsOptions, *mount.ImageOptions) {
 	if volume.Type != types.VolumeTypeBind && volume.Bind != nil {
-		logrus.Warnf("mount of type `%s` should not define `bind` option", volume.Type)
+		// Named volumes carry SELinux relabel flags in bind.selinux (compose-spec/compose-go#213).
+		if volume.Type != types.VolumeTypeVolume || volume.Bind.Propagation != "" || bool(volume.Bind.CreateHostPath) || volume.Bind.Recursive != "" {
+			logrus.Warnf("mount of type `%s` should not define `bind` option", volume.Type)
+		}
 	}
 	if volume.Type != types.VolumeTypeVolume && volume.Volume != nil {
 		logrus.Warnf("mount of type `%s` should not define `volume` option", volume.Type)
