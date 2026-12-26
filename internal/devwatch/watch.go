@@ -819,11 +819,6 @@ func (s *Service) initialSync(ctx context.Context, service types.ServiceConfig, 
 		return err
 	}
 
-	dotGitIgnore, err := watch.NewDockerPatternMatcher("/", []string{"**/.git/"})
-	if err != nil {
-		return err
-	}
-
 	triggerRoot := trigger.Path
 	fi, err := os.Stat(trigger.Path)
 	if err != nil {
@@ -832,6 +827,11 @@ func (s *Service) initialSync(ctx context.Context, service types.ServiceConfig, 
 	if fi.Mode().IsRegular() {
 		triggerRoot = filepath.Dir(trigger.Path)
 	}
+	dotGitIgnore, err := watch.NewDockerPatternMatcher(triggerRoot, []string{"**/.git/"})
+	if err != nil {
+		return err
+	}
+
 	triggerIgnore, err := watch.NewDockerPatternMatcher(triggerRoot, trigger.Ignore)
 	if err != nil {
 		return err
@@ -847,7 +847,7 @@ func (s *Service) initialSync(ctx context.Context, service types.ServiceConfig, 
 		dockerFilePatterns[i] = "**/" + dockerFilePatterns[i]
 	}
 
-	dockerFileIgnore, err := watch.NewDockerPatternMatcher("/", dockerFilePatterns)
+	dockerFileIgnore, err := watch.NewDockerPatternMatcher(triggerRoot, dockerFilePatterns)
 	if err != nil {
 		return err
 	}

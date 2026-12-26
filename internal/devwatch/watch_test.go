@@ -638,6 +638,35 @@ func TestInitialSync_ExcludesNestedCustomNamedDockerfile(t *testing.T) {
 	}})
 }
 
+// TestInitialSync_CustomDockerfileBasenameDoesNotHideTriggerFiles verifies
+// that a Dockerfile basename matching the watched directory does not cause the
+// directory's contents to be treated as Dockerfile paths.
+func TestInitialSync_CustomDockerfileBasenameDoesNotHideTriggerFiles(t *testing.T) {
+	buildDir := t.TempDir()
+	triggerDir := filepath.Join(buildDir, "app")
+	assert.NilError(t, os.MkdirAll(triggerDir, 0o755))
+	appFile := filepath.Join(triggerDir, "main.go")
+	assert.NilError(t, os.WriteFile(appFile, []byte("package main"), 0o600))
+
+	syncer := &fakeSyncer{synced: make(chan []*sync.PathMapping, 1)}
+	err := (&Service{}).initialSync(t.Context(), types.ServiceConfig{
+		Name: "svc",
+		WorkloadSpec: types.WorkloadSpec{Build: &types.BuildConfig{
+			Context:    buildDir,
+			Dockerfile: "docker/app",
+		}},
+	}, types.Trigger{
+		Path:   triggerDir,
+		Target: "/app",
+	}, syncer)
+	assert.NilError(t, err)
+
+	assert.DeepEqual(t, <-syncer.synced, []*sync.PathMapping{{
+		HostPath:      appFile,
+		ContainerPath: "/app/main.go",
+	}})
+}
+
 // TestPruneDanglingImagesOnRebuild verifies the post-rebuild prune only
 // removes superseded dangling images: a dangling image whose ID matches one
 // of the freshly built images must be spared. The lookup used to probe the
