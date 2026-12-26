@@ -73,7 +73,7 @@ func jobsExtensionActive(t testing.TB, c *CLI) bool {
 	// The CLI resolves its daemon from DOCKER_HOST/DOCKER_CONTEXT; so does
 	// `docker context inspect`, without a context name.
 	host := strings.TrimSpace(c.RunDockerCmd(t, "context", "inspect", "-f", "{{.Endpoints.docker.Host}}").Stdout())
-	apiClient, err := client.New(client.WithHost(host))
+	apiClient, err := client.New(client.WithHost(host), client.WithTLSClientConfigFromEnv())
 	if err != nil {
 		t.Fatalf("connecting to the daemon at %s: %v", host, err)
 	}
