@@ -819,7 +819,7 @@ func (s *Service) initialSync(ctx context.Context, service types.ServiceConfig, 
 		return err
 	}
 
-	dotGitIgnore, err := watch.NewDockerPatternMatcher("/", []string{".git/"})
+	dotGitIgnore, err := watch.NewDockerPatternMatcher(trigger.Path, []string{"**/.git"})
 	if err != nil {
 		return err
 	}
@@ -830,13 +830,17 @@ func (s *Service) initialSync(ctx context.Context, service types.ServiceConfig, 
 	}
 
 	// also exclude override compose files and any custom-named Dockerfile
-	dockerFilePatterns := append([]string{"Dockerfile"}, cli.DefaultFileNames...)
-	dockerFilePatterns = append(dockerFilePatterns, cli.DefaultOverrideFileNames...)
+	dockerFileNames := append([]string{"Dockerfile"}, cli.DefaultFileNames...)
+	dockerFileNames = append(dockerFileNames, cli.DefaultOverrideFileNames...)
 	if service.Build != nil && service.Build.Dockerfile != "" {
-		dockerFilePatterns = append(dockerFilePatterns, filepath.Base(service.Build.Dockerfile))
+		dockerFileNames = append(dockerFileNames, filepath.Base(service.Build.Dockerfile))
+	}
+	dockerFilePatterns := make([]string, len(dockerFileNames))
+	for i, name := range dockerFileNames {
+		dockerFilePatterns[i] = "**/" + name
 	}
 
-	dockerFileIgnore, err := watch.NewDockerPatternMatcher("/", dockerFilePatterns)
+	dockerFileIgnore, err := watch.NewDockerPatternMatcher(trigger.Path, dockerFilePatterns)
 	if err != nil {
 		return err
 	}
@@ -868,7 +872,7 @@ func (s *Service) initialSyncFiles(service types.ServiceConfig, trigger types.Tr
 		return initialSyncDirectory(trigger, service, ignore)
 	case mode.IsRegular():
 		// process file
-		if !shouldIgnore(filepath.Base(trigger.Path), ignore) && !checkIfPathAlreadyBindMounted(trigger.Path, service.Volumes) {
+		if !shouldIgnore(trigger.Path, ignore) && !checkIfPathAlreadyBindMounted(trigger.Path, service.Volumes) {
 			return []*sync.PathMapping{{
 				HostPath:      trigger.Path,
 				ContainerPath: trigger.Target,
@@ -891,16 +895,19 @@ func initialSyncDirectory(trigger types.Trigger, service types.ServiceConfig, ig
 			// walk starts at the root directory
 			return nil
 		}
-		if shouldIgnore(filepath.Base(path), ignore) || checkIfPathAlreadyBindMounted(path, service.Volumes) {
-			// By definition sync ignores bind mounted paths
-			if d.IsDir() {
-				// skip folder
+		if d.IsDir() {
+			ignored, err := ignore.MatchesEntireDir(path)
+			if err != nil {
+				return err
+			}
+			if ignored || checkIfPathAlreadyBindMounted(path, service.Volumes) {
+				// By definition sync ignores bind mounted paths
 				return fs.SkipDir
 			}
-			return nil // skip file
-		}
-		if d.IsDir() {
 			return nil
+		}
+		if shouldIgnore(path, ignore) || checkIfPathAlreadyBindMounted(path, service.Volumes) {
+			return nil // skip file
 		}
 		rel, err := filepath.Rel(trigger.Path, path)
 		if err != nil {
