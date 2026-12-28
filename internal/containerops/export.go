@@ -21,11 +21,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/docker/cli/cli/command"
 	"github.com/moby/moby/client"
-	"github.com/moby/sys/atomicwriter"
 
 	"github.com/docker/compose/v5/internal/engine"
 	"github.com/docker/compose/v5/internal/naming"
@@ -73,14 +74,7 @@ func (s *Service) Export(ctx context.Context, projectName string, options api.Ex
 			_, err := io.Copy(s.backend.CLI().Out(), responseBody)
 			return err
 		} else {
-			writer, err := atomicwriter.New(options.Output, 0o600)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = writer.Close() }()
-
-			_, err = io.Copy(writer, responseBody)
-			return err
+			return writeExportFile(ctx, options.Output, responseBody)
 		}
 	}
 
@@ -91,4 +85,47 @@ func (s *Service) Export(ctx context.Context, projectName string, options api.Ex
 	})
 
 	return nil
+}
+
+// writeExportFile streams body to a temporary file in the destination
+// directory and renames it into place only after the copy completes
+// successfully, so a failed or interrupted transfer never clobbers an
+// existing output file with a partial archive (the previous pattern of
+// deferring atomicwriter.Close committed the partial file on error).
+// atomicwriter offers no way to abort once a write has succeeded, so
+// the stream is staged ourselves. An empty stream leaves the
+// destination untouched, matching the previous atomicwriter behavior
+// of discarding an unwritten writer on close.
+func writeExportFile(ctx context.Context, output string, body io.Reader) error {
+	tmp, err := os.CreateTemp(filepath.Dir(output), ".compose-export-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	n, err := io.Copy(tmp, body)
+	if err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if n == 0 {
+		_ = tmp.Close()
+		return ctx.Err()
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, output)
 }
