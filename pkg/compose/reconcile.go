@@ -158,9 +158,13 @@ type reconciler struct {
 	// tracks visited state locally per call and never mutates the graph, and
 	// r.project is never reassigned between the two calls.
 	dependencyGraph *depgraph.Graph
-	// removedByPlan records replicas the create phase condemns (scale-down
-	// stop+remove): the start phase must never plan a start for them — only
-	// what survives the convergence is started.
+	// removedByPlan records, by container ID, the containers the create
+	// phase condemns (scale-down stop+remove): the start phase must never
+	// plan a start for them — only what survives the convergence is started.
+	// Keyed by container ID, not replica ID: an interrupted recreate can
+	// leave a surviving replacement sharing the replica number of the
+	// container being removed, and condemning by replica would wrongly
+	// condemn the replacement too.
 	removedByPlan map[string]bool
 	// hookRunnerNodes records, per service, the create-phase nodes that
 	// materialize the pre_start hook runners, so the start-phase RunPreStart
@@ -943,7 +947,7 @@ func (r *reconciler) reconcileService(service types.ServiceConfig) error {
 				Cause:      "service is now provider-backed",
 				Container:  &oc.Summary,
 			}, "", stopNode)
-			r.removedByPlan[resID] = true
+			r.removedByPlan[oc.ID] = true
 			// the provider run deploys the relay: the canonical name must
 			// be free by then
 			deps = append(deps, removeNode)
@@ -1022,7 +1026,7 @@ func (r *reconciler) reconcileService(service types.ServiceConfig) error {
 				Cause:      "scale down",
 				Container:  &containers[i].Summary,
 			}, "", stopNode)
-			r.removedByPlan[resID] = true
+			r.removedByPlan[oc.ID] = true
 			removedByID[oc.ID] = lastNode
 			containerNodes = append(containerNodes, lastNode)
 			continue
@@ -1433,7 +1437,7 @@ func (r *reconciler) startPhaseReplicas(service types.ServiceConfig) (replicas [
 	for i := range r.observed.Containers[service.Name] {
 		oc := &r.observed.Containers[service.Name][i]
 		resID := serviceReplicaID(service.Name, oc.Number)
-		if r.removedByPlan[resID] {
+		if r.removedByPlan[oc.ID] {
 			// condemned by the create phase (scale-down): gone by the time
 			// the start phase would look, so it neither starts
 			// nor counts as running for the pre_start gating

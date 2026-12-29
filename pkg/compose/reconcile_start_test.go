@@ -728,6 +728,52 @@ func TestPlanStart_ScaleDownTargetIsNeverStarted(t *testing.T) {
 	}
 }
 
+// After an interrupted recreate, the surviving replacement shares the old
+// container's replica number: condemning the old container during the next
+// reconcile must not condemn the replacement with it — removals are tracked
+// per container, and the replacement (created, never started) still needs
+// its start-phase start.
+func TestPlanStart_SurvivingReplacementIsStartedAfterInterruptedRecreate(t *testing.T) {
+	one := 1
+	service := types.ServiceConfig{
+		Name:   "app",
+		Deploy: &types.DeployConfig{Replicas: &one},
+	}
+	project := &types.Project{
+		Name:     "myproject",
+		Services: types.Services{"app": service},
+	}
+	hash, err := serviceHashWithResolvedRefs(service, nil)
+	assert.NilError(t, err)
+
+	old := observedServiceContainer("app", 1, container.StateExited, "oldhash")
+	replacement := observedServiceContainer("app", 1, container.StateCreated, hash)
+	replacement.ID = "replacement-id"
+	replacement.Name = "0123456789ab_myproject-app-1"
+	replacement.Summary.ID = "replacement-id"
+	replacement.Summary.Names = []string{"/0123456789ab_myproject-app-1"}
+
+	observed := emptyObserved()
+	observed.Containers["app"] = []observedContainer{old, replacement}
+
+	plan, err := reconcile(t.Context(), project, observed, startScopeOptions(ScopeCreateStart), noPrompt)
+	assert.NilError(t, err)
+
+	var starts, removes int
+	for _, n := range plan.Nodes {
+		if n.Operation.Type == planning.OpStartContainer && n.Operation.ResourceID == "service:app:1" {
+			starts++
+		}
+		if n.Operation.Type == planning.OpRemoveContainer && n.Operation.Container != nil && n.Operation.Container.ID == old.ID {
+			removes++
+		}
+	}
+	if starts != 1 {
+		t.Fatalf("expected exactly one start for the surviving replacement, got %d:\n%s", starts, plan)
+	}
+	assert.Equal(t, removes, 1)
+}
+
 // A running container the create phase stops WITHOUT recreating (network
 // recreate) is down when the start phase looks: the plan restarts it —
 // ordered after its last reconnect — and it does not gate pre_start, exactly
