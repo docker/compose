@@ -662,6 +662,34 @@ func TestDownRemoveVolumes(t *testing.T) {
 	assert.NilError(t, err)
 }
 
+// Without a Compose file the project label also finds volumes left behind
+// by services whose containers no longer exist (#14448).
+func TestDownVolumesOfSelectedServicesWithoutComposeFile(t *testing.T) {
+	svc, apiClient := newTestService(t)
+	expectNoJobsEngine(apiClient)
+	project := strings.ToLower(testProject)
+	web := testContainer("web", "web-1", false)
+	web.Labels[compose.DependenciesLabel] = "db:service_started:false"
+	web.Mounts = []container.MountPoint{{Type: "volume", Name: "web-cache"}}
+	worker := testContainer("worker", "worker-1", false)
+	worker.Mounts = []container.MountPoint{{Type: "volume", Name: "worker-logs"}}
+	cache := volume.Volume{Name: "web-cache", Labels: map[string]string{compose.ProjectLabel: project, compose.VolumeLabel: "cache"}}
+	data := volume.Volume{Name: "db-data", Labels: map[string]string{compose.ProjectLabel: project, compose.VolumeLabel: "data"}}
+	logs := volume.Volume{Name: "worker-logs", Labels: map[string]string{compose.ProjectLabel: project, compose.VolumeLabel: "logs"}}
+
+	apiClient.EXPECT().ContainerList(gomock.Any(), projectFilterListOpt(false)).Return(client.ContainerListResult{Items: []container.Summary{web, worker}}, nil)
+	apiClient.EXPECT().ContainerList(gomock.Any(), hookFilterListOpt("web")).Return(client.ContainerListResult{}, nil)
+	apiClient.EXPECT().NetworkList(gomock.Any(), gomock.Any()).Return(client.NetworkListResult{}, nil).AnyTimes()
+	apiClient.EXPECT().VolumeList(gomock.Any(), gomock.Any()).Return(client.VolumeListResult{Items: []volume.Volume{cache, data, logs}}, nil)
+	apiClient.EXPECT().ContainerStop(gomock.Any(), web.ID, gomock.Any()).Return(client.ContainerStopResult{}, nil)
+	apiClient.EXPECT().ContainerRemove(gomock.Any(), web.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true}).Return(client.ContainerRemoveResult{}, nil)
+	// Neither the absent database's volume nor the other service's mount is in scope.
+	apiClient.EXPECT().VolumeInspect(gomock.Any(), cache.Name, gomock.Any()).Return(client.VolumeInspectResult{Volume: cache}, nil)
+	apiClient.EXPECT().VolumeRemove(gomock.Any(), cache.Name, gomock.Any()).Return(client.VolumeRemoveResult{}, nil)
+
+	assert.NilError(t, svc.Down(t.Context(), project, compose.DownOptions{Services: []string{"web"}, Volumes: true}))
+}
+
 // TestEnsureVolumesDown_SkipsVolumeNotOwnedByProject guards #14373:
 // down -v must not remove a volume labeled for another project or unlabeled.
 func TestEnsureVolumesDown_SkipsVolumeNotOwnedByProject(t *testing.T) {

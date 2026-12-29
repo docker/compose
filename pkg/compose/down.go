@@ -28,6 +28,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sync/semaphore"
@@ -119,6 +120,9 @@ func (s *composeService) down(ctx context.Context, projectName string, options a
 			return err
 		}
 		tornDown = graph.WithDependents(options.Services)
+		if options.Volumes && options.Project == nil {
+			keepMountedVolumes(project.Volumes, containers.filter(isNotOneOff, isService(tornDown...)))
+		}
 	}
 
 	// the retained hook containers are a best-effort sweep, as they were once the
@@ -221,6 +225,23 @@ func (s *composeService) observeVolumes(ctx context.Context, project *types.Proj
 		return nil
 	})
 	return errs
+}
+
+// keepMountedVolumes narrows the project rebuilt from labels to the volumes
+// mounted by the containers being torn down. The project label alone also
+// matches volumes left behind by services whose containers are already gone.
+func keepMountedVolumes(volumes types.Volumes, containers Containers) {
+	mounted := map[string]bool{}
+	for _, ctr := range containers {
+		for _, m := range ctr.Mounts {
+			if m.Type == mount.TypeVolume {
+				mounted[m.Name] = true
+			}
+		}
+	}
+	maps.DeleteFunc(volumes, func(_ string, v types.VolumeConfig) bool {
+		return !mounted[v.Name]
+	})
 }
 
 // usedByOtherServices tells whether a service outside the given ones uses the volume.

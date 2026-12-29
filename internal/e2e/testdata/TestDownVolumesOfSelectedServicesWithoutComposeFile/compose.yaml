@@ -1,0 +1,17 @@
+services:
+  web:
+    image: alpine
+    init: true
+    command: sleep infinity
+    depends_on: [db]
+    volumes:
+      - cache:/cache
+  db:
+    image: alpine
+    init: true
+    command: sleep infinity
+    volumes:
+      - data:/data
+volumes:
+  cache:
+  data:

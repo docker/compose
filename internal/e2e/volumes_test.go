@@ -268,3 +268,19 @@ func TestDownVolumesOfSelectedServices(t *testing.T) {
 			VolumeExists(s.Project()+"_data"),
 			VolumeExists(s.Project()+"_shared"))
 }
+
+// https://github.com/docker/compose/issues/14448
+// With only the project name, down -v web also deleted the unmounted database volume.
+func TestDownVolumesOfSelectedServicesWithoutComposeFile(t *testing.T) {
+	s := NewScenario(t, "down -v web by project name must keep the database volume after its container is removed")
+	cache, data := s.Project()+"_cache", s.Project()+"_data"
+	s.Step("up creates both volumes",
+		ComposeCmd("up", "-d"),
+		VolumeExists(cache), VolumeExists(data)).
+		Step("removing the database container leaves its volume behind",
+			ComposeCmd("rm", "-s", "-f", "db"),
+			ServiceNotCreated("db"), ServiceState("web", "running"), VolumeExists(data)).
+		Step("down by project name removes only web and its cache",
+			ComposeCmd("down", "-v", "-t", "0", "web").WithoutComposeFile(),
+			ServiceNotCreated("web"), VolumeAbsent(cache), VolumeExists(data))
+}
