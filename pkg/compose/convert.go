@@ -89,11 +89,13 @@ func (s *composeService) ToMobyHealthCheck(ctx context.Context, check *compose.H
 	}, nil
 }
 
-// ToSeconds convert into seconds
+// ToSeconds convert into seconds, rounding up so a positive duration
+// never becomes a zero timeout and fractional values round to the next
+// whole second.
 func ToSeconds(d *compose.Duration) *int {
 	if d == nil {
 		return nil
 	}
-	s := int(time.Duration(*d).Seconds())
+	s := int((time.Duration(*d) + time.Second - 1) / time.Second)
 	return &s
 }
