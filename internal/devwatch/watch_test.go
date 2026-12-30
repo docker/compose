@@ -816,3 +816,27 @@ func TestInitialSync_CustomDockerfileMatchesAncestor(t *testing.T) {
 	}
 	assert.DeepEqual(t, gotPaths, want)
 }
+
+func TestInitialSync_SingleFileDockerfileSkipped(t *testing.T) {
+	base := t.TempDir()
+	dockerfile := filepath.Join(base, "Dockerfile")
+	assert.NilError(t, os.WriteFile(dockerfile, []byte("FROM scratch\n"), 0o600))
+
+	syncer := &fakeSyncer{synced: make(chan []*sync.PathMapping, 1)}
+	err := (&Service{}).initialSync(t.Context(), types.ServiceConfig{
+		Name: "svc",
+		WorkloadSpec: types.WorkloadSpec{
+			Build: &types.BuildConfig{
+				Context: base,
+			},
+		},
+	}, types.Trigger{
+		Path:   dockerfile,
+		Action: types.WatchActionSync,
+		Target: "/app/Dockerfile",
+	}, syncer)
+	assert.NilError(t, err)
+
+	gotPaths := <-syncer.synced
+	assert.Equal(t, len(gotPaths), 0)
+}
